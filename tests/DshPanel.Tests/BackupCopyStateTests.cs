@@ -41,9 +41,11 @@ public class BackupCopyStateTests
             .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 
     /// <summary>Дождаться состояния, прокручивая очередь диспетчера (без «поспи и проверь»).</summary>
-    private static bool WaitFor(Func<bool> condition)
+    private static bool WaitFor(Func<bool> condition, int millis = 15_000)
     {
-        for (var i = 0; i < 800 && !condition(); i++)
+        var until = DateTime.UtcNow.AddMilliseconds(millis);
+
+        while (!condition() && DateTime.UtcNow < until)
         {
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
             Thread.Sleep(5);
@@ -140,7 +142,13 @@ public class BackupCopyStateTests
         {
             Нажать(window, "CreateButton");
 
-            Assert.True(WaitFor(() => !window.Busy && window.CopyResultLine.Length > 0),
+            // ⚠️ ЖДЁМ ПЛАШКУ ИТОГА, А НЕ ТОЛЬКО СТРОКУ (DEF-340, 26.12.2026): готовый ответ
+            // отдаётся сразу (затвор не держит), а плашка показывается по диспетчеру. Ждём
+            // видимое состояние плашки и конец работы — и только потом утверждаем её вид.
+            Assert.True(
+                WaitFor(() => !window.Busy
+                    && window.FindControl<Border>("CopyResultPanel")!.IsVisible
+                    && window.CopyResultLine.Length > 0),
                 "итог снятия копии не показан плашкой");
 
             // ЗАГОЛОВОК — слово исхода, а не «Чем кончилось» и не служебная фраза.

@@ -565,7 +565,28 @@ public sealed class PhoneGateTests
         return PhoneGate.CookieValueOf(reply.Cookie!);
     }
 
-    private static bool Started(Stand stand) => stand.Gate.Start().Opened;
+    /// <summary>
+    /// ОТКРЫТЬ КАЛИТКУ И ДОЖДАТЬСЯ, ЧТО ОНА ВСТАЛА (DEF-339, 26.12.2026). Порт, выбранный
+    /// свободным, в общем прогоне может на миг занять соседняя проверка: <c>Open()</c> тогда
+    /// честно отвечает «порт занят» (<see cref="PanelStrings.PhoneGatePortBusyFormat"/>), а
+    /// следующий <c>Start()</c> встаёт. Мгновенный <c>Start().Opened</c> ловил ровно этот миг —
+    /// теперь ждём до 10 с и повторяем ТОЛЬКО на «занят»: отказ по праву/адресу возвращается сразу.
+    /// </summary>
+    private static bool Started(Stand stand)
+    {
+        var until = DateTime.UtcNow.AddSeconds(10);
+
+        while (true)
+        {
+            var start = stand.Gate.Start();
+
+            if (start.Opened) return true;
+            if (start.ReasonKey != PanelStrings.PhoneGatePortBusyFormat) return false;
+            if (DateTime.UtcNow >= until) return false;
+
+            System.Threading.Thread.Sleep(25);
+        }
+    }
 
     // ---- право: калитка открывается ТОЛЬКО им ------------------------------------------------
 
@@ -2366,7 +2387,13 @@ public sealed class PhoneGateTests
         stand.Gate.EnsureSubscription();
 
         Assert.Equal(2, events.Opens);
-        Assert.True(stand.Gate.Listening);
+        // ⚠️ Слушателя подтверждает TCP-проба: после переоткрытия ждём её, а не один замер (DEF-339).
+        var listeningUntil = DateTime.UtcNow.AddSeconds(10);
+
+        while (!stand.Gate.Listening && DateTime.UtcNow < listeningUntil)
+            System.Threading.Thread.Sleep(25);
+
+        Assert.True(stand.Gate.Listening, "калитка не подтвердила слушателя после переоткрытия");
     }
 
     /// <summary>

@@ -317,7 +317,17 @@ public class DetailsAndRestoreTests
             Click(run);
             Click(run);
 
-            Wait(() => backups.RestoreCalls >= 1, "накат не начался");
+            // ⚠️ ЖДЁМ ФАКТ UI, А НЕ ТОЛЬКО ФАКТ ВЫЗОВА (DEF-338, 26.12.2026): работник докладывает
+            // ход (`RestoreProgressBoard.Step`) из своего потока, а окно получает число через
+            // диспетчер; `RestoreCalls >= 1` наступает РАНЬШЕ, чем окно успевает показать ход.
+            // Поэтому ждём состояние окна (занятость, полоса, 0,2 = 2 из 10, строка «осталось»)
+            // — и только потом утверждаем то же, что и раньше.
+            Wait(
+                () => window.Busy
+                    && window.RestoreProgressVisible
+                    && Math.Abs(window.RestoreProgressValue - 0.2) < 0.0005
+                    && window.RestoreProgressLine.Contains("осталось", StringComparison.OrdinalIgnoreCase),
+                "окно не показало ход наката 0,2 (2 из 10) — проверка не через то состояние");
 
             Assert.Equal(1, backups.RestoreCalls);       // сторож: второй щелчок не прошёл
             Assert.True(window.Busy);                    // занятость держится, пока операция не кончилась
@@ -782,9 +792,15 @@ public class DetailsAndRestoreTests
         public CopyOutcome CreateCopy(string archivePath, bool serverRunning, bool shareable, Action<string>? progress = null)
         {
             Creates++;
+
+            // ⚠️ ГОТОВЫЙ ОТВЕТ — СРАЗУ, БЕЗ ЗАТВОРА (DEF-340, 26.12.2026): затвор `_copy` держит
+            // копию для проверки «полоса хода видна, пока копия идёт», а проверке итога нужен
+            // ГОТОВЫЙ ответ. Ждать 5 с (столько держит затвор) значило гоняться с `WaitFor` (4 с) —
+            // отсюда и флейк «плашка итога не показана». Готовый ответ отдаётся немедленно.
+            if (CopyResult is not null) return CopyResult;
+
             _copy.Wait(TimeSpan.FromSeconds(5));
 
-            if (CopyResult is not null) return CopyResult;
             return CopyAnswer.Length > 0
                 ? new CopyOutcome(false, CopyAnswer, null)
                 : new CopyOutcome(true, string.Empty, null);
