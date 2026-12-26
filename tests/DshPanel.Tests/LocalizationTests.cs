@@ -735,7 +735,11 @@ public class LanguageStateTests
         var root = SourceStringsTests.FindRepositoryRoot(AppContext.BaseDirectory);
         Assert.False(string.IsNullOrEmpty(root), "не нашёл корень репозитория");
 
-        var readme = File.ReadAllLines(Path.Combine(root!, "release", "tree", file));
+        // README×3 живут в release\tree приватного репозитория; в ПУБЛИЧНОМ дереве release/tree наложено
+        // в корень, и README×3 стоят в корне (каталога release/tree нет). Раскладка не меняет проверку:
+        // сверяется тот же абзац того же файла; при приватной раскладке отсутствие файла — по-прежнему падение.
+        var releaseTree = Path.Combine(root!, "release", "tree");
+        var readme = File.ReadAllLines(Directory.Exists(releaseTree) ? Path.Combine(releaseTree, file) : Path.Combine(root!, file));
 
         // Ищем абзац по ЕГО ПЕРВЫМ СЛОВАМ, а не по номеру строки: номер уедет от любой правки выше.
         var first = language switch
