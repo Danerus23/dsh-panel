@@ -154,11 +154,15 @@ function Get-GitHubAssets {
     if ($map.Count -eq 0) { $script:gitHubError = ('в выпуске ' + $Tag + ' не видно ни одного ассета'); return $null }
 
     # Дата СОЗДАНИЯ релиза (UTC) — тоже число выпуска: её называет `ReleaseDate` манифеста.
-    $created = [string]$json.createdAt
+    # ⚠️ ConvertFrom-Json отдаёт [datetime] Kind=Utc, а [string] теряет «Z»; Parse считал бы время
+    # местным (UTC+3), и у релизов, созданных в [00:00, 03:00) UTC, дата съезжала бы на сутки.
+    # Поэтому DateTime разбирается как DateTime (Kind-aware), а строковый путь остаётся прежним Parse.
+    $created = $json.createdAt
     $script:releaseCreated[$Tag] = ''
     if ($created) {
         try {
-            $script:releaseCreated[$Tag] = ([DateTimeOffset]::Parse($created, [Globalization.CultureInfo]::InvariantCulture)).UtcDateTime.ToString('yyyy-MM-dd')
+            $dto = if ($created -is [datetime]) { [DateTimeOffset]([datetime]$created) } else { [DateTimeOffset]::Parse([string]$created, [Globalization.CultureInfo]::InvariantCulture) }
+            $script:releaseCreated[$Tag] = $dto.UtcDateTime.ToString('yyyy-MM-dd')
         }
         catch {
             $script:gitHubError = ('дата создания выпуска не разобралась: ' + $created)
