@@ -124,7 +124,12 @@ public static class BackupFolder
                 CreatedAt = fileTime,
                 Bytes = bytes,
                 Readable = false,
-                Error = read.Note.Length > 0 ? read.Note : PanelStrings.BackupUnknown,
+                // ОБРЫВОК называется ОБРЫВКОМ, а не технической причиной (S07): файл открыться
+                // не смог, а начинается он как zip — значит кончился раньше данных. Чужой
+                // (но целый) zip без описи так НЕ зовётся: он читается, и причина у него своя.
+                Error = read.State == ManifestState.Unreadable && ZipReader.LooksLikeZip(full)
+                    ? PanelStrings.RestoreArchiveTruncated
+                    : (read.Note.Length > 0 ? read.Note : PanelStrings.BackupUnknown),
             };
 
         var ourKind = BackupManifest.IsOurKind(manifest.Kind);
@@ -144,7 +149,59 @@ public static class BackupFolder
             Readable = read.State == ManifestState.Read && ourKind,
             Error = read.Note,
             EngineVersion = manifest.Versions.TryGetValue("dsh", out var version) ? version : string.Empty,
+
+            // Здоровье сервера DSH на момент снятия — ДАННЫЕ строки списка (S05, S18):
+            // по ним таблица ставит пометки. Старая опись без полей даёт false/0 — «не знаем».
+            EngineBroken = manifest.EngineBroken,
+            EngineMissing = manifest.EngineMissing,
+            EngineFirstMissing = manifest.EngineFirstMissing,
+            EngineForeign = manifest.EngineForeign,
+            LiveCopy = manifest.LiveCopy,
+
+            // ПРИВАТНЫЕ КЛЮЧИ В КОПИИ (S12): вид группы `key-ring` в описи. Старая опись
+            // такого вида не знает и даёт `false` — «не знаем» здесь читается как «нет» же,
+            // но пометка — только утверждение «есть», ложного «нет» она не производит.
+            WithKeyRing = manifest.Kinds.ContainsValue(BackupRootKinds.KeyRing),
         };
+    }
+
+    /// <summary>
+    /// БРОШЕННЫЕ НЕДОДЕЛАННЫЕ АРХИВЫ в папке (S10). Отдельно от списка копий: копией такой
+    /// файл не считается (и в список не попадает), но место занимает и говорит о прошлом сбое.
+    /// Убирает их вызывающий — здесь только чтение, как и у всего списка.
+    /// </summary>
+    public static IReadOnlyList<BackupPart> FindParts(string folder)
+    {
+        var parts = new List<BackupPart>();
+
+        try
+        {
+            if (!Directory.Exists(folder)) return parts;
+
+            foreach (var file in Directory.GetFiles(folder))
+            {
+                var name = Path.GetFileName(file);
+                if (!BackupNaming.IsPartial(name)) continue;
+
+                long bytes = 0;
+                try
+                {
+                    bytes = new FileInfo(file).Length;
+                }
+                catch
+                {
+                    // Размер — часть строки, но не повод её не показывать.
+                }
+
+                parts.Add(new BackupPart(file, name, bytes));
+            }
+        }
+        catch
+        {
+            // Папка недоступна — о ней скажет List; обрывок — не повод падать.
+        }
+
+        return parts;
     }
 
     /// <summary>Время из описи — строкой «гггг-ММ-дд ЧЧ:мм:сс», как писал и v1. Не разобралось — null.</summary>
@@ -169,3 +226,6 @@ public sealed record BackupListResult(IReadOnlyList<BackupEntry> Entries, string
 
     public bool Ok => Problem.Length == 0;
 }
+
+/// <summary>Недоделанный архив в папке копий: путь, имя и сколько он занимает (S10).</summary>
+public sealed record BackupPart(string Path, string Name, long Bytes);

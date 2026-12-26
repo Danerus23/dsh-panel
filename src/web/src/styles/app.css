@@ -3,6 +3,7 @@
    слов. Ни одного внешнего ресурса: шрифты — системный стек. */
 
 @import "./tokens.css";
+@import "./redesign.css";
 
 *,
 *::before,
@@ -18,7 +19,14 @@ html {
      44 зацепа + 8 зазора; то же число берёт автоскролл (`config.ts`, «меняешь число — меняешь проверку»).
      Что скажет браузер сам (фокус, scrollIntoView), тоже обязано оставить это место свободным
      (WCAG 2.2 SC 2.4.11, C43 / F110; вердикт t10 §1б). */
-  scroll-padding-bottom: var(--dp-bottom-reserve, 52px);
+  /* DEF-297: при открытой клавиатуре и `scroll-padding` обязан уступить её высоту — тот же
+     `--dp-vv-inset`, что поднимает нижний стек; иначе фокус/scrollIntoView прячут элемент под
+     клавиатурой. Без клавиатуры переменная = 0px и число прежнее. */
+  scroll-padding-bottom: calc(var(--dp-bottom-reserve, 52px) + var(--dp-vv-inset, 0px));
+  /* DEF-285: в установленном приложении (standalone) Chrome по «потянуть вниз» делал
+     pull-to-refresh — лист закрывали жестом, а страница перезагружалась. `contain` гасит только
+     цепной скролл за край, обычная прокрутка ленты работает как раньше. */
+  overscroll-behavior-y: contain;
 }
 
 /* ЗАПАС СНИЗУ — ОДНО число на все состояния (`60-forms` §7: страница не прыгает; D11 §1.2).
@@ -39,6 +47,8 @@ body {
   line-height: 1.5;
   overflow-wrap: anywhere;
   -webkit-text-size-adjust: 100%;
+  /* DEF-285: то же на `body`: жест «вниз» по листу не должен тянуть обновление страницы. */
+  overscroll-behavior-y: contain;
 }
 
 :focus-visible {
@@ -217,28 +227,6 @@ button.dp-quiet:disabled {
   border-color: var(--dp-line-soft);
   cursor: progress;
 }
-/* Semi-кнопка «тихого» действия: размеры и цвета наши (Semi даёт поведение и фокус).
-   Цель ≥ 44, граница органа 3:1 — числа банка 30 §3 / 31 §3. */
-.semi-button.dp-semi-quiet {
-  min-height: 44px;
-  min-width: 44px;
-  padding: 8px 16px;
-  border: 1px solid var(--dp-line);
-  border-radius: 8px;
-  background: transparent;
-  color: var(--dp-ink);
-  font-size: 16px;
-}
-
-.semi-button.dp-semi-quiet:hover {
-  background: var(--dp-accent-wash);
-}
-
-.semi-button.dp-semi-quiet:disabled {
-  color: var(--dp-ink-2);
-  border-color: var(--dp-line-soft);
-}
-
 a.dp-link {
   color: var(--dp-accent);
   text-decoration: underline;
@@ -334,6 +322,37 @@ a.dp-link {
 
 /* Своё сообщение человека: справа, пузырь ≤ 85 % колонки И ≤ 60ch (D16: длина строки важнее ширины
    поверхности), скругление как у мессенджера. */
+/* `hidden` СИЛЬНЕЕ наших правил (t23, F-03): `.dp-actions { display: flex }` перебивал встроенное
+   `[hidden] { display: none }` браузера, и скрытый футер правки оставался на экране — с ним
+   возвращались ДВЕ «Отмены». Одно правило чинит это для всей страницы. */
+[hidden] {
+  display: none !important;
+}
+
+/* СТРОКА РЕПЛИКИ ЧЕЛОВЕКА (t23, кадр `B-group`): пузырь и время ПОД ним — время стоит снаружи
+   пузыря, иначе оно читалось бы как часть текста. Ширина прежняя: min(85 % колонки, 60ch) — её
+   держит строка, у пузыря остаётся 100 % строки (D16 §6 мерит именно пузырь). */
+.dp-msg-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  align-self: flex-end;
+  max-width: min(85%, 60ch);
+}
+/* Пузырь внутри строки занимает ВСЮ её ширину: предел min(85 %, 60ch) держит строка (иначе 85 %
+   считались бы от строки, а не от колонки — D16 §6 мерит пузырь и ждёт 517 при 673). */
+.dp-msg-row > .dp-msg.dp-user {
+  max-width: 100%;
+}
+/* ВРЕМЯ реплики: 14 px, тихий тон, цифры не пляшут (tabular-nums) — как метка в кадре `B-group`. */
+.dp-msg-time {
+  margin: 0 2px 0 0;
+  color: var(--dp-ink-2);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
 .dp-msg.dp-user {
   align-self: flex-end;
   max-width: min(85%, 60ch);
@@ -481,6 +500,122 @@ a.dp-link {
   white-space: pre;
   overflow-wrap: normal;
 }
+
+/* ── КОПИРОВАНИЕ БЛОКА КОДА (DEF-202, слово владельца 18.11.2026; вид — `_team\def-202\r3-itog.md`)
+   ОДИН значок на блок кода — в правой части ПУСТОЙ полосы-шапки НАД кодом. У реплики значка нет,
+   переключателя «не переносить» нет: блок кода и так не переносит строки (`.dp-md pre`).
+   Числа вида: полоса 44, подложка САМОГО блока (`--dp-line-soft`), волосяная линия `--dp-line`
+   под полосой, знак 18 в тоне `--dp-ink-2` (тише кода), отступ справа 4, радиус блока 8,
+   цель 44 × 44 невидима вокруг знака (`30-mobile-web.md` §3, `80` §2 Ш-10…Ш-12). */
+.dp-md .dp-code {
+  margin: 0 0 8px;
+  max-width: 100%;
+  border-radius: 8px;
+  /* Подложка ОДНА на полосу и код: полоса не выглядит приклеенной другим цветом. */
+  background: var(--dp-line-soft);
+}
+
+/* Полоса-шапка. Она пустая: в ней только значок, поэтому шапка не спорит с кодом за место. */
+.dp-md .dp-code-bar {
+  display: flex;
+  align-items: center;
+  /* Значок — у ПРАВОГО края (вид R3), а не по центру полосы. */
+  justify-content: flex-end;
+  height: 44px;
+  /* Отступ значка от края блока — 4 (вид R3); цель при этом остаётся 44 × 44. */
+  padding-right: 4px;
+  /* Волосяная линия: подложка у полосы и кода одна, разделяет их только она. */
+  border-bottom: 0.5px solid var(--dp-line);
+}
+
+/* Код внутри обёртки: подложку и радиус держит ОБЁРТКА, а прежняя отбивка снята — иначе между
+   полосой и кодом было бы двойное поле (8 + 8). Прокрутка вбок остаётся у `pre` (правило выше). */
+.dp-md .dp-code > pre {
+  margin: 0;
+  border-radius: 0 0 8px 8px;
+  background: none;
+}
+
+/* Значок: цель 44 × 44, знак 18, БЕЗ плашки, рамки и тени (`80` §2 Ш-10…Ш-12); видимой подписи
+   нет — имя несёт `aria-label` из словаря (`PhoneWebCopyLabel`). */
+.dp-md .dp-code-copy {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  /* Тон тише кода: значок служебный, код — содержание. */
+  color: var(--dp-ink-2);
+  cursor: pointer;
+}
+
+/* Знак «копировать» — ДВА ЛИСТА без картинки, шрифта и внешних запросов: лист 9 px, смещение 4 —
+   контур 13 × 13 в окне 18 (так замерен утверждённый кадр `frame-final-360.png`: `r3-itog.md`
+   называет окно знака, а видимый контур в нём 13). */
+.dp-md .dp-code-copy::before,
+.dp-md .dp-code-copy::after {
+  content: "";
+  position: absolute;
+  box-sizing: border-box;
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid currentColor;
+  border-radius: 2px;
+}
+
+/* Задний лист — выше и левее переднего: видны только его верхний и левый края (как в кадре). */
+.dp-md .dp-code-copy::before {
+  top: calc(50% - 6.5px);
+  left: calc(50% - 6.5px);
+}
+
+/* Передний лист — на подложке полосы: он и стирает задний там, где они накладываются. */
+.dp-md .dp-code-copy::after {
+  top: calc(50% - 2.5px);
+  left: calc(50% - 2.5px);
+  background: var(--dp-line-soft);
+}
+
+/* ПОДТВЕРЖДЕНИЕ — СМЕНА ЗНАКА (1,5 с держит SessionScreen): тот же орган, та же цель, галочка
+   `--dp-good` в её середине, поэтому раскладка не едет. Движения нет вовсе (`80` §7 Ш-40) —
+   поэтому `prefers-reduced-motion` гасить нечего, а смена и объявление остаются при любом выборе. */
+.dp-md .dp-code-copied::before {
+  content: none;
+}
+
+.dp-md .dp-code-copied::after {
+  width: 6px;
+  height: 11px;
+  top: calc(50% - 7px);
+  left: calc(50% - 3px);
+  border: 0;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  border-radius: 0;
+  background: none;
+  transform: rotate(45deg);
+}
+
+.dp-md .dp-code-copied {
+  color: var(--dp-good);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* Подтверждение — смена знака, а не движение: гасить нечего, но сторож `*` выше держит это
+     правило исполняемым и тогда, когда позже появится переход. */
+  .dp-md .dp-code-copy {
+    transition: none;
+    animation: none;
+  }
+}
+
 /* Цитата — полоса слева, текст тише, подложки нет. */
 .dp-md blockquote {
   margin: 0 0 8px;
@@ -506,6 +641,125 @@ a.dp-link {
   margin: 12px 0;
   border: 0;
   border-top: 1px solid var(--dp-line-soft);
+}
+
+/* ── ТАБЛИЦА В ЛЕНТЕ (D12, 15.11.2026; правила вида — `_team\d12-tablicy\d1-vid.md` §2–§4) ──────────
+   Настоящая `<table>`: обёртка прокручивается ВБОК ВНУТРИ СЕБЯ, страница остаётся одномерной
+   (WCAG 1.4.10), а таблица занимает то, что просит содержимое: `max-content` + `min-width:100%` —
+   влезает → на ширину реплики; не влезает → растёт и едет. Порога «≥4 столбцов», как у DSH, нет —
+   тот же вид без JS. Новых цветов нет: линия — `--dp-line-soft`; кегль 13/22 и поля 10×16 — DSH-тема
+   0.2.1-rc.2 (`--dsw-font-markdown-table*`) и `10` §3.2 (13 — исключение с замером). */
+
+/* 1. ОБЁРТКА. Прокрутка ВСЕГДА: на телефоне наведения нет, иначе широкая таблица не поедет вовсе
+   (названное расхождение с DSH, где прокрутка включается `:hover`/`:focus-visible`). Отбивка снизу —
+   8, как у абзаца (`31` §1.3); у последнего ребёнка её снимает существующее `.dp-md > :last-child`.
+   Кольцо фокуса — ОБЩЕЕ `:focus-visible` продукта (`app.css:44-48`): 2 px `--dp-focus`, offset 2;
+   своего вида не заводим (отступление №39 включает только `tabindex="0"`). */
+.dp-md .dp-table-wrap {
+  margin: 0 0 8px;
+  max-width: 100%;
+  overflow-x: auto;
+  /* Прокрутка таблицы не тянет за собой страницу (DSH: `._tableScroll_1ypvv_192`). */
+  overscroll-behavior-x: contain;
+}
+
+/* 2. АВТОМАСШТАБ — ОДНО правило вместо двух режимов DSH (там порог «≥4 столбцов»):
+      влезает → на ширину реплики (`min-width:100%`); не влезает → растёт (`width:max-content`)
+      и прокручивается ВНУТРИ обёртки, страница остаётся одномерной.
+   Специфичность: селектор с обёрткой (0,2,1) обязан быть СИЛЬНЕЕ любого `.dp-md table` (0,1,1),
+   иначе `width:max-content` без `min-width` побеждает и таблица вылезает за экран (D12 §4). */
+.dp-md .dp-table-wrap > table {
+  border-collapse: collapse;
+  width: max-content;
+  min-width: 100%;
+  font-size: 13px;
+  line-height: 22px;
+}
+
+/* 3. ЯЧЕЙКИ. Только НИЖНЯЯ линия: ни вертикальных, ни внешней рамки. Нижнего предела ширины НЕТ
+   (слово владельца R1: «много вижу свободного места» — именно `min-width:100px` из DSH давал 108 px
+   на столбец с текстом 50 px); верхний предел ОСТАЁТСЯ, чтобы одна длинная ячейка не растянула
+   таблицу; обрезки нет («обрезать не нужно», R1). Вертикаль — верх строки, а не середина: у строки
+   «метка + абзац» иначе метка висит в середине абзаца. */
+.dp-md th,
+.dp-md td {
+  padding: 10px 16px;
+  border: 0;
+  border-bottom: 0.5px solid var(--dp-line-soft);
+  /* Выравнивание по умолчанию — start (GFM `:---` = то же самое, класс не нужен). */
+  text-align: start;
+  vertical-align: top;
+  max-width: min(60vw, 320px);
+}
+
+/* Заголовок: 500 (четвёртый вес в файле — пришёл от DSH, назван в D12 §6), сверху линии нет. */
+.dp-md th {
+  font-weight: 500;
+  font-size: 13px;
+  line-height: 22px;
+  border-top: 0;
+}
+
+.dp-md td {
+  font-weight: 400;
+  font-size: 13px;
+  line-height: 22px;
+}
+
+/* Первая ячейка без левого поля, последняя — без правого: таблица держит те же 16, что и текст.
+   У `th` тоже (у DSH — только `td`): иначе шапка и тело не совпадают по правому краю. */
+.dp-md th:first-child,
+.dp-md td:first-child {
+  padding-left: 0;
+}
+
+.dp-md th:last-child,
+.dp-md td:last-child {
+  padding-right: 0;
+}
+
+/* 4. Код в ячейке — 11 px. Селектор ОБЯЗАН держать `table` (0,1,2), а не быть `table code` (0,0,2):
+   иначе проиграет существующему `.dp-md code { font-size: inherit }` и код в таблице станет 16 px.
+   Подложка, поля и радиус — существующие (`.dp-md code`), своих чисел нет. */
+.dp-md table code {
+  font-size: 11px;
+}
+
+/* 5. ВЫРАВНИВАНИЕ СТОЛБЦОВ (GFM `:---:`). `style=` в ленте запрещён санитайзером, поэтому
+   выравнивание едет КЛАССОМ от рендерера: `dp-ta-c` — центр, `dp-ta-e` — правый край;
+   `start` — умолчание, класс не ставится. */
+.dp-md table .dp-ta-c {
+  text-align: center;
+}
+
+.dp-md table .dp-ta-e {
+  text-align: end;
+}
+
+/* 6. `60ch` — предел ТЕКСТА, а не таблицы (D12 §4): шесть столбцов просят 539 px, а 60ch на 720 —
+   517,5 px, то есть в 60ch таблица ползла бы на 21 px. Реплике С ТАБЛИЦЕЙ отдаётся вся поверхность
+   (до 720), а её текстовые дети держат прежние 60ch. Где `:has()` нет — остаются прежние 60ch, то есть
+   тихая деградация к «как раньше», а не сломанная вёрстка. Принятый `d16-adaptive.spec` тест 5 не
+   двигается: в его `.dp-md` таблицы нет, `:has()` не срабатывает. */
+.dp-md:has(> .dp-table-wrap) {
+  /* R5/DEF-316: D16 задаёт `.dp-page-session .dp-md { width: 60ch }` — на 320 это 485 px при
+     пузыре 288; обёртка с `max-width:100%` считала 100% от 485 и не скроллилась, таблица
+     вылезала за пузырь/экран (страница режется `overflow-x:clip`). Реплике с таблицей — ширина
+     пузыря, а не 60ch; длину ТЕКСТА по-прежнему держат абзацы (max-width:60ch ниже). */
+  width: 100%;
+  max-width: none;
+}
+
+.dp-md:has(> .dp-table-wrap) > p,
+.dp-md:has(> .dp-table-wrap) > h4,
+.dp-md:has(> .dp-table-wrap) > h5,
+.dp-md:has(> .dp-table-wrap) > h6,
+.dp-md:has(> .dp-table-wrap) > ul,
+.dp-md:has(> .dp-table-wrap) > ol,
+.dp-md:has(> .dp-table-wrap) > blockquote,
+.dp-md:has(> .dp-table-wrap) > pre,
+.dp-md:has(> .dp-table-wrap) > hr {
+  max-width: 60ch;
 }
 
 /* Отказ догруза «раньше» (R4): ТОНКАЯ строка, а не блок — место в ленте не занимает,
@@ -536,6 +790,184 @@ a.dp-link {
   color: var(--dp-ink-2);
   font-size: 14px;
   padding: 0 4px;
+}
+
+/* DEF-276 (макет A, вердикт владельца 13.12): ХОД как в DSH — шапка с временем,
+   внутри свёртки промежуточный текст и группы вызовов; готовый отчёт — снаружи, внизу. */
+/* DEF-294 (направление владельца 14.12 ~01:34): ПОЛОСА ХОДА — В КОЛОНКЕ ПУЗЫРЯ агента.
+   Раньше `li.dp-turn-block` тянулся на 100% колонки ленты, и его шапка (таймер справа) уходила
+   под фиксированную кнопку «наверх» (.dp-toup, right: max(8px, …))— FAB перекрывал таймер на
+   360/390/720/904. Пузырь агента уже ограничен `min(85%, 60ch)` и оставляет правый жёлоб под FAB;
+   полоса встаёт в ту же колонку (та же норма, без нового языка), внутренние детали и отчёт тянутся
+   на её всю ширину — правый край хода и пузыря совпадает, отчёт остаётся СНАРУЖИ свёртки (DEF-276).
+   Ширина — `width`, а не `max-width`: живой короткий ход тоже занимает колонку, иначе шапка
+   сжималась по содержимому и таймер стоял не там, где у завершённого хода. */
+.dp-turn-block {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  /* Волна 8 (7.3, вердикт 14.12, rational-c-feed): ход и его готовый отчёт — ОДИН блок.
+     Отчёт продолжает карточку хода через общую рамку (hairline = рамка карточки, 
+     border-top: 0 по макету), поэтому зазора между details и отчётом нет. */
+  gap: 0;
+  width: min(85%, 60ch);
+  align-self: flex-start;
+}
+.dp-turn-details,
+.dp-turn-body {
+  width: 100%;
+}
+/* Отчёт хода — тот же край колонки, что у шапки хода (DEF-294); пузыри ВНЕ хода не трогаем. */
+.dp-page-session .dp-turn-block > .dp-msg.dp-agent {
+  width: 100%;
+  max-width: 100%;
+}
+.dp-turn-details {
+  border: 1px solid var(--dp-line-soft);
+  border-radius: 8px;
+  background: var(--dp-card);
+}
+/* 7.3: ход с готовым отчётом — верхняя половина общей карточки (низ и скругление снизу — у отчёта).
+   Без отчёта (живой ход) свёртка остаётся отдельной карточкой с прежним радиусом 8. */
+.dp-turn-block:has(> .dp-turn-report) > .dp-turn-details {
+  border-bottom: 0;
+  border-radius: var(--r-card) var(--r-card) 0 0;
+}
+.dp-turn-details--live {
+  border-color: var(--dp-accent);
+}
+.dp-turn-sum {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  min-height: 44px;
+  cursor: pointer;
+}
+.dp-turn-sum::-webkit-details-marker {
+  display: none;
+}
+.dp-turn-chev {
+  color: var(--dp-ink-2);
+  flex-shrink: 0;
+  transition: transform 150ms var(--ease, ease);
+}
+.dp-turn-details[open] > .dp-turn-sum .dp-turn-chev,
+.dp-tg[open] > .dp-tg-sum .dp-turn-chev {
+  transform: rotate(90deg);
+}
+.dp-turn-name {
+  font-weight: 600;
+  font-size: 13px;
+}
+.dp-turn-time {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--dp-ink-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.dp-turn-time--live {
+  color: var(--dp-accent);
+}
+.dp-turn-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 12px 12px;
+}
+.dp-turn-text {
+  margin: 0;
+  font-size: 14px;
+  line-height: var(--lh-body, 1.45);
+  color: var(--dp-ink);
+}
+.dp-tg {
+  border: 1px solid var(--dp-line-soft);
+  border-radius: 6px;
+  background: var(--dp-canvas);
+}
+.dp-tg-sum {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  min-height: 44px;
+  cursor: pointer;
+}
+.dp-tg-sum::-webkit-details-marker {
+  display: none;
+}
+.dp-tg-name {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--dp-ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.dp-tg-state {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--dp-ink-2);
+}
+.dp-tg-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 12px 12px 30px;
+  font-size: 12px;
+  color: var(--dp-ink-2);
+}
+/* DEF-279 (слово владельца 13.12, макет feed-a, блок `think`): «Размышления» — свёрнутый блок шага.
+   Свёрнут ВСЕГДА, в том числе в живом ходе: текст показывается только тапом человека. */
+.dp-think {
+  border: 1px dashed var(--dp-line-soft);
+  border-radius: 6px;
+  background: var(--dp-canvas);
+}
+.dp-think-sum {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  min-height: 44px;
+  cursor: pointer;
+}
+.dp-think-sum::-webkit-details-marker {
+  display: none;
+}
+.dp-think-name {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--dp-ink-2);
+}
+.dp-think[open] > .dp-think-sum .dp-turn-chev {
+  transform: rotate(90deg);
+}
+.dp-think-text {
+  margin: 0;
+  padding: 0 12px 12px 30px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--dp-ink-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* 7.3: готовый отчёт — ПРОДОЛЖЕНИЕ карточки хода (та же ширина/края, общая рамка, низ — r-card),
+   снаружи свёртки details (DEF-276 цел). Значения — из утверждённого макета rational-c-feed.
+   Перебивает пузырь `.msg--agent` (`redesign.css`), потому что отчёт здесь не отдельный пузырь. */
+.dp-turn-block > .dp-msg.dp-agent.dp-turn-report {
+  width: 100%;
+  max-width: 100%;
+  margin-top: 0;
+  padding: 9px 12px;
+  border: 1px solid var(--dp-line-soft);
+  border-top: 0;
+  border-radius: 0 0 var(--r-card) var(--r-card);
+  background: var(--dp-card);
+  box-shadow: none;
 }
 
 .dp-error {
@@ -678,15 +1110,15 @@ h1:focus-visible {
   /* Весь экран одним взглядом: вопрос не съедает ленту и не упирается в кромки (`30` §1, `60` §7).
      ⚠️ V4/F2 (R1): здесь стояло `max-height: none` — тогда на 360×800 карточка выросла до 508 px
      при пределе 440, и D11 §4.2 («не больше `min(55dvh,480px)`») нарушалось. */
-  /* R6 (живая находка 13.11.2026): третий член — ВИДИМАЯ область над клавиатурой. Стек поднят на
-     `--dp-vv-inset` (ниже), но потолок считался только по `dvh` (layout-вьюпорт, клавиатурой не
-     меняется): на 320×603 с клавиатурой верх карточки уезжал за кромку (замер: top −20).
-     60 = зацеп 44 + зазор 8 + 8 запаса. */
-  max-height: min(55dvh, 480px, calc(100dvh - var(--dp-vv-inset, 0px) - 60px));
+  /* R6 (живая находка 13.11.2026): третий член — ВИДИМАЯ область над клавиатурой. DEF-302:
+     потолок считается от ВЫСОТЫ клавиатуры (`--dp-vv-kb`), а не от эффективной врезки
+     (`--dp-vv-inset` = клавиатура − offsetTop): сдвиг видимой области не меняет её высоту. */
+  /* 60 = зацеп 44 + зазор 8 + 8 запаса. */
+  max-height: min(55dvh, 480px, calc(100dvh - var(--dp-vv-kb, 0px) - 60px));
 }
 @media (max-height: 700px) {
   .dp-bottom .dp-question {
-    max-height: min(45dvh, 420px, calc(100dvh - var(--dp-vv-inset, 0px) - 60px));
+    max-height: min(45dvh, 420px, calc(100dvh - var(--dp-vv-kb, 0px) - 60px));
   }
 }
 
@@ -823,6 +1255,315 @@ h1:focus-visible {
 .dp-composer-input {
   resize: none;
   max-height: 168px;
+  /* R4 `Field-2-session` / `Field-2-new`: ПО УМОЛЧАНИЮ ДВЕ СТРОКИ везде — сессия, «Новая
+     задача», правка. 66 = 2 × 24 (line-height) + 16 (отбивки) + 2 (рамки). Выше — тот же
+     авто-рост до 6 строк; `min-height` держит низ так, что одна строка текста поле не складывает. */
+  min-height: 66px;
+}
+/* Нативный авто-рост: TaskComposer ставит data-field-sizing="content" ТОЛЬКО когда браузер умеет
+   `field-sizing`; иначе работает JS-запасной путь и атрибута нет. Потолок — max-height выше
+   (132 в компактной карточке, 168 в полном композере); выше него поле скроллится. */
+.dp-composer-input[data-field-sizing="content"] {
+  field-sizing: content;
+  overflow-y: auto;
+}
+.dp-composer-input::placeholder {
+  color: var(--dp-ink-soft);
+}
+
+/* СКРЕПКА ВНУТРИ ПОЛЯ (R4, `A-sys-cam`): обычная иконка без рамки-кнопки, цель 44×44, по центру по
+   вертикали — при росте поля до 6 строк остаётся в СЕРЕДИНЕ, а не у первой строки. Текст получает
+   отбивку справа, чтобы не уезжать под значок. */
+.dp-composer-field {
+  position: relative;
+}
+/* t23 (находка ревью t12): поле — БЛОК. Строчный `textarea` добавляет к обёртке высоту выносного
+   элемента шрифта (замер: обёртка 72 при рамке 66), и скрепка с `top: 50 %` встаёт на ~3 px ниже
+   центра ВИДИМОЙ рамки. С блоком высота обёртки = высоте рамки, центр скрепки = центр рамки —
+   и на двух строках, и на шести. */
+.dp-composer-field .dp-composer-input {
+  display: block;
+  padding-right: 56px;
+}
+.dp-composer-attach {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dp-ink);
+  cursor: pointer;
+}
+.dp-composer-attach svg {
+  width: 18px;
+  height: 18px;
+}
+
+/* ЛЕНТА 48 — ВСЕГДА, даже для одного фото (R4, `D1-rail1`): 5 × 48 + 4 × 8 = 272 ≤ 288 на 320.
+   `padding-top: 8` — место крестику, который свисает с угла фото на 6 px: он не ложится на поле
+   и не отбирает у ленты ни пикселя ширины. */
+.dp-composer-rail {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+}
+.dp-composer-photo {
+  position: relative;
+  width: 48px;
+  height: 48px;
+  flex: none;
+}
+.dp-composer-open {
+  display: block;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+}
+.dp-composer-open img {
+  display: block;
+  width: 48px;
+  height: 48px;
+  border-radius: 8px;
+  object-fit: cover;
+}
+/* Крестик: ВИЗУАЛ 24 (кадр `D1-rail1`), ЦЕЛЬ 32 — решение капитана 14.11.2026 (44 здесь не влезает
+   и было бы новым видом). Кружок свисает с правого верхнего угла фото на 6 px, как на кадре; поле
+   32×32 стоит так, что кружок приходится ровно в его середину. */
+.dp-composer-remove {
+  position: absolute;
+  top: -10px;
+  right: -10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.dp-composer-remove-dot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--dp-line);
+  border-radius: 50%;
+  background: var(--dp-card);
+  color: var(--dp-ink);
+}
+.dp-composer-remove-dot svg {
+  width: 12px;
+  height: 12px;
+}
+/* Плитка «до 5 фото» — ЁМКОСТЬ ленты, а не подсказка жеста (t4 §2): стоит, пока есть место. */
+.dp-composer-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  flex: none;
+  padding: 0 4px;
+  border: 1px dashed var(--dp-line);
+  border-radius: 8px;
+  color: var(--dp-ink-2);
+  font-size: 11px;
+  line-height: 1.2;
+  text-align: center;
+}
+
+/* ── ПРОСМОТР ФОТО (R4, `D2r-view-nohint`) ────────────────────────────────────────────────────── */
+/* Полный экран поверх листа (z 60 > 40 листа): кадр, в шапке «Закрыть» 44 и корзина 44, счётчик по
+   центру, стрелки 44 по краям кадра. Подсказок жестов НЕТ: корзина и стрелки — доступный путь
+   (WCAG 2.5.1), жест — второй. */
+.dp-photo-viewer-root {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: var(--dp-page);
+}
+.dp-photo-viewer {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+}
+.dp-photo-viewer-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  min-height: 60px;
+}
+.dp-photo-viewer-count {
+  flex: 1 1 auto;
+  margin: 0;
+  font-size: 14px;
+  color: var(--dp-ink-2);
+  text-align: center;
+}
+.dp-photo-viewer-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 8px 16px 24px;
+  overflow: hidden;
+  /* В 1× жест ВЕСЬ наш (ось жеста, Ж-25) — иначе браузер заберёт движение прокрутке страницы.
+     В зуме наоборот: панорама — родная прокрутка (Ж-17), см. правило `[data-zoom="on"]`. */
+  touch-action: none;
+}
+.dp-photo-viewer-stage[data-zoom="on"] {
+  touch-action: pan-x pan-y;
+}
+/* Окно кадра: ФИКСИРОВАННАЯ высота и `min-height: 0` — без этого contain врёт (Ж-2, находка 6). */
+.dp-photo-viewer-frame {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+  touch-action: none;
+}
+.dp-photo-viewer-frame[data-zoom="on"] {
+  touch-action: pan-x pan-y;
+}
+/* 1×: лента кадров — шаг = ширина окна; снап анимируется 250 мс кривой M3 (Ж-7, Ж-24). */
+.dp-photo-viewer-track {
+  display: flex;
+  height: 100%;
+  width: 100%;
+  will-change: transform;
+}
+.dp-photo-viewer-track[data-anim="on"] {
+  transition: transform 250ms cubic-bezier(0.2, 0, 0, 1);
+}
+.dp-photo-viewer-slide {
+  flex: 0 0 100%;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.dp-photo-viewer-image {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 8px;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+/* ЗУМ: кадр больше окна, панорама — РОДНАЯ прокрутка (Ж-17); границы кадра и «резинка» — браузера. */
+.dp-photo-viewer-pan {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  overflow: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-x pan-y;
+}
+.dp-photo-viewer-pan-image {
+  flex: none;
+  max-width: none;
+  max-height: none;
+  margin: auto;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dp-photo-viewer-track[data-anim="on"] {
+    transition: none;
+  }
+}
+/* Стрелки просмотра — ОРГАНЫ ШАПКИ (кадр `B-series`: ✕ · ← · счётчик · →), поэтому размеров
+   и положения здесь НЕТ: их держат `.dp-quiet`/`.dp-icon-button` (44×44) и поток шапки. */
+
+/* МЕСТО И СЛОВО вместо кадра, когда дверь чтения отказала (t4 §2.5): две беды — два слова. */
+.dp-photo-viewer-word {
+  max-width: 32ch;
+  margin: 0;
+  padding: 12px 16px;
+  border: 1px solid var(--dp-line);
+  border-radius: 8px;
+  background: var(--dp-card);
+  color: var(--dp-ink-2);
+  font-size: 14px;
+  line-height: 1.35;
+  text-align: center;
+}
+
+/* ── ФОТО В ЧАТЕ (S3b-UI, кадр `B-group`): одно — миниатюра 64; серия — до трёх и плитка «+N» ── */
+/* 64 — размер кадра (R3 §numbers: «Chat: миниатюра 64, группа 3 + «+2»»), зазор 6: три
+   миниатюры и плитка = 4×64 + 3×6 = 274 ≤ 288 на 320 — группа влезает в пузырь без прокрутки. */
+.dp-photo-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+.dp-photo-thumb,
+.dp-photo-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 64px;
+  height: 64px;
+  flex: none;
+  padding: 0;
+  border: 1px solid var(--dp-line);
+  border-radius: 8px;
+  background: var(--dp-card);
+  color: var(--dp-ink);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.dp-photo-thumb img {
+  display: block;
+  width: 62px;
+  height: 62px;
+  border-radius: 7px;
+  object-fit: cover;
+}
+/* Пока байтов нет — МЕСТО под кадр (скелет), а не пустота и не битая картинка. */
+.dp-photo-loading {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 7px;
+  background: var(--dp-line-soft);
+}
+/* Отказ двери — МЕСТО И СЛОВО: текст внутри плитки 64 (мелко — но это причина, а не украшение). */
+.dp-photo-failed {
+  display: block;
+  padding: 4px;
+  color: var(--dp-ink-2);
+  font-size: 10px;
+  line-height: 1.2;
+  text-align: center;
+  overflow: hidden;
+}
+.dp-photo-more {
+  border-style: dashed;
+  color: var(--dp-ink-2);
 }
 
 .dp-cancel {
@@ -920,6 +1661,35 @@ button[aria-disabled="true"] {
      4 px запаса к бюджету 200 (рат. §8 п. 2). */
   line-height: 1.25;
 }
+/* СКРЕПКА и СТРЕЛКА «вклиниться» (S3b, вид t3 §4.1): обе — кнопки-иконки 44×44 в строке
+   подписи поля, прижатые вправо. Глиф — 18×18, тем же способом, что шевроны D11 F2: `font-size`
+   Размер задан и у обёртки, и у `<svg>`.
+   Новых классов нет — правила висят на существующих селекторах. */
+.dp-composer-meta > .dp-icon-button {
+  margin-left: auto;
+}
+.dp-composer-meta > .dp-icon-button svg {
+  width: 18px;
+  height: 18px;
+}
+/* ВЕРХНЯЯ ПОЛОСА ЛИСТА (F-12 ревью t8): «назад» (только в шаге) слева, «свернуть» справа — ОДНА
+   полоса. Новых классов нет: обёртка — существующий `.dp-actions` (зазор 8), прижатие — это правило. */
+.dp-actions > .dp-sheet-collapse {
+  margin-left: auto;
+}
+
+/* СТРОКА ШАГА «Откуда фото» (F-10): шеврон справа — признак нажимаемости ДО касания
+   (`32a` А-1, `50` §2). Класс шеврона и иконка — существующие. */
+.dp-waiting-row > .dp-row-chevron {
+  margin-left: auto;
+}
+
+/* ЗАГОЛОВОК ШАГА (F-11): кегль существующей шкалы (16) и отбивка из шкалы (8), иначе браузерный
+   `h2` давал 24 px с полями 19,92. Класс — существующий `.dp-composer-label`. */
+h2.dp-composer-label {
+  font-size: 16px;
+  margin: 0 0 8px;
+}
 
 .dp-composer-label {
   font-weight: 600;
@@ -948,14 +1718,35 @@ button[aria-disabled="true"] {
   margin: 0;
 }
 
-/* Ровно ОДИН ряд: стоп + отправка. Перенос сделал бы второй ряд (+44 к высоте) —
-   поэтому `nowrap`, а «Повторить» живёт строкой в слоте. */
+/* Ряд действий: стоп + отправка. На обычной ширине они в одной строке; на 200 % (узкая
+   эффективная ширина) кнопка переносится ЦЕЛИКОМ, а не рвётся слово и не появляется
+   горизонтальная прокрутка (WCAG 1.4.10). «Повторить» по-прежнему живёт строкой в слоте. */
 .dp-composer-actions {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 6px;
   width: 100%;
+}
+/* ОТКЛИК НА НАЖАТИЕ (pointerdown), а не на отпускание: нажатая кнопка композера сжимается
+   (макет `.dp-btn:active`); флаг `data-pressed` TaskComposer ставит уже на pointerdown — для
+   касания, где `:active` может появиться позже. `touch-action: manipulation` убирает задержку. */
+.dp-composer-actions button {
+  touch-action: manipulation;
+  transition:
+    transform var(--t-fast) var(--ease),
+    background var(--t-fast) var(--ease),
+    color var(--t-fast) var(--ease),
+    border-color var(--t-fast) var(--ease);
+}
+.dp-composer-actions button:active:not(:disabled),
+.dp-composer-actions button[data-pressed="true"]:not(:disabled) {
+  transform: scale(0.94);
+}
+@media (prefers-reduced-motion: reduce) {
+  .dp-composer-actions button {
+    transition: none;
+  }
 }
 
 /* Стоп прижат влево: его коробка не зависит от ширины ярлыка отправки. */
@@ -1032,37 +1823,61 @@ button[aria-disabled="true"] {
    `overflow: hidden` обрезал карточку по низу — и вместе с ней исчезала строка «В очереди: N»
    с шевроном, единственный орган сворачивания (`60` §7: орган не исчезает). */
 .dp-queue {
+  /* B 14.12 ~21:38: очередь — ЛЁГКИЙ ЧИП 36 px, а не полная карточка. Контейнер прозрачен,
+     раскрытая панель получает свою карточку (`.dp-queue-panel`); ширина = стек−32, как у
+     композера; margin-bottom 8 — ЗАЗОР ЧИП → КОМПОЗЕР (DEF-298 сохранил 8, сменил вид). */
   pointer-events: auto;
-  width: 100%;
-  max-width: 720px;
-  margin-inline: auto;
+  width: calc(100% - 16px);
+  max-width: none;
+  margin: 0 8px 8px;
   display: flex;
   flex-direction: column;
+  gap: 8px;
   min-height: 0;
-  background: var(--dp-card);
-  border: 1px solid var(--dp-line);
-  border-radius: 8px;
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.28);
-  overflow: hidden;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  overflow: visible;
 }
 
 /* Свёрнутая строка — единственный видимый орган: счёт словами и шеврон справа. Цель 44 (`30` §3),
    цифры `tabular-nums` — число меняется, ширина не пляшет. */
 .dp-queue-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
-  /* Строка не сжимается никогда: это цель 44 и дверь сворачивания (D13-2). */
   flex: none;
-  min-height: 44px;
+  /* B: чип 36 px + рамка line-soft, бейдж-число и шеврон; цель 44 по ВЫСОТЕ даёт невидимое
+     расширение `::after` (визуал 36 — решение владельца, макет rational-b-composer). */
+  height: 36px;
+  min-height: 36px;
   padding: 0 12px;
-  border: 0;
-  background: transparent;
-  color: var(--dp-ink);
+  border: 1px solid var(--dp-line-soft);
+  border-radius: 18px;
+  background: var(--dp-card);
+  color: var(--dp-ink-2);
   font: inherit;
+  font-size: var(--fs-micro);
   text-align: left;
   cursor: pointer;
+  pointer-events: auto;
+}
+.dp-queue-row::after {
+  content: "";
+  position: absolute;
+  inset: -4px 0;
+}
+.dp-queue-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+.dp-queue-label {
+  white-space: nowrap;
 }
 /* D13-3 (R3): кольцо фокуса — ВНУТРИ кнопки. Строка лежит вплотную к кромкам карточки, и общее
    кольцо с `offset: 2` рисовалось СНАРУЖИ её рамки и обрезалось `overflow: hidden`: от кольца
@@ -1070,14 +1885,21 @@ button[aria-disabled="true"] {
 .dp-queue-row:focus-visible {
   outline-offset: -2px;
 }
-.dp-queue-count {
+.dp-queue-badge {
+  margin-left: auto;
+  padding: 1px 8px;
+  border: 1px solid var(--dp-line);
+  border-radius: 999px;
+  color: var(--dp-ink);
+  font-size: 13px;
+  line-height: 1.2;
   font-variant-numeric: tabular-nums;
 }
 .dp-queue-chevron {
-  margin-left: auto;
+  margin-left: 0;
   color: var(--dp-ink-2);
   /* Размер 18×18 — общим правилом `.dp-handle .dp-handle-chevron, .dp-queue-row .dp-queue-chevron`
-     ниже: Semi перебивал одиночный `font-size` (L3 F2). */
+     ниже: размер не должен зависеть от вложенного значка. */
 }
 
 /* Раскрытая панель: предел высоты и СВОЯ прокрутка списка — раскрытая очередь не съедает экран и
@@ -1093,6 +1915,12 @@ button[aria-disabled="true"] {
   min-height: 0;
   overflow: hidden;
   padding: 12px 12px 8px;
+  /* B: раскрытая панель — карточка (чип остаётся чипом под ней). */
+  background: var(--dp-card);
+  border: 1px solid var(--dp-line-soft);
+  border-radius: 16px;
+  box-shadow: var(--dp-elev-1);
+  pointer-events: auto;
 }
 
 .dp-queue-title {
@@ -1168,6 +1996,95 @@ button[aria-disabled="true"] {
 }
 
 .dp-queue-ask-title {
+  margin: 0;
+  font-weight: 600;
+}
+
+/* ── S3b-UI, t9: ОЧЕРЕДЬ — порядок, время, действия, миниатюра 44, «Следующее» ──────────────── */
+/* Строка пункта: миниатюра 44 слева (кадр `C1p-i-dt`) + текст; ниже метка места и время. */
+.dp-queue-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+/* Текст пункта — остаток строки: без этого он сжимается по содержимому, и предел 60ch перестаёт
+   работать (D16 §5 мерил именно ширину `.dp-queue-text`). */
+.dp-queue-main .dp-queue-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.dp-queue-thumb {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--dp-line);
+  border-radius: 8px;
+  background: var(--dp-card);
+  color: var(--dp-ink);
+  cursor: pointer;
+}
+.dp-queue-thumb img {
+  display: block;
+  width: 42px;
+  height: 42px;
+  border-radius: 7px;
+  object-fit: cover;
+}
+/* Время пункта — дата и СЕКУНДЫ (формат t4): те же 14 px и `tabular-nums`, что у метки места. */
+.dp-queue-time {
+  margin-left: auto;
+  color: var(--dp-ink-2);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* Действия СЛЕВА→СПРАВА: удалить · править · отправить — три цели по 44 в один ряд (`30` §3). */
+.dp-queue-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.dp-queue-actions .dp-icon-button {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+}
+/* ЗАКРЕПЛЁННАЯ СТРОКА «Следующее»: ПОД прокручиваемым списком и вне его — видна без перемотки. */
+.dp-queue-next {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: none;
+  padding: 8px;
+  border: 1px solid var(--dp-accent);
+  border-radius: 8px;
+  background: var(--dp-accent-wash);
+}
+.dp-queue-next-label {
+  margin: 0;
+  color: var(--dp-accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+.dp-queue-list-next {
+  max-height: none;
+  overflow: visible;
+}
+/* Строка выхода из правки — В ТОМ ЖЕ листе (t15): причина и два прямых ответа. */
+.dp-edit-leave {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--dp-line-soft);
+}
+.dp-edit-leave-ask {
   margin: 0;
   font-weight: 600;
 }
@@ -1284,11 +2201,16 @@ a.dp-icon-button {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  /* 8 сверху — тот самый зазор: запас стека вместе с ним равен 52 (44 зацепа + 8). */
-  padding: 8px 8px 0;
-  /* R6: стек поднят на `--dp-vv-inset` — значит и потолок обязан уменьшиться на него же, иначе
-     с клавиатурой стек выше видимой области и его верх уходит за кромку. */
-  max-height: calc(100dvh - var(--dp-vv-inset, 0px) - 80px);
+  /* DEF-292: ВЕРХНЕГО ОТБИВА 8 px БОЛЬШЕ НЕТ. Он был нужен запасному пути `--dp-bottom-reserve: 52`
+     (44 зацепа + 8), но с DEF-284 запас — ФАКТИЧЕСКАЯ видимая высота (низ стека − верх
+     верхнего ребёнка), а невысокий верх коробки в неё не входит. Разница вылезала только
+     у РАСКРЫТОЙ очереди: коробка 456 при запасе 448 (w8-f1). Дыхание между лентой и стеком
+     остаётся за лентой (padding-bottom 12), а коробка стека теперь равна своей видимой части. */
+  padding: 0 8px;
+  /* R6: стек поднят на `--dp-vv-inset` — значит и потолок обязан уменьшиться на высоту видимой
+     области. DEF-302: высота клавиатуры — `--dp-vv-kb` (без offsetTop): сдвиг видимой области
+     потолок не меняет. */
+  max-height: calc(100dvh - var(--dp-vv-kb, 0px) - 80px);
   pointer-events: none;
 }
 
@@ -1336,7 +2258,7 @@ a.dp-icon-button {
   background: var(--dp-line);
 }
 /* ШЕВРОНЫ зацепа и строки очереди — 18×18 (D11 §2.2/§3). ⚠️ L3 F2 (R2): стоявшее `font-size: 18px`
-   перебивало правило Semi (`.semi-icon` = 16 px), и шеврон был 16×16. Поэтому размер задан ЯВНО тремя
+   вложенный значок был 16×16. Поэтому размер задан ЯВНО тремя
    числами и с большей силой селектора (класс + родитель), а у самого `<svg>` — ещё и в пикселях:
    проверка мерит и обёртку, и картинку. */
 .dp-handle .dp-handle-chevron,
@@ -1401,22 +2323,27 @@ a.dp-icon-button {
    Подложка карточки и рамка — не прозрачный фон: значок не должен читаться поверх текста.
    Движения нет (ни `transition`, ни `scroll-behavior: smooth`) — прыжок мгновенный, поэтому
    `prefers-reduced-motion` выключать нечего. Контраст: значок `--dp-ink` на `--dp-card` (4,5:1),
-   рамка `--dp-line` к странице — 5,07 светлая / 5,54 тёмная (пол 3:1, contrast.test.ts). */
+   рамка `--dp-line` к странице — 5,07 светлая / 5,54 тёмная (пол 3:1, contrast.test.ts).
+   ВОЛНА 8 (7.4, вердикт 14.12, rational-c-feed): FAB «к последнему» — КРУГЛЫЙ 44×44, справа 12,
+   над композером (`запас + 12`); верхняя «к началу» — на 8 выше её низа (`запас + 64`) и появляется
+   ТОЛЬКО при прокрутке >2 экранов (`TO_TOP_SCREENS`, SessionScreen), а не при scrollY > 0. */
 .dp-tolast,
 .dp-toup {
   position: fixed;
-  /* D16: пара стоит у края КОЛОНКИ, а не вьюпорта: на телефоне остаётся 8, на планшете — 8 px
-     внутри края колонки. max() — то самое одно место, где без него не обойтись. */
-  right: max(8px, calc((100vw - 720px) / 2 + 8px));
+  /* D16: пара стоит у края КОЛОНКИ, а не вьюпорта: на телефоне остаётся 12 (7.4, макет), на
+     планшете — 12 px внутри края колонки. max() — то самое одно место, где без него не обойтись. */
+  right: max(12px, calc((100vw - 720px) / 2 + 12px));
   z-index: 2;
   display: flex;
   align-items: center;
   justify-content: center;
+  width: 44px;
+  height: 44px;
   min-width: 44px;
   min-height: 44px;
   padding: 0;
   border: 1px solid var(--dp-line);
-  border-radius: 8px;
+  border-radius: 50%;
   background: var(--dp-card);
   color: var(--dp-ink);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
@@ -1424,15 +2351,15 @@ a.dp-icon-button {
   cursor: pointer;
 }
 
-/* Нижняя — запас снизу (52) + 8 = 60 от видимого низа: над зацепом через его зазор. */
+/* Нижняя — над зацепом через зазор: `запас + 12` (волна 8, 7.4; было +8 в квадратной паре). */
 .dp-tolast {
-  bottom: calc(var(--dp-vv-inset, 0px) + var(--dp-bottom-reserve, 52px) + 8px);
+  bottom: calc(var(--dp-vv-inset, 0px) + var(--dp-bottom-reserve, 52px) + 12px);
 }
 
-/* Верхняя — над нижней через зазор 8: 52 + 8 + 44 + 8 = 112 (D1 §1.2). Знак — `IconArrowUp`:
-   шевроны уже значат «раскрыть/свернуть ввод», третьего значения у них не заводим. */
+/* Верхняя — над нижней через зазор 8: `запас + 64` (7.4; нижняя занимает `запас + 12` … +56).
+   Знак — `IconArrowUp`: шевроны уже значат «раскрыть/свернуть ввод», третьего значения не заводим. */
 .dp-toup {
-  bottom: calc(var(--dp-vv-inset, 0px) + var(--dp-bottom-reserve, 52px) + 60px);
+  bottom: calc(var(--dp-vv-inset, 0px) + var(--dp-bottom-reserve, 52px) + 64px);
 }
 /* Цифра — примета, слова — в доступном имени и в `role="status"` (`60` §8; «0» не печатается). */
 .dp-tolast-badge {
@@ -1478,6 +2405,25 @@ a.dp-icon-button {
   background: var(--dp-card);
   border-top: 1px solid var(--dp-line);
   border-radius: 16px 16px 0 0;
+}
+
+/* DEF-301: лист — нативный `<dialog>` в top layer (`showModal()`). Возвращаем позиционирование и
+   вид прежней `.dp-sheet`, снимая умолчания браузера (`top/bottom: 0`, `margin: auto`, рамка/цвет
+   Canvas, ограничения `dialog:modal`). `::backdrop` — бывший скрим; клик по нему = light-dismiss. */
+dialog.dp-sheet {
+  position: fixed;
+  top: auto;
+  margin: 0 auto;
+  border: 0;
+  border-top: 1px solid var(--dp-line);
+  color: var(--dp-ink);
+  height: auto;
+  max-width: 720px;
+  max-height: 100dvh;
+}
+dialog.dp-sheet::backdrop {
+  background: rgba(0, 0, 0, 0.45);
+  animation: dp-scrim-in 150ms var(--dp-ease) both;
 }
 /* Верхняя полоса листа: «свернуть» и единственная ручка свайпа вниз (D11 §2.2): от 64 px лист
    закрывается, меньше — возвращается тем же выездом 150 мс. `touch-action: none` — иначе браузер
@@ -1751,6 +2697,2821 @@ main.dp-enter {
   ::view-transition-group(root),
   ::view-transition-old(root),
   ::view-transition-new(root) {
+    animation: none !important;
+  }
+}
+
+/* ── S6: группы пространств, сводка, листы (16.11.2026) ────────────────────────────────────
+
+   ЧИСЛА — из вида (`_team\s6\design\r1-varianty.md` §2, §5) и действующих токенов пульта:
+   цель ≥ 44 (`30-mobile-web.md` §3), кегли 16/13, разнос целей 8, кольцо фокуса 2 — общее
+   (`:focus-visible`), цвета — только `--dp-*` (`tokens.css`; `contrast.test.ts` разбирает
+   ИМЕННО `tokens.css`, поэтому новых цветов здесь нет и быть не может). */
+
+/* КРУЖОК РАБОТЫ — наш, один на весь пульт (слово владельца 16.11.2026, пункт C опроса r1).
+   Размер — 1em: значок не меняет высоту строки (`10-foundations.md` §1.11), растёт вместе
+   с текстом при 200 %. Вращение — 600 мс linear infinite; `prefers-reduced-motion` гасит его
+   общим сторожем выше. */
+.dp-ring {
+  display: block;
+  inline-size: 1em;
+  block-size: 1em;
+}
+.dp-ring-spin {
+  animation: dp-ring-spin 600ms linear infinite;
+}
+@keyframes dp-ring-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ЗАГОЛОВОК ГРУППЫ: `h2` с кнопкой внутри, `⋮` — сестрой кнопки. Строка переносится, а не ломается:
+   на 320 и при 200 % текста сводка уезжает на вторую строку и остаётся справа, а имя ужимается. */
+.dp-group {
+  margin-top: 8px;
+}
+.dp-group-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-height: 44px;
+}
+.dp-group-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.dp-group-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--dp-ink);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+/* ШЕВРОН ПОВОРАЧИВАЕТСЯ НА МЕСТЕ: `transform` не участвует в раскладке, соседи не двигаются,
+   размер строки тот же (10 §1.11). 150 мс — принятое короткое движение (`90` №31). */
+.dp-group-chevron {
+  display: inline-flex;
+  flex: none;
+  color: var(--dp-ink-2);
+  transition: transform 150ms ease;
+}
+.dp-group-chevron-open {
+  transform: rotate(90deg);
+}
+.dp-group-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dp-group-summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  margin: 0;
+  color: var(--dp-ink-2);
+}
+.dp-group-more {
+  flex: none;
+}
+/* Строки группы — с отступом и тонкой линией (принятый «доработать» H1 вида). */
+.dp-group-list {
+  /* r2-t6-pravki §2: отступ строк 16 и линия 2 px (принятый «доработать» H1 вида). */
+  margin: 0 0 0 16px;
+  padding-left: 8px;
+  border-left: 2px solid var(--dp-line-soft);
+}
+
+/* Три точки вертикально — знак «действия пространства» (видимого слова нет, имя — в `aria-label`). */
+.dp-dots {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+.dp-dots i {
+  inline-size: 3px;
+  block-size: 3px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* Листы S6: заголовок, список выбора, строка «Пространство», поле имени. */
+.dp-sheet-title {
+  margin: 0 0 8px;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.dp-pick-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.dp-pick-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 4px;
+  border: 0;
+  border-bottom: 1px solid var(--dp-line-soft);
+  background: none;
+  color: var(--dp-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.dp-pick-row-current {
+  /* r2-vid §1.4: выбранное помечено подложкой акцента и знаком — не только жирным. */
+  background: var(--dp-accent-wash);
+  font-weight: 600;
+}
+.dp-pick-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* Пометка «по умолчанию» (t16): ЧИТАЕМЫЙ текст рядом с именем, не украшение — поэтому она без
+   aria-hidden и в потоке строки, а не значком. Кегль 13 и `--dp-ink-2` — как у прочих тихих
+   подписей пульта; цвета литералом не задаются (только `--dp-*`). */
+.dp-pick-default {
+  margin-left: 4px;
+  color: var(--dp-ink-2);
+  font-size: 13px;
+  font-weight: 400;
+}
+.dp-pick-mark {
+  flex: none;
+  color: var(--dp-accent);
+}
+.dp-space {
+  margin: 8px 0;
+}
+/* Строка «Пространство»: подпись, значение и шеврон — СЕТКОЙ, а не флексом.
+   Почему сетка: у флекс-строки значение сжималось в ноль и текст уезжал за экран (замер 320/200 %:
+   страница ехала вбок на 274 px). Треки сетки всегда складываются в ширину строки, поэтому
+   переполнения не бывает по построению. */
+.dp-space-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: "label value chevron";
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--dp-line);
+  border-radius: 8px;
+  background: var(--dp-card);
+  color: var(--dp-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  /* ОБЩЕЕ ПРАВИЛО ПУЛЬТА (button + white-space: nowrap) здесь не годится: значение этой строки —
+     ИМЯ пространства, и оно обязано переноситься (замер 320/200 %: со сторожем nowrap страница
+     ехала вбок на 91 px). Поэтому перенос ставим на саму строку — рядом с причиной. */
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.dp-space-label {
+  grid-area: label;
+  color: var(--dp-ink-2);
+  font-size: 13px;
+}
+.dp-space-value {
+  grid-area: value;
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+/* Узкий экран (320) и 200 % текста: пара «Пространство» + имя не влезает в одну строку — значение
+   встаёт ПОД подписью (r2 §6: «строка переносится, значение встаёт под подписью»). Порог 400 px —
+   наше число по замеру (на 360 пара занимает 329 при 328). */
+@media (max-width: 400px) {
+  .dp-space-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "label chevron" "value value";
+  }
+}
+.dp-space-value-empty {
+  color: var(--dp-ink-2);
+  font-weight: 400;
+}
+.dp-space-chevron {
+  grid-area: chevron;
+  color: var(--dp-ink-2);
+}
+.dp-rename-input {
+  display: block;
+}
+
+/* ЗАЦЕП ЛИСТА S6 — украшение внутри ШАПКИ листа: `aria-hidden`, без имени. Шапка при этом —
+   ручка свайпа вниз (DEF-285). Кнопки «Закрыть» нет (DEF-301, слово владельца 14.12): доступный
+   путь — Esc, light-dismiss, системная «назад» (нативный <dialog> в top layer). Цвет полоски —
+   `--dp-line`, тот же, что у прочих границ органов (3:1). */
+.dp-sheet-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  margin: -8px -8px 2px;
+  /* Вертикальный жест — ЛИСТУ, а не браузеру: иначе страница прокрутится/потянет обновление. */
+  touch-action: none;
+  cursor: grab;
+}
+
+.dp-sheet-grabber {
+  display: flex;
+  justify-content: center;
+  padding: 0;
+}
+.dp-sheet-grabber span {
+  inline-size: 40px;
+  block-size: 4px;
+  border-radius: 2px;
+  background: var(--dp-line);
+}
+
+/* ============================================================================================
+   ВОЛНА 2: РЕДИЗАЙН ЯДРА (t20). Стили утверждённых макетов лежат в `redesign.css`; здесь —
+   СШИВКА со старым слоем: новые классы на старых экранах и компактный композер внизу (вариант A).
+   Порядок важен: этот блок идёт ПОСЛЕ старых правил, поэтому и перекрывает их.
+   ============================================================================================ */
+
+/* ── Каркас двух экранов ─────────────────────────────────────────────────────────────────────── */
+.dp-page.dp-page-chats,
+.dp-page.dp-page-session {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 0;
+  background: var(--dp-canvas);
+  min-height: 100dvh;
+}
+.dp-page.dp-page-chats {
+  padding-bottom: 16px;
+}
+.dp-page.dp-page-session {
+  padding-bottom: calc(var(--dp-bottom-reserve, 96px) + var(--dp-vv-inset, 0px));
+}
+
+/* Шапка: липкая, белая, 56 px — как в макетах. */
+.dp-page-chats .dp-head,
+.dp-page-session .dp-head {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: 6px 12px;
+  min-height: 56px;
+  background: var(--dp-page);
+  border-bottom: 1px solid var(--dp-line-soft);
+}
+.dp-page-session .dp-head {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+.dp-page-chats .dp-head-row,
+.dp-page-session .dp-head-session-row {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0;
+}
+.dp-page-chats .dp-head-row {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+}
+.dp-page-chats h1,
+.dp-page-session h1 {
+  margin: 0;
+  font-size: var(--fs-h2);
+  line-height: var(--lh-title);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dp-page-session h1 {
+  font-size: var(--fs-title);
+}
+.dp-page-chats .dp-meta,
+.dp-page-session .dp-meta {
+  margin: 0;
+  font-size: var(--fs-micro);
+  color: var(--dp-ink-2);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.dp-page-chats .dp-head-actions,
+.dp-page-session .dp-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  margin: 0;
+}
+.dp-page-chats .dp-head-back,
+.dp-page-session .dp-head-back,
+.dp-page-session .dp-head-rename {
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
+}
+.dp-page-session .dp-head-rename {
+  margin-left: 2px;
+}
+.dp-page-chats .dp-head .dp-note,
+.dp-page-session .dp-head .dp-note {
+  flex-basis: 100%;
+  margin: 0 0 4px;
+  font-size: var(--fs-micro);
+}
+
+/* ── Список как чаты ────────────────────────────────────────────────────────────────────────── */
+.dp-page-chats .dp-chats-body {
+  padding: 4px 0 0;
+  display: block;
+}
+.dp-page-chats .dp-group {
+  margin: 0 0 8px;
+}
+.dp-page-chats .dp-group-head.group-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 12px 4px;
+  padding: 0;
+  min-height: 28px;
+  border: 0;
+  background: transparent;
+}
+.dp-page-chats .dp-group-title {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+}
+.dp-page-chats .dp-group-toggle.group-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dp-ink-2);
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.dp-page-chats .dp-group-chevron {
+  display: inline-flex;
+  transition: transform var(--t-fast) var(--ease);
+}
+.dp-page-chats .dp-group-chevron svg {
+  width: 14px;
+  height: 14px;
+}
+.dp-page-chats .dp-group-chevron-open {
+  transform: rotate(90deg);
+}
+.dp-page-chats .dp-group-summary {
+  margin: 0 8px 0 0;
+  font-size: var(--fs-micro);
+  color: var(--dp-ink-2);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.dp-page-chats .dp-group-more {
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
+}
+.dp-page-chats .dp-list.chats {
+  margin: 0;
+  padding: 0 12px;
+  list-style: none;
+  background: var(--dp-page);
+  border-radius: var(--r-card);
+  overflow: hidden;
+}
+.dp-page-chats .dp-row.chat {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-height: 72px;
+  margin: 0;
+  padding: 8px 4px;
+  border: 0;
+  border-bottom: 1px solid var(--dp-line-soft);
+  border-radius: 0;
+  background: transparent;
+  text-decoration: none;
+  color: inherit;
+}
+.dp-page-chats .dp-row.chat:last-child {
+  border-bottom: 0;
+}
+.dp-page-chats .chat__chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  flex: none;
+  border-radius: var(--r-md);
+  background: var(--dp-accent-wash);
+  color: var(--dp-accent);
+  font-size: var(--fs-title);
+  font-weight: 600;
+}
+.dp-page-chats .dp-row-main.chat__main {
+  flex: 1;
+  min-width: 0;
+  display: block;
+}
+.dp-page-chats .dp-row-title.chat__name {
+  display: block;
+  margin: 0;
+  font-size: var(--fs-body);
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dp-page-chats .dp-row-meta.chat__preview {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 2px 0 0;
+  font-size: var(--fs-meta);
+  color: var(--dp-ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.dp-page-chats .chat__preview-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dp-page-chats .chat__preview-strong {
+  color: var(--dp-warn);
+  font-weight: 600;
+}
+.dp-page-chats .dp-state-mark {
+  flex: none;
+}
+.dp-page-chats .dp-state-mark svg {
+  width: 16px;
+  height: 16px;
+}
+.dp-page-chats .dp-row-side.chat__side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 3px;
+  min-width: 44px;
+  flex: none;
+  margin: 0;
+}
+.dp-page-chats .chat__time {
+  font-size: var(--fs-micro);
+  color: var(--dp-ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.dp-page-chats .dp-badge.badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--r-pill);
+  background: var(--dp-accent);
+  color: var(--dp-accent-ink);
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.dp-page-chats .dp-row-chevron {
+  display: none;
+}
+.dp-page-chats .new-chat {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: calc(100% - 24px);
+  min-height: 52px;
+  margin: 12px;
+  padding: 8px 16px;
+  border: 1px dashed var(--dp-line);
+  border-radius: var(--r-card);
+  background: transparent;
+  color: var(--dp-accent);
+  font-size: var(--fs-body);
+  font-weight: 600;
+  cursor: pointer;
+}
+.dp-page-chats .new-chat svg {
+  width: 20px;
+  height: 20px;
+}
+.dp-page-chats .note {
+  margin: 4px 16px 12px;
+  font-size: var(--fs-micro);
+  color: var(--dp-ink-2);
+}
+.dp-page-chats .dp-error-block,
+.dp-page-chats .dp-empty,
+.dp-page-chats .dp-skeleton {
+  margin: 12px;
+}
+.dp-page-chats .dp-empty {
+  background: var(--dp-page);
+  border-radius: var(--r-card);
+  padding: 24px 16px;
+}
+
+/* ── Лента сессии ──────────────────────────────────────────────────────────────────────────── */
+.dp-page-session .dp-feed {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: 12px 16px 16px;
+  list-style: none;
+}
+.dp-page-session .dp-msg-row {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+.dp-page-session .dp-msg.dp-user,
+.dp-page-session .dp-msg.dp-agent,
+.dp-page-session .dp-msg.dp-draft {
+  max-width: min(85%, 60ch);
+  padding: 9px 12px;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  overflow-wrap: anywhere;
+  border: 1px solid transparent;
+  border-radius: var(--r-bubble) var(--r-bubble) var(--r-bubble) var(--sp-1);
+}
+.dp-page-session .dp-msg.dp-user {
+  align-self: flex-end;
+  background: var(--dp-user);
+  color: var(--dp-ink);
+  border-bottom-right-radius: var(--sp-1);
+}
+.dp-page-session .dp-msg.dp-agent,
+.dp-page-session .dp-msg.dp-draft {
+  align-self: flex-start;
+  background: var(--dp-card);
+  border-color: var(--dp-line-soft);
+  border-bottom-left-radius: var(--sp-1);
+  box-shadow: 0 1px 1px rgba(20, 26, 38, 0.04);
+}
+.dp-page-session .dp-msg-time {
+  margin: 0;
+  padding: 0 4px;
+  font-size: var(--fs-micro);
+  color: var(--dp-ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.dp-page-session .dp-msg-row .dp-msg-time {
+  text-align: right;
+}
+.dp-page-session .dp-turn,
+.dp-page-session .dp-tool,
+.dp-page-session .dp-error {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  align-self: flex-start;
+  max-width: 100%;
+  margin: 0;
+  padding: 6px 12px 6px 8px;
+  border-radius: var(--r-pill);
+  background: var(--dp-accent-wash);
+  color: var(--dp-accent);
+  font-size: var(--fs-meta);
+  font-weight: 500;
+}
+.dp-page-session .dp-error {
+  background: var(--dp-danger-wash);
+  color: var(--dp-danger);
+}
+.dp-page-session .dp-tool {
+  background: transparent;
+  color: var(--dp-ink-2);
+  padding-left: 2px;
+}
+.dp-page-session .dp-feed > li.dp-day-start {
+  position: relative;
+}
+.dp-page-session .dp-feed > li.dp-day-start::before {
+  content: attr(data-day);
+  display: flex;
+  position: absolute;
+  top: -18px;
+  left: 0;
+  right: 0;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 2px;
+  font-size: var(--fs-micro);
+  color: var(--dp-ink-2);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.dp-page-session .dp-feed > li.dp-day-start::after {
+  content: none;
+}
+.dp-page-session .dp-empty {
+  margin: 16px;
+  background: var(--dp-card);
+  border-radius: var(--r-card);
+  padding: 24px 16px;
+}
+.dp-page-session .dp-skeleton {
+  margin: 16px;
+}
+.dp-page-session .dp-error-block {
+  margin: 12px 16px;
+}
+
+/* ── Вопрос в ленте ────────────────────────────────────────────────────────────────────────── */
+.dp-page-session .dp-qi-row {
+  list-style: none;
+  margin: 2px 0;
+}
+.dp-page-session .dp-qi {
+  background: var(--dp-card);
+  border: 1px solid var(--dp-line-soft);
+  border-radius: var(--r-card);
+  scroll-margin-top: 12px;
+  overflow: hidden;
+}
+.dp-page-session .dp-qi__summary {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  cursor: pointer;
+  list-style: none;
+}
+.dp-page-session .dp-qi__summary::-webkit-details-marker {
+  display: none;
+}
+.dp-page-session .dp-qi__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--dp-accent);
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.dp-page-session .dp-qi__text {
+  font-size: var(--fs-body);
+  color: var(--dp-ink);
+}
+.dp-page-session .dp-qi__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.dp-page-session .dp-qi__meta {
+  font-size: var(--fs-micro);
+  color: var(--dp-ink-2);
+}
+.dp-page-session .dp-qi__body {
+  padding: 0 12px 12px;
+  border-top: 1px solid var(--dp-line-soft);
+}
+.dp-page-session .dp-qi__body .dp-question {
+  position: static;
+  max-width: none;
+  margin: 8px 0 0;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+  width: auto;
+}
+.dp-page-session .dp-qi__body .dp-question-head {
+  padding: 0 0 8px;
+}
+.dp-page-session .dp-qi__body .dp-question-title {
+  font-size: var(--fs-title);
+}
+.dp-page-session .dp-qi__body .dp-question-body {
+  max-height: none;
+  overflow: visible;
+  padding: 0;
+}
+.dp-page-session .dp-qi__body .dp-question-actions {
+  padding: 8px 0 0;
+}
+
+/* ── Композер внизу ВСЕГДА (вариант A) ─────────────────────────────────────────────────────── */
+.dp-bottom-session {
+  display: flex;
+  flex-direction: column;
+  /* DEF-278: лишняя высота `min-height` стека уходит ВВЕРХ, композер прижат к низу.
+     После DEF-275 контент стал ниже 125 px, и в браузерном пути зазор 46 px оказывался ПОД
+     композером (регресс t11:131). Очередь — В ПОТОКЕ (правило ниже), её низ = верх композера
+     при любом выравнивании; одним flex-end без этого absolute-якорь отрывался на те же 46 px. */
+  justify-content: flex-end;
+  gap: 6px;
+}
+/* DEF-293 (вердикт владельца 14.12, вариант A): композер ТЯНЕТСЯ под ширину стека на ВСЕХ
+   разрешениях — ширина = стек − 32 px (стек уже имеет padding-inline 8, плюс margin-inline 8).
+   `max-width: 704` больше не режет широкий экран; grid 1fr+auto держит отправку ВНУТРИ справа. */
+.dp-composer-chat {
+  position: static;
+  display: grid;
+  /* Вердикт №2 (15.12): зазор поле ↔ кнопки — 8 (макет `.dp-composer` gap 8); вспомогательные
+     строки (мета/слот/лента) держат прежний вертикальный зазор 2. */
+  column-gap: 8px;
+  /* DEF-293, вердикт A БУКВАЛЬНО (t66): композер = ширина СТЕКА − 32 на ВСЕХ ширинах.
+     `.dp-bottom` — fixed left:0/right:0, значит стек = полная ширина вьюпорта (кроме колонки
+     сессии ≥1280); стек уже даёт padding-inline 8, поэтому `100%−16` при content-ширине стека
+     и поля 8 = ровно стек−32: 360→328, 390→358, 720→688, 904→872, Fold 673→641.
+     Потолок 688 из t63 СНЯТ — он ошибочно привязывал композер к странице (≤720). */
+  width: calc(100% - 16px);
+  max-width: none;
+  margin-inline: 8px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  /* B 14.12 ~21:38 (макет rational-b-composer): ПЛАВАЮЩАЯ КАРТОЧКА — radius 24, elev-2,
+     border line-soft, поля 6; ширина = стек−32 (DEF-293/t66) не меняется. Safe-area по-прежнему
+     живёт на стеке (`.dp-bottom-session`), а не в отступах карточки. */
+  padding: 6px;
+  background: var(--dp-card);
+  border: 1px solid var(--dp-line-soft);
+  border-radius: 24px;
+  box-shadow: var(--dp-elev-2);
+  pointer-events: auto;
+}
+/* ВЕРДИКТ №2 владельца 15.12 (макеты composer-idle / composer-running): ОБЕ кнопки всегда рядом —
+   СТОП и ОТПРАВИТЬ (блок действий в grid-column 2, grid-row 3). Стоп погашен в простое/при вопросе/
+   вне ONLINE, красный и доступен в ходе; отправка активна по содержимому и в ходе кладёт задачу в
+   очередь (Enter → onSend → task.send("queue")). Геометрия обеих кнопок между состояниями не прыгает. */
+.dp-composer-chat > .dp-visually-hidden,
+.dp-composer-chat .dp-composer-meta,
+.dp-composer-chat .dp-composer-label,
+.dp-composer-chat .dp-note {
+  display: none;
+}
+/* Счётчик знаков — ТОЛЬКО при >80% лимита (B 14.12 ~21:38): в компактной карточке его строка
+   меты появляется вместе с ним и только тогда; без соседа-счётчика меты нет вовсе. */
+.dp-composer-chat .dp-composer-meta:has(.dp-composer-counter) {
+  display: flex;
+  grid-column: 1 / -1;
+  grid-row: 1;
+  justify-content: flex-end;
+  padding: 0 6px;
+  line-height: 1.25;
+}
+.dp-composer-chat .dp-composer-counter {
+  font-size: var(--fs-micro);
+}
+.dp-composer-chat .dp-composer-slot {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  min-height: 0;
+  margin: 0;
+  font-size: var(--fs-micro);
+  line-height: 1.25;
+}
+.dp-composer-chat .dp-composer-slot:empty {
+  display: none;
+}
+/* DEF-319 (живая находка 15.12 ~16:16): карточка черновика — СВОЯ СТРОКА во всю ширину карточки
+   композера. До правки она авто-размещалась в колонке поля (minmax(0,1fr)): на 320 «Убрать черновик»
+   (134 px) съедала колонку подписи — оставалось 26 px, и «Черновик восстановлен» рвался по 2 буквы
+   (замер: span 26×187 при кнопке 134×44). Теперь подпись получает ~120 px на 320 и переносится по
+   словам; на 720/904 — одна строка. Ряды сдвигаются ТОЛЬКО при карточке (:has), без неё — прежние. */
+.dp-composer-chat .dp-composer-draft {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  min-width: 0;
+  padding: 0 6px;
+}
+.dp-composer-chat:has(> .dp-composer-draft) .dp-composer-meta:has(.dp-composer-counter) {
+  grid-row: 2;
+}
+.dp-composer-chat:has(> .dp-composer-draft) .dp-composer-slot {
+  grid-row: 3;
+}
+.dp-composer-chat:has(> .dp-composer-draft) .dp-composer-field,
+.dp-composer-chat:has(> .dp-composer-draft) .dp-composer-actions {
+  grid-row: 4;
+}
+.dp-composer-chat:has(> .dp-composer-draft) .dp-composer-rail {
+  grid-row: 5;
+}
+.dp-composer-chat .dp-composer-field {
+  grid-column: 1;
+  grid-row: 3;
+  min-width: 0;
+}
+.dp-composer-chat .dp-composer-input {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  max-height: 132px;
+  /* B: поле БЕЗ своей рамки внутри карточки; скрепка слева ВНУТРИ (left 0, 44×44), текст
+     начинается за ней — padding-left 44 (макет composer-idle/running). */
+  padding: 11px 12px 11px 44px;
+  border: 0;
+  border-radius: 18px;
+  background: transparent;
+  color: var(--dp-ink);
+  font-size: var(--fs-body);
+  line-height: 1.4;
+}
+.dp-composer-chat .dp-composer-field .dp-composer-input {
+  padding-right: 12px;
+}
+.dp-composer-chat .dp-composer-attach {
+  left: 0;
+  right: auto;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--dp-ink-2);
+}
+.dp-composer-chat .dp-composer-attach svg {
+  width: 20px;
+  height: 20px;
+}
+.dp-composer-chat .dp-composer-rail {
+  grid-column: 1 / -1;
+  grid-row: 4;
+  padding: 6px 0 0;
+}
+.dp-composer-chat .dp-composer-actions {
+  grid-column: 2;
+  grid-row: 3;
+  justify-self: end;
+  align-self: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding-right: 2px;
+  width: auto;
+  margin: 0;
+}
+.dp-composer-chat .dp-composer-actions .dp-primary,
+.dp-composer-chat .dp-composer-actions .dp-quiet {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
+  flex: 0 0 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+}
+.dp-composer-chat .dp-composer-send {
+  background: var(--dp-accent);
+  color: var(--dp-accent-ink);
+}
+.dp-composer-chat .dp-composer-send .dp-send-icon {
+  display: block;
+  width: 22px;
+  height: 22px;
+}
+.dp-composer-chat .dp-composer-send .dp-send-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.dp-composer-chat .dp-composer-actions .dp-composer-stop-button {
+  margin-right: 0;
+  background: var(--dp-danger-wash);
+  color: var(--dp-danger);
+  border: 1.5px solid var(--dp-danger);
+}
+.dp-composer-chat .dp-composer-actions .dp-composer-stop-button:disabled {
+  background: var(--dp-canvas);
+  color: var(--dp-ink-soft);
+  border-color: var(--dp-line-soft);
+  cursor: default;
+}
+.dp-composer-chat .dp-composer-stop-button .dp-stop-icon {
+  display: block;
+  width: 22px;
+  height: 22px;
+}
+.dp-composer-chat .dp-composer-stop-button .dp-stop-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.dp-composer-chat .dp-composer-actions .dp-composer-send:disabled {
+  background: var(--dp-canvas);
+  color: var(--dp-ink-soft);
+  cursor: default;
+}
+/* В обычном (не компактном) композере иконки не печатаются — там видимая подпись. */
+.dp-composer .dp-send-icon,
+.dp-composer .dp-stop-icon {
+  display: none;
+}
+
+/* ── Связь, вопрос-свёртка на узком экране ───────────────────────────────────────────────── */
+/* Значок связи — цвета по состоянию задаёт сам значок (DEF-309); старого листа «Связь с ПК» нет. */
+
+@media (prefers-reduced-motion: reduce) {
+  .dp-page-chats .dp-group-chevron {
+    transition: none;
+  }
+  .dp-page-session .dp-qi {
+    scroll-behavior: auto;
+  }
+}
+
+/* DEF-280: sr-only-дубля времени в мета-строке больше нет. Он был единственным absolute в ряду
+   (1×1 бокс поверх строки) и в узком списке давал ложное «наложение» на состояние/бейдж;
+   видимое время стоит справа (`.chat__time`), полная дата — его `title`. */
+/* Таблицы и длинный код: реплика агента с таблицей занимает всю ширину ленты (иначе обёртка 84 %
+   ломает проверки и человек читает таблицу уже, чем можно). Пузырь остаётся. */
+.dp-page-session .dp-msg.dp-agent:has(.dp-md table),
+.dp-page-session .dp-msg.dp-agent:has(.dp-md pre) {
+  max-width: 100%;
+  width: 100%;
+}
+
+/* Причина пустого поля — не строка статуса: в компактной полосе она отнимает 37 px у ленты. */
+.dp-composer-chat .dp-composer-reason,
+.dp-composer-chat .dp-composer-inbox {
+  display: none;
+}
+.dp-bottom-session {
+  gap: 0;
+}
+
+/* Разметка реплики: длина строки ровно 60ch (D16) — шире не растёт, уже не сжимается без нужды. */
+.dp-page-session .dp-md {
+  width: 60ch;
+  max-width: 100%;
+}
+
+/* Таблица занимает всю ширину реплики: 60ch — предел ТЕКСТА, а не таблицы. */
+.dp-page-session .dp-msg:has(.dp-md table) .dp-md {
+  width: 100%;
+  max-width: none;
+}
+
+/* Код: пузырь не растягивается длинной строкой — она едет ВНУТРИ pre. */
+.dp-page-session .dp-msg:has(.dp-md pre) {
+  max-width: 100%;
+  overflow: hidden;
+}
+.dp-page-session .dp-msg:has(.dp-md pre) .dp-md {
+  max-width: 100%;
+  width: 100%;
+  min-width: 0;
+}
+
+/* ── t30, ремонт волны 2 (F1/F3–F6): одна строка шапки, простая обвязка группы,
+   safe-area, 44×44 и карточка вопроса на 320 ─────────────────────────────────────────────── */
+.dp-page-chats .dp-head,
+.dp-page-session .dp-head {
+  padding-top: calc(6px + env(safe-area-inset-top, 0px));
+}
+
+/* F1: в сессии мета — ВТОРАЯ строка той же 44-пиксельной полосы, а не отдельный ряд. */
+.dp-page-session .dp-head {
+  flex-wrap: nowrap;
+  position: sticky;
+}
+.dp-page-session .dp-head > .dp-meta {
+  position: absolute;
+  left: 60px;
+  right: 104px;
+  bottom: 4px;
+  margin: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--fs-micro);
+  line-height: 1;
+}
+
+/* F1/F3: меню — в шапке; в группе остаётся только сворачивание (44×44). */
+.dp-page-chats .dp-head-menu {
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
+}
+.dp-page-chats .dp-group-head.group-label {
+  min-height: 44px;
+  margin-block: 4px 0;
+}
+.dp-page-chats .dp-group-toggle.group-label {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 8px 0 0;
+}
+.dp-page-chats .dp-group-title {
+  display: flex;
+}
+
+/* F4: раскрытая карточка вопроса на 320 не шире тела и не режет содержимое. */
+.dp-page-session .dp-qi__body {
+  min-width: 0;
+  overflow: hidden;
+}
+.dp-page-session .dp-qi__body .dp-question {
+  width: 100%;
+}
+.dp-page-session .dp-qi__body .dp-question-head,
+.dp-page-session .dp-qi__body .dp-question-body,
+.dp-page-session .dp-qi__body .dp-question-actions,
+.dp-page-session .dp-qi__body .dp-ask,
+.dp-page-session .dp-qi__body .dp-question-option {
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+}
+.dp-page-session .dp-qi__body .dp-ask legend {
+  max-width: min(60ch, 100%);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* F6: скрепка — цель 44×44; нижний стек сам держит safe-area (без двойного отступа). */
+.dp-composer-chat .dp-composer-attach {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+}
+.dp-composer-chat {
+  padding-bottom: 6px;
+}
+.dp-bottom-session {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.dp-page-chats .dp-head,
+.dp-page-session .dp-head {
+  flex-direction: row;
+}
+
+.dp-page-session .dp-head-session-row {
+  flex-direction: row;
+}
+
+/* t30 15.4: метрики list-chats, которые дали лучший compare. */
+.dp-page.dp-page-chats {
+  padding-top: 54px;
+  padding-bottom: 34px;
+}
+.dp-page-chats .dp-head {
+  min-height: 56px;
+  padding: 4px 12px;
+}
+.dp-page-chats .dp-head h1 {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+.dp-page-chats .dp-head .dp-meta {
+  font-size: 13px;
+  gap: 5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dp-page-chats .dp-chats-body {
+  padding: 0;
+}
+.dp-page-chats .dp-group-head.group-label {
+  height: 28px;
+  min-height: 28px;
+  margin: 12px 16px 4px;
+  overflow: visible;
+}
+.dp-page-chats .dp-group-title {
+  height: 28px;
+}
+.dp-page-chats .dp-group-toggle.group-label {
+  height: 44px;
+  min-height: 44px;
+  margin-block: -8px;
+}
+.dp-page-chats .dp-list.chats {
+  margin: 0;
+  padding: 0 12px;
+  border-left: 0;
+  border-radius: 16px;
+}
+.dp-page-chats .dp-row.chat {
+  height: 72px;
+  max-height: 72px;
+  padding: 8px 4px;
+  gap: 12px;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+.dp-page-chats .chat__side {
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  min-width: 44px;
+}
+.dp-page-chats .new-chat {
+  min-height: 44px;
+  height: 44px;
+  margin: 12px 12px 0;
+  border-radius: 12px;
+  font-size: 15px;
+}
+
+.dp-quiet.dp-icon-button {
+  border: 0;
+  background: transparent;
+}
+
+/* t35: планшет 820 — две колонки 340+480 из HANDOFF §6. */
+.dp-wide {
+  display: grid;
+  grid-template-columns: 340px 480px;
+  justify-content: center;
+  min-height: 100dvh;
+  background: var(--dp-canvas);
+}
+.dp-wide > * {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.dp-wide .dp-page {
+  width: 100%;
+  max-width: none;
+  height: 100dvh;
+}
+.dp-wide-list {
+  border-right: 1px solid var(--dp-line-soft);
+}
+@media (max-width: 819px) {
+  .dp-wide {
+    display: block;
+  }
+}
+
+/* DEF-309: офлайн-плашек и выключения ввода больше нет — один значок связи. */
+
+/* DEF-309 (часть 2): офлайн-очередь — компактная карточка в нижнем стеке, экран не блокирует.
+   «Отправить» появляется только при ONLINE + свежем live-снимке; ввод/очередь остаются живыми. */
+.dp-offline-queue {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 10px 12px;
+  background: var(--dp-card);
+  border: 1px solid var(--dp-line-soft);
+  border-radius: var(--r-card);
+  box-shadow: var(--dp-elev-1);
+  font-size: var(--fs-meta);
+}
+.dp-offline-queue-line {
+  margin: 0;
+  font-weight: 600;
+}
+.dp-offline-queue-list {
+  margin: 0;
+  padding: 0 0 0 18px;
+  max-height: 132px;
+  overflow: auto;
+  color: var(--dp-ink-2);
+}
+.dp-offline-queue-item {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.dp-offline-queue-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.dp-offline-queue-actions button {
+  min-height: 44px;
+  pointer-events: auto;
+}
+.dp-offline-queue-error {
+  margin: 0;
+  color: var(--dp-danger);
+}
+
+/* t38: вопрос в ленте — янтарная полоса 3 px и заголовок warn, как question-inline. */
+.dp-page-session .dp-qi {
+  box-shadow: inset 3px 0 var(--dp-warn);
+}
+.dp-page-session .dp-qi__label {
+  color: var(--dp-warn);
+}
+
+.dp-page-chats .dp-list-note {
+  margin: 8px 16px 0;
+  font-size: 12px;
+  color: var(--dp-ink-2);
+}
+
+/* t38: день по центру, капсом, с линиями по бокам, как в макете. */
+.dp-page-session .dp-feed > li.dp-day-start::before {
+  left: 0;
+  right: 0;
+  justify-content: center;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  background: var(--dp-page);
+  z-index: 1;
+}
+.dp-page-session .dp-feed > li.dp-day-start::after {
+  content: "";
+  position: absolute;
+  top: -10px;
+  left: 0;
+  right: 0;
+  border-top: 1px solid var(--dp-line-soft);
+  z-index: 0;
+}
+
+/* t38: вертикальный ритм list-chats — шапка 68, группа 17, строки 72. */
+.dp-page.dp-page-chats {
+  padding-top: 60px;
+}
+.dp-page-chats .dp-head {
+  min-height: 68px;
+  padding: 8px 12px;
+}
+
+/* DEF-265: WebAPK-окно уже ниже статус-бара — t38-й отступ 60px сверху давал ЧЁРНУЮ полосу над шапкой
+   списка (кадр own-03). В standalone он не нужен: шапка приклеена к верху окна. Браузерный путь
+   (там полоса — часть окна браузера) не трогаем. */
+@media (display-mode: standalone) {
+  .dp-page.dp-page-chats {
+    padding-top: 0;
+  }
+}
+.dp-page-chats .dp-group-head.group-label {
+  height: 17px;
+  min-height: 17px;
+  margin: 12px 16px 4px;
+  overflow: visible;
+}
+.dp-page-chats .dp-group-title {
+  height: 17px;
+}
+.dp-page-chats .dp-group-toggle.group-label {
+  height: 44px;
+  min-height: 44px;
+  margin-block: -13.5px;
+}
+.dp-page-chats .dp-group {
+  margin: 0;
+}
+
+/* t38: типографика list-chats под макет (h1 32, meta 19, preview 18.85). */
+.dp-page-chats .hdr__h1 {
+  width: 100%;
+  line-height: 1.45;
+}
+.dp-page-chats .chat__preview {
+  line-height: 1.45;
+}
+.dp-page-chats .chat__time {
+  line-height: 1.45;
+}
+.dp-page-chats .badge {
+  padding: 0 5.5px;
+}
+
+.dp-page.dp-page-chats {
+  padding-bottom: calc(34px + env(safe-area-inset-bottom, 0px));
+}
+
+/* t41: F2 — мета строки списка одной строкой на 340. */
+.dp-page-chats .dp-head .dp-meta {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dp-page-chats .dp-head-row {
+  min-width: 0;
+}
+/* t41: F5 — «Позже» в свёрнутой карточке вопроса. */
+.dp-page-session .dp-qi__later {
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--dp-line);
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--dp-ink-2);
+}
+/* t41: 820 — нижний стек живёт в колонке сессии, а не во всю ширину. */
+@media (min-width: 800px) and (max-width: 840px) {
+  .dp-bottom.dp-bottom-session {
+    left: 340px;
+    right: 0;
+    width: auto;
+  }
+}
+
+/* DEF-309: значок связи — без рамки, цель 44 × 44 держится в БАЗОВОМ слое (как и раньше),
+   внутри — монитор 26 px и маленький знак состояния; цвета по состоянию задаёт redesign.css. */
+.conn {
+  border: 0;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+}
+
+/* Лёгкий popover значка (DEF-309, макет `icon-states.html`): не лист, без grabber. Позицию
+   считает компонент (`position: fixed`), чтобы на 320 px окно не вылезло за экран. */
+.conn-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.conn-pop {
+  position: fixed;
+  z-index: 40;
+  width: 300px;
+  max-width: calc(100vw - 32px);
+  background: var(--dp-card);
+  border: 1px solid var(--dp-line-soft);
+  border-radius: var(--r-card);
+  box-shadow: var(--dp-elev-pop, var(--dp-elev-1));
+  padding: var(--sp-4);
+}
+.conn-pop-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
+}
+.conn-pop-head .ic {
+  width: 20px;
+  height: 20px;
+}
+.conn-pop-title {
+  font-size: var(--fs-body);
+  font-weight: 600;
+}
+.conn-pop-body {
+  font-size: var(--fs-meta);
+  color: var(--dp-ink-2);
+  line-height: 1.5;
+}
+.conn-pop-meta {
+  margin-top: var(--sp-3);
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--dp-line-soft);
+  font-size: var(--fs-micro);
+  color: var(--dp-ink-2);
+  display: flex;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+.conn-pop-meta b {
+  color: var(--dp-ink-2);
+  font-weight: 600;
+  font-family: var(--font-num);
+}
+.pop-on .conn-pop-head {
+  color: var(--dp-good);
+}
+.pop-lost .conn-pop-head {
+  color: var(--dp-warn);
+}
+.pop-off .conn-pop-head {
+  color: var(--dp-danger);
+}
+
+.dp-menu-title {
+  text-transform: uppercase;
+}
+
+/* t43: день — центрированная подпись с линиями; статус — пилюля. */
+.dp-page-session .dp-feed > li.dp-day-start::before {
+  left: 0;
+  right: 0;
+  top: -18px;
+  justify-content: center;
+  width: max-content;
+  margin: 0 auto;
+  padding: 0 10px;
+  background: var(--dp-page);
+  color: var(--dp-ink-2);
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  z-index: 1;
+}
+.dp-page-session .dp-feed > li.dp-day-start::after {
+  content: "";
+  position: absolute;
+  top: -10px;
+  left: 0;
+  right: 0;
+  border-top: 1px solid var(--dp-line-soft);
+  z-index: 0;
+}
+.dp-page-session .dp-head .dp-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  left: 60px;
+  right: 104px;
+  width: calc(100% - 164px);
+  max-width: calc(100% - 164px);
+  min-width: 0;
+  padding: 3px 10px;
+  border: 1px solid var(--dp-line-soft);
+  border-radius: 999px;
+  background: var(--dp-card);
+  font-size: var(--fs-micro);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dp-wide-list .dp-head .dp-meta {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dp-pick-row {
+  justify-content: space-between;
+}
+.dp-pick-hint {
+  color: var(--dp-ink-2);
+  font-size: var(--fs-micro);
+}
+
+.dp-page-session {
+  overflow-x: clip;
+}
+
+/* t45: шапка сессии — нормальный поток в две строки, без absolute. */
+.dp-page-session .dp-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "back title actions"
+    "meta meta meta";
+  align-items: center;
+  column-gap: 8px;
+  row-gap: 2px;
+}
+.dp-page-session .dp-head-session-row {
+  display: contents;
+}
+.dp-page-session .dp-head-back {
+  grid-area: back;
+}
+.dp-page-session .dp-head-session-row > h1 {
+  grid-area: title;
+  min-width: 0;
+}
+.dp-page-session .dp-head-actions {
+  grid-area: actions;
+}
+.dp-page-session .dp-head > .dp-meta {
+  grid-area: meta;
+  position: static;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  justify-self: start;
+  width: auto;
+  max-width: 100%;
+  margin: 0;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--dp-accent) 35%, transparent);
+  border-radius: 999px;
+  background: var(--dp-accent-wash);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dp-accent) 10%, transparent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dp-page-session .dp-head > .dp-note {
+  grid-column: 1 / -1;
+  position: static;
+  flex-basis: auto;
+  margin: 0;
+  padding: 2px 4px 4px;
+}
+.dp-page-session .dp-head > .dp-status {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 2px 4px 4px;
+  background: transparent;
+  border-radius: 0;
+}
+.dp-page-session .dp-head > .dp-head-actions--lost {
+  grid-area: auto;
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+
+/* t45: высота стека 125/140, строка очереди не растягивает стек. */
+.dp-bottom-session {
+  position: fixed;
+  min-height: 125px;
+}
+@media (max-width: 340px) {
+  .dp-bottom-session {
+    min-height: 140px;
+  }
+}
+.dp-bottom-session > .dp-queue {
+  /* DEF-278: очередь — В ПОТОКЕ стека, а не absolute; её низ ВСЕГДА выше композера на 8 px
+     (B 14.12 ~21:38: зазор чип→композер = 8, вид чипа — 36). */
+  position: static;
+  width: calc(100% - 16px);
+  max-width: none;
+  margin: 0 8px 8px;
+}
+/* DEF-299: «вопрос уже отвечен на компьютере» — краткий тост (~5 с; время жизни ведёт useQuestion).
+   В ПОТОКЕ нижнего стека, а не поверх: композер и шапку не перекрывает. Ширина — как у карточки
+   композера (стек−32, margin 8), зазор до композера 8 — тот же, что у чипа очереди. */
+.dp-toast-answer {
+  width: calc(100% - 16px);
+  margin: 0 8px 8px;
+  padding: 10px 12px;
+  background: var(--dp-card);
+  border: 1px solid var(--dp-line-soft);
+  border-radius: 16px;
+  box-shadow: var(--dp-elev-1);
+  color: var(--dp-ink);
+  font-size: var(--fs-meta);
+  line-height: 1.35;
+  pointer-events: none;
+  animation: dp-fade-in 150ms var(--dp-ease) both;
+}
+/* DEF-B (приёмка вида r1): сброс полей текста тоста — на ВСЕ тосты, а не только `.dp-toast-answer`:
+   `.dp-toast-copy` (`<p class="dp-toast-text">`) без него получал UA-поля p и был 65 px вместо ~40. */
+.dp-toast-text {
+  margin: 0;
+}
+/* DEF-278: отступ композера 16 px был зазором «очередь → композер»; в потоке он рвал бы прилегание. */
+/* DEF-297: В СТЕКЕ КОМПОЗЕР — STATIC. Стек `fixed` уже поднимает анимируемая `--dp-vv-inset`,
+   а собственный `position: sticky; bottom: var(--dp-keyboard-inset)` (его ставит `useKeyboardInset`
+   из `TaskComposer`) пишется МГНОВЕННО на первом vv-событии — композер подскочил бы сразу, пока
+   стек с чатом ещё едет по кривой. Вне стека (лист «Новая задача») sticky остаётся: там он и нужен. */
+.dp-bottom-session .dp-composer {
+  position: static;
+  margin-top: 0;
+}
+
+/* t47: безопасный верх, обычная мета шапки, пилюля у статуса хода. */
+.dp-page.dp-page-session {
+  padding-top: 54px;
+}
+.dp-page-session .dp-head > .dp-meta {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: 13px;
+  line-height: 18.85px;
+  color: var(--dp-ink-2);
+  min-height: 18.85px;
+}
+/* DEF-291: мета шапки сессии — ПЕРЕНОС, а не обрезка посреди слова.
+   Живая приёмка 13.12: строка «Работает · Готовит следующий шаг · Ходов: N» не помещалась на 360–390 и
+   резалась ellipsis'ом (nowrap + overflow:hidden): терялось и слово, и число ходов. Теперь строка —
+   flex с переносом: статус и число ходов — `nowrap` и не теряются никогда; строка переносится
+   целиком, высота шапки растёт по факту (grid-строка `meta` — auto), липкость/отступы
+   DEF-265/273/284/288 не тронуты.
+   DEF-300 (вердикт владельца «убери его»): СЕГМЕНТ ФАЗЫ `.dp-meta-phase` УБРАН из разметки —
+   остаются статус и «Ходов: N»; правила переноса/разделителей ниже НЕ ослаблены. */
+.dp-page-session .dp-head > .dp-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  column-gap: 0;
+  row-gap: 0;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  max-width: 100%;
+}
+.dp-page-session .dp-head > .dp-meta > span {
+  min-width: 0;
+}
+.dp-page-session .dp-head > .dp-meta > .dp-meta-state,
+.dp-page-session .dp-head > .dp-meta > .dp-meta-turns {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+/* Точки-разделители — часть сегмента (на переносе не остаются сиротами в начале строки). */
+.dp-page-session .dp-head > .dp-meta > .dp-meta-turns::before {
+  content: "·";
+  margin: 0 6px;
+  color: var(--dp-ink-2);
+}
+.dp-page-session .dp-turn,
+.dp-page-session .dp-tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: max-content;
+  max-width: 100%;
+  margin: 0 auto;
+  padding: 2px 10px;
+  border: 1px solid color-mix(in srgb, var(--dp-accent) 35%, transparent);
+  border-radius: 999px;
+  background: var(--dp-accent-wash);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dp-accent) 10%, transparent);
+  white-space: nowrap;
+  text-align: center;
+  font-size: 13px;
+  line-height: 18.85px;
+  color: var(--dp-accent);
+}
+.dp-page-session .dp-tool {
+  margin-left: 0;
+}
+.dp-page-chats .dp-row-meta.chat__preview {
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+.dp-page-chats .chat__preview-strong,
+.dp-page-chats .chat__state,
+.dp-page-chats .chat__preview-text {
+  flex: none;
+  white-space: nowrap;
+}
+/* DEF-280: состояние шире ряда не выдавливает превью за край и не налезает на него — усекается
+   с ellipsis ВНУТРИ своей доли; превью рядом тоже сжимается (min-width: 0). */
+.dp-page-chats .chat__state {
+  /* Состояние — слово, которое человек читает: не сжимается первым (сначала уходит превью).
+     Лимит 100 % — только на крайний случай (200 % текста): тогда ellipsis, а не наложение. */
+  flex: none;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dp-page-chats .chat__preview-text {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+/* t49: «вниз» не висит над карточкой вопроса и не пересекает её. */
+.dp-page-session:has(.dp-qi) .dp-tolast {
+  visibility: hidden;
+}
+/* DEF-284: дыхание ленты ВНИЗУ — ≤12 px, а не 25: вместе с `padding-bottom` страницы (равен
+   видимой высоте стека) это и есть весь зазор last→стек. Живой кадр владельца 13.12: 25+16+70
+   пустого `min-height` давали 111 px — «странный большой отступ» под последней репликой. */
+.dp-page-session .dp-feed {
+  padding-bottom: 12px;
+}
+
+.dp-page-session .dp-qi__meta {
+  position: relative;
+  z-index: 11;
+  background: var(--dp-card);
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.dp-page-session:has(li.dp-qi-row) .dp-toup {
+  visibility: hidden;
+  display: none;
+}
+.dp-page.dp-page-session {
+  /* DEF-284: резерв страницы = ИЗМЕРЕННАЯ видимая высота стека (useBottomReserve), без добавки
+     16 px: добавка была вторым резервом и отрывала ленту от стека (замер t49: lastBottom 634,
+     stackTop 675, compTop 745). Дыхание остаётся за лентой (12 px выше). */
+  /* DEF-297: к резерву стека прибавляется ВРЕЗКА КЛАВИАТУРЫ — тот же `--dp-vv-inset`, что двигает
+     `bottom` стека. Без неё последняя реплика при открытой клавиатуре остаётся под её верхом:
+     layout-вьюпорт не сжимается (модель resizes-visual), а страница умеет доехать только до
+     своей высоты. Врезка анимируется в хуке — поэтому и низ ленты поднимается той же кривой.
+     Без клавиатуры переменная = 0px и число прежнее (DEF-284: дыхание — только 12 px ленты). */
+  padding-bottom: calc(var(--dp-bottom-reserve, 140px) + var(--dp-vv-inset, 0px));
+}
+
+@media (max-height: 650px) {
+  .dp-page-session li.dp-qi-row {
+    transform: translateY(-23px);
+  }
+}
+
+@media (min-width: 820px) and (max-width: 840px), (min-width: 1280px) {
+  .dp-bottom.dp-bottom-session {
+    left: calc(50% - 70px);
+    right: calc(50% - 410px);
+    width: auto;
+  }
+}
+.dp-page-session .dp-qi__body,
+.dp-page-session .dp-qi__body textarea {
+  scroll-margin-bottom: calc(var(--dp-bottom-reserve, 140px) + 12px);
+}
+
+@media (min-width: 1280px) {
+  .dp-bottom .dp-question {
+    max-width: 480px;
+  }
+}
+
+/* ── МАСТЕР УСТАНОВКИ PWA (DEF-255) — полноэкранный оверлей по макетам install-1/2/3.
+   Числа каркаса — design-spec.md §3 (hdr 56, цели 44, индикатор 20, карточки 16). ── */
+.dp-wiz-root {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+}
+.dp-wiz-scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--dp-scrim);
+}
+.dp-wiz {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  background: var(--dp-canvas);
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  animation: dp-wiz-in var(--t-base) var(--ease);
+}
+@keyframes dp-wiz-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dp-wiz {
+    animation: none;
+  }
+  .dp-wiz-ring,
+  .dp-wiz-progress-bar {
+    animation: none;
+  }
+}
+.dp-wiz-hdr {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: 56px;
+  padding: var(--sp-1) var(--sp-3);
+  background: var(--dp-page);
+  border-bottom: 1px solid var(--dp-line-soft);
+}
+.dp-wiz-back {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--r-md);
+  background: none;
+  color: var(--dp-ink);
+  cursor: pointer;
+}
+.dp-wiz-back:hover {
+  background: var(--dp-line-soft);
+}
+.dp-wiz-hdr-titles {
+  min-width: 0;
+}
+.dp-wiz-title {
+  margin: 0;
+  font-size: var(--fs-title);
+  font-weight: 600;
+  line-height: var(--lh-title);
+  color: var(--dp-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dp-wiz-status {
+  margin: 0;
+  font-size: var(--fs-meta);
+  color: var(--dp-ink-2);
+}
+.dp-wiz-steps {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin: var(--sp-3) var(--sp-4) var(--sp-2);
+}
+.dp-wiz-steps-item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex: 1;
+  min-width: 0;
+}
+.dp-wiz-steps-line {
+  flex: 1;
+  height: 1px;
+  background: var(--dp-line-soft);
+}
+.dp-wiz-step {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+.dp-wiz-step-n {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid var(--dp-line);
+  border-radius: var(--r-pill);
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  color: var(--dp-ink-2);
+}
+.dp-wiz-step--on .dp-wiz-step-n {
+  background: var(--dp-accent);
+  border-color: var(--dp-accent);
+  color: var(--dp-accent-ink);
+}
+.dp-wiz-step--done .dp-wiz-step-n {
+  background: var(--dp-good);
+  border-color: var(--dp-good);
+  color: var(--dp-accent-ink);
+}
+.dp-wiz-step-name {
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  color: var(--dp-ink-2);
+  white-space: nowrap;
+}
+.dp-wiz-step-name--on {
+  color: var(--dp-accent);
+}
+.dp-wiz-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  font-size: var(--fs-meta);
+}
+.dp-wiz-banner--off {
+  background: var(--dp-warn-wash);
+  color: var(--dp-warn);
+}
+.dp-wiz-banner--on {
+  background: var(--dp-good-wash);
+  color: var(--dp-good);
+}
+.dp-wiz-body {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+.dp-wiz-card {
+  margin: 0 var(--sp-3) var(--sp-3);
+  padding: var(--sp-4);
+  border: 1px solid var(--dp-line-soft);
+  border-radius: var(--r-card);
+  background: var(--dp-page);
+}
+.dp-wiz-card--center {
+  text-align: center;
+  padding-top: var(--sp-6);
+}
+.dp-wiz-card-title {
+  margin: 0 0 var(--sp-2);
+  font-size: var(--fs-h2);
+  font-weight: 600;
+  color: var(--dp-ink);
+}
+.dp-wiz-card-title--small {
+  font-size: var(--fs-body);
+}
+.dp-wiz-card-text {
+  margin: 0 0 var(--sp-3);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  color: var(--dp-ink);
+}
+.dp-wiz-kv {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-2) 0;
+  border-bottom: 1px solid var(--dp-line-soft);
+  font-size: var(--fs-meta);
+}
+.dp-wiz-kv:last-of-type {
+  border-bottom: 0;
+}
+.dp-wiz-kv span:first-child {
+  color: var(--dp-ink-2);
+}
+.dp-wiz-kv span:last-child {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--dp-ink);
+}
+.dp-wiz-note {
+  margin: var(--sp-2) 0 0;
+  font-size: var(--fs-micro);
+  color: var(--dp-ink-2);
+}
+.dp-wiz-note--pad {
+  margin: var(--sp-2) var(--sp-4);
+}
+.dp-wiz-warn {
+  display: flex;
+  gap: var(--sp-2);
+  margin: 0 var(--sp-3) var(--sp-3);
+  padding: var(--sp-3);
+  border-radius: var(--r-md);
+  background: var(--dp-warn-wash);
+  color: var(--dp-warn);
+  font-size: var(--fs-meta);
+  line-height: 1.4;
+}
+.dp-wiz-card .dp-wiz-warn {
+  margin: var(--sp-3) 0 0;
+}
+.dp-wiz-warn--good {
+  background: var(--dp-good-wash);
+  color: var(--dp-good);
+}
+.dp-wiz-warn-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+.dp-wiz-warn-body b {
+  font-weight: 600;
+}
+.dp-wiz-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+.dp-wiz-actions--pad {
+  margin: 0 var(--sp-3) var(--sp-3);
+}
+.dp-wiz-actions--col {
+  flex-direction: column;
+}
+.dp-wiz-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 var(--sp-4);
+  border: 1px solid var(--dp-line-soft);
+  border-radius: var(--r-md);
+  background: var(--dp-page);
+  color: var(--dp-ink);
+  font-size: var(--fs-body);
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+}
+.dp-wiz-btn--primary {
+  background: var(--dp-accent);
+  border-color: var(--dp-accent);
+  color: var(--dp-accent-ink);
+}
+.dp-wiz-btn--block {
+  width: 100%;
+}
+.dp-wiz-btn:disabled {
+  background: var(--dp-line-soft);
+  border-color: var(--dp-line-soft);
+  color: var(--dp-ink-2);
+  cursor: default;
+}
+.dp-wiz-ol {
+  margin: 0 0 var(--sp-2);
+  padding-left: var(--sp-6);
+  font-size: var(--fs-meta);
+  color: var(--dp-ink);
+}
+.dp-wiz-ol li {
+  margin: 0 0 var(--sp-1);
+}
+.dp-wiz-state {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.dp-wiz-state-hdr {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.dp-wiz-state-title {
+  margin: 0;
+  font-size: var(--fs-title);
+  font-weight: 600;
+  color: var(--dp-ink);
+}
+.dp-wiz-state-sub {
+  margin: 0;
+  font-size: var(--fs-meta);
+  color: var(--dp-ink-2);
+}
+.dp-wiz-ring {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: var(--r-pill);
+  color: var(--dp-accent);
+  animation: dp-wiz-spin 0.9s linear infinite;
+}
+@keyframes dp-wiz-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.dp-wiz-progress {
+  height: 2px;
+  background: var(--dp-line-soft);
+  overflow: hidden;
+  border-radius: var(--r-pill);
+}
+.dp-wiz-progress-bar {
+  display: block;
+  height: 100%;
+  width: 45%;
+  background: var(--dp-accent);
+  animation: dp-wiz-run 1.4s var(--ease) infinite;
+}
+@keyframes dp-wiz-run {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(220%);
+  }
+}
+.dp-wiz-toast {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 6px var(--sp-3);
+  border-radius: var(--r-pill);
+  background: var(--dp-good-wash);
+  color: var(--dp-good);
+  font-size: var(--fs-micro);
+  font-weight: 600;
+}
+.dp-wiz-done-ico {
+  width: 44px;
+  height: 44px;
+  margin: 0 auto var(--sp-2);
+  color: var(--dp-good);
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════════════════════
+   ВОЛНА 7 (трек C): ЖИВОСТЬ ЛЕНТЫ И СЛОЁВ — cheap-пакет (PROPOSAL-native-feel, этапы 1–3).
+   Нормы: 150–250 мс (подсветка перехода — 600 мс по §19), только transform/opacity,
+   `prefers-reduced-motion` гасит ВСЁ (включая псевдоэлементы — общий `*` их не ловит),
+   цели ≥ 44 не меняются, вид утверждённых макетов не меняется (это поведение).
+   SVG/цвета — только существующие токены; новых слов нет.
+   ══════════════════════════════════════════════════════════════════════════════════════════ */
+
+/* 1. Приход сообщения: fade + slide 8 px (класс ставит SessionScreen на НОВЫЕ ключи ленты). */
+.dp-arrive {
+  animation: dp-arrive 200ms var(--dp-ease) both;
+}
+@keyframes dp-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+/* 2. Typing-пульс у живого хода (три точки; `.typing`/`dots` — прежние, теперь используются). */
+.dp-typing {
+  flex: none;
+  color: var(--dp-accent);
+}
+
+/* 3. Stagger списка: кап 8 (`data-stagger` = min(index, 8)), шаг 20 мс. */
+.dp-list-row {
+  animation: dp-list-in 200ms var(--dp-ease) both;
+}
+.dp-list-row[data-stagger="1"] {
+  animation-delay: 20ms;
+}
+.dp-list-row[data-stagger="2"] {
+  animation-delay: 40ms;
+}
+.dp-list-row[data-stagger="3"] {
+  animation-delay: 60ms;
+}
+.dp-list-row[data-stagger="4"] {
+  animation-delay: 80ms;
+}
+.dp-list-row[data-stagger="5"] {
+  animation-delay: 100ms;
+}
+.dp-list-row[data-stagger="6"] {
+  animation-delay: 120ms;
+}
+.dp-list-row[data-stagger="7"] {
+  animation-delay: 140ms;
+}
+.dp-list-row[data-stagger="8"],
+.dp-list-row[data-stagger="9"],
+.dp-list-row[data-stagger="10"] {
+  animation-delay: 160ms;
+}
+@keyframes dp-list-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+/* 4. Раскрытие/сворачивание групп списка: grid-rows 0fr ↔ 1fr (PROPOSAL §7–8; 200 мс).
+   Высота — единственное исключение из «только transform/opacity»: норму раскрытия
+   предлагает сам PROPOSAL (animate-to-intrinsic-sizes), иначе содержимое не появится. */
+.dp-group-body {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 200ms var(--dp-ease);
+}
+.dp-group-body[data-open="true"] {
+  grid-template-rows: 1fr;
+}
+.dp-group-body > .dp-group-list {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Раскрытие свёрток (ход, размышления, группа вызовов, вопрос): содержимое проявляется
+   и сдвигается на 4 px; высоту details браузер меняет сам (нативная свёртка). */
+.dp-turn-details[open] > .dp-turn-body,
+.dp-think[open] > .dp-think-text,
+.dp-tg[open] > .dp-tg-list,
+.dp-qi[open] > .dp-qi__body {
+  animation: dp-reveal 180ms var(--dp-ease) both;
+}
+@keyframes dp-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+/* 5. Skeleton загрузки: шиммер бежит transform’ом по псевдоэлементу, подложка не мигает. */
+.dp-skeleton li {
+  position: relative;
+  overflow: hidden;
+}
+.dp-skeleton li::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, var(--dp-card), transparent);
+  opacity: 0.7;
+  transform: translateX(-100%);
+  animation: dp-skeleton-shimmer 1.2s linear infinite;
+  pointer-events: none;
+}
+@keyframes dp-skeleton-shimmer {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+/* 6. Бейдж копии: свежесть ДАННЫХ (cachedAt), одно число на экран; слова — существующий ключ. */
+.dp-copy-badge {
+  display: inline-flex;
+  align-items: center;
+  margin: 8px 16px 0;
+  padding: 4px 10px;
+  border: 1px solid var(--dp-line-soft);
+  border-radius: var(--r-pill);
+  background: var(--dp-warn-wash);
+  color: var(--dp-ink);
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  animation: dp-fade-in 150ms var(--dp-ease) both;
+}
+
+/* 7. Единый тост: одна очередь в нижнем стеке и одна разметка (`.dp-toast`). Прежнее имя
+   `.dp-toast-answer` остаётся на том же узле (DEF-299), поэтому старые проверки честны. */
+.dp-toasts {
+  display: flex;
+  flex-direction: column;
+  pointer-events: none;
+}
+.dp-toasts:empty {
+  display: none;
+}
+.dp-toast {
+  width: calc(100% - 16px);
+  margin: 0 8px 8px;
+  padding: 10px 12px;
+  background: var(--dp-card);
+  border: 1px solid var(--dp-line-soft);
+  border-radius: 16px;
+  box-shadow: var(--dp-elev-1);
+  color: var(--dp-ink);
+  font-size: var(--fs-meta);
+  line-height: 1.35;
+  pointer-events: none;
+  animation: dp-toast-in 200ms var(--dp-ease) both;
+}
+
+/* Волна 8 (трек A, 4.5): ANCHOR POSITIONING колокольчика и значка связи. Класс `anchor-on`
+   ставит компонент ТОЛЬКО там, где браузер понимает CSS anchor (`anchorSupported()`,
+   view/anchor.ts): позицию считает CSS, JS-кламп не запускается. Не понимает — класса нет,
+   работает прежний JS-кламп по `visualViewport` (запасной путь, вид тот же). */
+.conn.anchor-on {
+  anchor-name: --dp-conn;
+}
+/* Последний запасной вариант — прижать к левому краю экрана: панель не выходит за viewport
+   даже на 320 px (то же место, что давал прежний JS-кламп). */
+@position-try --dp-conn-fit {
+  left: 16px;
+  right: auto;
+  top: anchor(bottom);
+  bottom: auto;
+}
+.conn-pop.anchor-on {
+  left: auto;
+  right: anchor(right);
+  top: anchor(bottom);
+  bottom: auto;
+  margin-top: 4px;
+  position-anchor: --dp-conn;
+  position-try-fallbacks: flip-block, flip-inline, --dp-conn-fit;
+}
+.dp-waiting-button.anchor-on {
+  anchor-name: --dp-waiting-bell;
+}
+@position-try --dp-waiting-fit {
+  left: 8px;
+  right: auto;
+  top: anchor(bottom);
+  bottom: auto;
+}
+.dp-waiting-panel.anchor-on {
+  position: fixed;
+  top: anchor(bottom);
+  right: anchor(right);
+  left: auto;
+  bottom: auto;
+  margin-top: 8px;
+  position-anchor: --dp-waiting-bell;
+  position-try-fallbacks: flip-block, flip-inline, --dp-waiting-fit;
+}
+
+/* Волна 8 (трек A, 4.4): оптимистичная строка ленты — «отправляется» сразу, пока дверь думает. */
+.dp-optimistic .dp-msg {
+  opacity: 0.72;
+}
+/* Отмена отправки — ПОВЕРХ нижнего стека (не в потоке): зазор «чип очереди → композер 8»
+   (DEF-274) остаётся ровно 8, а тост висит над стеком и гаснет сам через 8 с. */
+.dp-toast.dp-toast-undo {
+  position: fixed;
+  left: 8px;
+  right: 8px;
+  bottom: calc(var(--dp-bottom-reserve, 52px) + 8px);
+  z-index: 25;
+  width: auto;
+  margin: 0;
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.dp-toast-undo .dp-toast-action {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  color: var(--dp-accent);
+  font: inherit;
+  cursor: pointer;
+}
+@keyframes dp-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+}
+
+/* 8. Pressed/ripple state layer: классы ставит `view/press.ts` на pointerdown; mouse/touch — одно.
+   Только transform/opacity; размеры целей не тронуты. */
+.is-pressed {
+  transform: scale(0.97);
+}
+.dp-ripple {
+  overflow: hidden;
+}
+/* Якорь для псевдоэлемента-риппла ставит `view/press.ts` — только статичному органу. Здесь
+   НЕЛЬЗЯ писать position: relative безусловно: fixed-кнопки пары .dp-toup/.dp-tolast
+   переставали быть fixed на pointerdown, уезжали из кадра, и click не доходил (R1). */
+.dp-ripple-anchor {
+  position: relative;
+}
+.dp-ripple::after {
+  content: "";
+  position: absolute;
+  left: var(--dp-press-x, 50%);
+  top: var(--dp-press-y, 50%);
+  width: 24px;
+  height: 24px;
+  margin: -12px 0 0 -12px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0;
+  pointer-events: none;
+  animation: dp-ripple 220ms var(--dp-ease) both;
+}
+@keyframes dp-ripple {
+  0% {
+    opacity: 0.12;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(12);
+  }
+}
+
+/* 9. Кроссфейд темы/языка: тот же View Transition (200 мс), но БЕЗ сдвига — имена кадров
+   на `:root[data-dp-soft]`; запасной путь — прозрачность корня `.dp-soften`. */
+:root[data-dp-soft="on"] {
+  --dp-vt-in: dp-soften-in;
+  --dp-vt-out: dp-soften-out;
+}
+@keyframes dp-soften-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes dp-soften-out {
+  to {
+    opacity: 0;
+  }
+}
+.dp-soften {
+  animation: dp-soften 200ms var(--dp-ease) both;
+}
+@keyframes dp-soften {
+  from {
+    opacity: 0.55;
+  }
+}
+
+/* 10. Edge-fade ленты: прозрачные кромки содержимого (mask-image, без новых цветов). */
+.dp-page-session .dp-feed {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    black 12px,
+    black calc(100% - 12px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    black 12px,
+    black calc(100% - 12px),
+    transparent 100%
+  );
+}
+
+/* 11. Подсветка перехода: вспышка подложки 600 мс (только opacity псевдоэлемента) —
+   `flashTarget` в `view/motion.ts`; плавную прокрутку делает он же. */
+.dp-flash {
+  position: relative;
+}
+.dp-flash::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--dp-accent-wash);
+  opacity: 0;
+  pointer-events: none;
+  animation: dp-flash 600ms var(--dp-ease) both;
+}
+@keyframes dp-flash {
+  0% {
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.55;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+/* 12. Reduce: общий `*` не ловит ПСЕВДОЭЛЕМЕНТЫ — гасим их отдельно, иначе шиммер
+   skeleton, ripple и вспышка продолжали бы двигаться. */
+@media (prefers-reduced-motion: reduce) {
+  .dp-arrive,
+  .dp-list-row,
+  .dp-toast,
+  .dp-soften,
+  .dp-copy-badge {
+    animation: none !important;
+    transform: none !important;
+  }
+  .is-pressed {
+    transform: none !important;
+  }
+  .dp-skeleton li::after,
+  .dp-ripple::after,
+  .dp-flash::after {
+    animation: none !important;
+    opacity: 0 !important;
+  }
+  .dp-group-body {
+    transition: none !important;
+  }
+  .dp-page-session .dp-feed {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+  .dp-flash {
+    position: static;
+  }
+  .dp-soften {
+    animation: none !important;
+  }
+}
+
+/* ── ВОЛНА 8, 5.4: long-press контекст-меню (вид утверждён 15.12, вариант A — без скрима) ──────
+   Подсветка удержанного текста, меню у места нажатия (портал, fixed), пункт — цель 44,
+   кнопка-пункт 15 px. Цвета/радиусы/тени — из токенов; анимация 150 мс только opacity/transform
+   (общий `*` в reduce её гасит). Движения раскладки нет: box-shadow/фон, не размеры. */
+.dp-menu-held {
+  background: var(--dp-accent-wash);
+  border-radius: var(--r-sm);
+  box-shadow: 0 0 0 8px var(--dp-accent-wash);
+}
+.dp-msg.dp-user.dp-menu-held {
+  background: var(--dp-accent-wash);
+}
+/* DEF-A (приёмка вида r1): у сообщений агента/черновика своё правило 0,3,0 (фон карточки + тень)
+   перебивало `.dp-menu-held` 0,1,0 — подсветка удержанного не была видна. Специфичность 0,4,0. */
+.dp-page-session .dp-msg.dp-agent.dp-menu-held,
+.dp-page-session .dp-msg.dp-draft.dp-menu-held {
+  background: var(--dp-accent-wash);
+  box-shadow: 0 0 0 8px var(--dp-accent-wash);
+}
+.dp-copy-target:focus-visible {
+  outline: 2px solid var(--dp-accent);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
+}
+.dp-context-menu {
+  position: fixed;
+  z-index: 30;
+  min-width: 208px;
+  max-width: min(280px, calc(100vw - 32px));
+  padding: var(--sp-1);
+  background: var(--dp-card);
+  border: 1px solid var(--dp-line-soft);
+  border-radius: var(--r-md);
+  box-shadow: var(--dp-elev-1);
+  animation: dp-context-menu-in 150ms var(--dp-ease) both;
+}
+@keyframes dp-context-menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+.dp-context-menu-item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  width: 100%;
+  min-height: 44px;
+  padding: var(--sp-2) var(--sp-3);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  font: inherit;
+  font-size: var(--fs-body);
+  color: var(--dp-ink);
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.dp-context-menu-icon {
+  display: inline-flex;
+  flex: none;
+}
+.dp-context-menu-item .ico {
+  width: 20px;
+  height: 20px;
+  color: var(--dp-ink-2);
+}
+.dp-context-menu-item:active,
+.dp-context-menu-item.is-pressed {
+  background: var(--dp-accent-wash);
+}
+
+/* ── ВОЛНА 8, 5.5: splash из оболочки — пока грузится скрипт. После первого рендера main.tsx
+   добавляет `dp-splash--out`: затухание 200 мс (только opacity) и снятие; reduce — сразу, без
+   перехода (и общий `*` гасит). Если скрипт не загрузился, splash остаётся с словами загрузки. */
+.dp-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  padding: var(--sp-6);
+  background: var(--dp-page);
+  color: var(--dp-ink);
+  text-align: center;
+  transition: opacity 200ms var(--dp-ease);
+}
+.dp-splash p {
+  margin: 0;
+}
+.dp-splash-loading {
+  font-size: var(--fs-body);
+}
+.dp-splash-fallback {
+  max-width: 32ch;
+  font-size: var(--fs-meta);
+  color: var(--dp-ink-2);
+}
+.dp-splash--out {
+  opacity: 0;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dp-splash {
+    transition: none;
+  }
+}
+
+/* ── ВОЛНА 8 (6.1): SWIPE-СТРОКА СПИСКА — АРХИВ + UNDO (макет утверждён 15.12) ────────────────
+   Кнопка «Архив» (96 px) лежит ПОД строкой. Короткий свайп открывает её, полный (>60 % ширины)
+   архивирует сразу; закрепить вырезано (нет бэкенд-действия). Цвет — акцентный, не красный:
+   архив обратим. Те же токены, что у утверждённого вида; новых цветов нет. */
+.w8-swipe {
+  position: relative;
+  overflow: hidden;
+  background: var(--dp-page);
+  border-bottom: 1px solid var(--dp-line-soft);
+}
+.w8-swipe .dp-row.chat {
+  border-bottom: 0;
+}
+.w8-swipe:last-child {
+  border-bottom: 0;
+}
+.w8-swipe-action {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 96px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-1);
+  padding: 0;
+  border: 0;
+  background: var(--dp-accent-wash);
+  color: var(--dp-accent);
+  font: inherit;
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+}
+.w8-swipe-action .ico {
+  width: 24px;
+  height: 24px;
+}
+.w8-swipe-front {
+  position: relative;
+  background: var(--dp-page);
+  transition:
+    transform var(--t-base) var(--dp-ease, cubic-bezier(0.2, 0.8, 0.2, 1)),
+    box-shadow var(--t-fast) linear;
+  /* Палец ведёт строку сам (1:1) — вертикальная прокрутка остаётся браузеру. */
+  touch-action: pan-y;
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+.w8-swipe--reveal .w8-swipe-front {
+  transform: translateX(-96px);
+}
+/* 6.4: движение высоты/тени при перетаскивании — строка «приподнимается», тень едет вместе с ней. */
+.w8-swipe-front.w8-swipe--drag {
+  transition:
+    transform 0s linear,
+    box-shadow var(--t-fast) linear;
+  box-shadow: var(--dp-elev-1);
+}
+
+/* ── МЕНЮ СТРОКИ (долгое нажатие / правая кнопка / клавиша контекстного меню; WCAG 2.5.1) ── */
+.w8-menu {
+  position: fixed;
+  z-index: 40;
+  min-width: 208px;
+  max-width: min(280px, calc(100vw - 32px));
+  padding: var(--sp-1);
+  background: var(--dp-card);
+  border: 1px solid var(--dp-line-soft);
+  border-radius: var(--r-md);
+  box-shadow: var(--dp-elev-pop, var(--dp-elev-1));
+  animation: w8-menu-in var(--t-fast) var(--dp-ease, cubic-bezier(0.2, 0.8, 0.2, 1)) both;
+}
+@keyframes w8-menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+.w8-menu-item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  width: 100%;
+  min-height: 44px;
+  padding: var(--sp-2) var(--sp-3);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  font: inherit;
+  font-size: var(--fs-body);
+  color: var(--dp-ink);
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.w8-menu-item .ico {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  color: var(--dp-ink-2);
+}
+.w8-menu-item:active {
+  background: var(--dp-accent-wash);
+}
+
+/* ── ВОЛНА 8 (6.2): PTR — ИНДИКАТОР СВОЕГО ПОДТЯГИВАНИЯ СПИСКА ──────────────────────────────
+   Нативный pull-to-refresh Chrome погашен намеренно: `overscroll-behavior-y: contain` на
+   html/body (DEF-285 — иначе жест «вниз» по шторке перезагружал страницу). Поэтому — свой
+   pull-to-reveal: индикатор раскрывается по пальцу у верхней кромки, отпустили за порогом —
+   список перечитывается. Кольцо — тот же знак, что у живого хода (`.dp-ring`), слова — словарь. */
+.dp-ptr {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  overflow: hidden;
+  color: var(--dp-ink-2);
+  font-size: var(--fs-meta);
+}
+.dp-ptr[data-ptr="refreshing"] {
+  transition: height var(--t-fast) var(--dp-ease, cubic-bezier(0.2, 0.8, 0.2, 1));
+}
+.dp-ptr .dp-ring {
+  color: var(--dp-accent);
+}
+
+/* ── ВОЛНА 8 (6.3): CONTENT-VISIBILITY ДЛИННЫХ ЛЕНТ ────────────────────────────────────────
+   За экраном длинные ленты не тратят раскладку/отрисовку. Запас высоты (`contain-intrinsic-size`)
+   держит полосу прокрутки и не даёт списку «схлопнуться» до фактической раскладки; `auto`
+   запоминает настоящий размер после первого показа (замер — named-тест с reserve-числами). */
+/* Только ДЛИННАЯ лента (9+ строк): короткие ленты и строки списка остаются обычными —
+   их интерактивность не ждёт первой раскладки. */
+.dp-feed:has(> li:nth-child(9)) > li {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 88px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .w8-swipe-front,
+  .w8-swipe-front.w8-swipe--drag {
+    transition: none !important;
+  }
+  .w8-menu {
+    animation: none !important;
+  }
+  .dp-ptr,
+  .dp-ptr[data-ptr="refreshing"] {
+    transition: none !important;
+  }
+  .dp-ptr .dp-ring {
     animation: none !important;
   }
 }

@@ -96,6 +96,14 @@ public enum FirewallElevation
 public sealed record FirewallCommand(bool Ok, string Line, string Refusal);
 
 /// <summary>
+/// ГОТОВАЯ ПОЧИНКА: УБРАТЬ СВОЁ И ПОСТАВИТЬ ОДНО — одним повышением (D1 П-3, DEF-163).
+///
+/// Отдельной записью, а не двумя <see cref="FirewallCommand"/>: двери важно знать, что это
+/// ОДНО действие человека, и склеивать две команды в одну строку ей не придётся.
+/// </summary>
+public sealed record FirewallRepairCommand(bool Ok, string RemoveLine, string AddLine, string Refusal);
+
+/// <summary>
 /// ПРАВИЛО БРАНДМАУЭРА ДЛЯ КАЛИТКИ ТЕЛЕФОНА — ВСЁ РЕШЕНИЕ ЗДЕСЬ, И НИ ОДНОГО ИЗМЕНЕНИЯ НА МАШИНЕ
 /// (этап F4, кусок 1).
 ///
@@ -196,6 +204,28 @@ public static class FirewallDecisions
         "advfirewall firewall delete rule name=" + Quote(RuleName);
 
     /// <summary>
+    /// ПОЧИНКА: ДВЕ КОМАНДЫ, КОТОРЫЕ УХОДЯТ В ОДНО ПОВЫШЕНИЕ (D1 П-3).
+    ///
+    /// **От какого случая (DEF-163).** Правило с именем панели осталось от ПРЕЖНЕЙ сборки — или
+    /// от прежнего порта. Прежде человеку предлагали два действия («убрать» + «поставить»),
+    /// то есть два запроса Windows на одну беду. Здесь они сложены в одну запись: уборка идёт
+    /// ПЕРВОЙ, чтобы своего имени не оказалось дважды (дублей не бывает даже при сбое второй
+    /// команды: она отказывает вслух и состояние это назовёт).
+    ///
+    /// ⚠️ Складываются ДВЕ СТРОКИ, а не одна склеенная: разделять их в двери по признаку
+    /// разделителя значило бы гадать о пути, в котором этот признак встретится сам.
+    /// ⚠️ Обе команды — те же самые члены (`Remove` и `Add`), а не их копии: второго места,
+    /// где написано, каким правилом пользуется панель, быть не должно.
+    /// </summary>
+    public static FirewallRepairCommand Repair(int port, string exePath)
+    {
+        var add = Add(port, exePath);
+
+        return add.Ok
+            ? new FirewallRepairCommand(true, Remove(), add.Line, string.Empty)
+            : new FirewallRepairCommand(false, Remove(), string.Empty, add.Refusal);
+    }
+    /// <summary>
     /// Прочитать ВСЁ, что есть с нашим именем (любой формы).
     ///
     /// ⚠️ **Ключ <c>verbose</c> здесь ОБЯЗАТЕЛЕН, и это замер живого прогона 11.10.2026.** Без него
@@ -253,36 +283,49 @@ public static class FirewallDecisions
             return new FirewallState(FirewallPresence.Several, Loc.T(PanelStrings.FirewallStateSeveral));
         }
 
-        // (2) ПРАВИЛО ЕСТЬ. Форму читаем вторым чтением — и «не прочиталось» здесь НЕ значит
-        //     «не такое»: это отдельное состояние со своими словами.
+        // (2) ПРАВИЛО ЕСТЬ. Форму читаем вторым (узким) чтением, а значения — тем из двух, которое
+        //     прочиталось: «не прочиталось» здесь НЕ значит «не такое» и НЕ отменяет названного
+        //     отказа о порте и пути (DEF-163).
+        //
+        //     ЗНАЧЕНИЯ (порт и программа) сверяются по выводу УЗКОГО чтения, когда оно читается,
+        //     и по чтению ПО ИМЕНИ — когда нет: без второго шанса «не прочиталась форма» съело бы
+        //     названный отказ о порте и пути, а он и есть ответ человеку (DEF-163).
+        //
+        //     ⚠️ ПОРЯДОК: ПОРТ раньше ПРОГРАММЫ. Признак «другой порт» виден всегда, а путь без
+        //     `verbose` netsh не печатает вовсе — и тогда «чужой путь» было бы догадкой.
         var narrowProblem = Unreadable(narrow);
+        var formRead = narrowProblem is null && narrow.ExitCode == 0 && CountRules(narrow.Output) == 1;
+        var values = formRead ? narrow.Output : byName.Output;
 
+        if (!ValuePresent(values, port.ToString(CultureInfo.InvariantCulture)))
+        {
+            return new FirewallState(FirewallPresence.Other, Loc.T(PanelStrings.FirewallStateOtherPort));
+        }
+
+        // (2а) ПУТЬ. Программа есть и она НЕ наша → НАЗВАННЫЙ отказ «правило указывает на другую
+        //      копию панели». ⚠️ Это и есть DEF-163: правило, оставшееся от ПРЕЖНЕЙ сборки, прежде
+        //      сказывалось одной фразой на две поломки, а человеку нужно знать, что именно не так.
+        //      Пустой путь панели сверять не с чем — это отдельный случай, а не «наше».
+        if (!ValuePresent(values, (exePath ?? string.Empty).Trim()))
+        {
+            return HasProgram(values)
+                ? new FirewallState(FirewallPresence.Other, Loc.T(PanelStrings.FirewallStateOtherPath))
+                : Unverified("netsh: программы в выводе нет (нужен verbose)");
+        }
+
+        // (3) ЗНАЧЕНИЯ НАШИ — осталась ФОРМА: включённое, входящее, частный профиль. Она читается
+        //     ТОЛЬКО узким чтением: фильтры `status`/`dir`/`profile` понимает netsh, и больше спросить
+        //     негде. ⚠️ Не подтвердилась — это НЕ «не такое» и НЕ «готово»: правило есть, а пройдёт ли
+        //     через него входящее — неизвестно. Отсюда `Unverified` со своими словами; уборка по имени
+        //     при этом доступна (правило снимается тем же действием).
         if (narrowProblem is not null) return Unverified(narrowProblem);
 
-        // Форма не подтвердилась (правило не включено, не входящее или не для частного профиля) —
-        // это заведомо НЕ то, что ставит панель, и это «не такое»: netsh ответил, правило есть,
-        // но не в той форме. ⚠️ А вот «прочитать не удалось» — это Unverified выше, и разница
-        // между ними ровно та, ради которой заведены оба состояния.
-        if (narrow.ExitCode != 0 || CountRules(narrow.Output) != 1)
+        if (!formRead)
         {
-            return new FirewallState(FirewallPresence.Other, Loc.T(PanelStrings.FirewallStateOther));
+            return Unverified("netsh: форма правила не подтвердилась (включённое, входящее, частный профиль)");
         }
 
-        // Порт — первая примета: другой порт значит чужое правило, и это видно всегда.
-        if (!ValuePresent(narrow.Output, port.ToString(CultureInfo.InvariantCulture)))
-        {
-            return new FirewallState(FirewallPresence.Other, Loc.T(PanelStrings.FirewallStateOther));
-        }
-
-        if (ValuePresent(narrow.Output, (exePath ?? string.Empty).Trim())) return Ready(port);
-
-        // ПРОГРАММЫ В ВЫВОДЕ НЕТ ВОВСЕ — это «проверить не удалось», а НЕ «не такое»: ровно так
-        // печатает netsh, когда его позвали без `verbose` (замер владельца 11.10.2026). А вот
-        // ЧУЖАЯ программа в выводе — это уже «не такое», и различить их можно по одному:
-        // есть ли в выводе хоть какая-то программа.
-        return HasProgram(narrow.Output)
-            ? new FirewallState(FirewallPresence.Other, Loc.T(PanelStrings.FirewallStateOther))
-            : Unverified("netsh: программы в выводе нет (нужен verbose)");
+        return Ready(port);
     }
 
     /// <summary>Слова о том, что правило есть, но проверить его не удалось. Причина — доводом.</summary>
@@ -310,14 +353,29 @@ public static class FirewallDecisions
     /// <summary>СЛОВА ДО: что именно произойдёт на машине и что Windows спросит подтверждение.</summary>
     public static string BeforeAdd(int port) => Loc.T(PanelStrings.FirewallBeforeAddFormat, port);
 
+    /// <summary>
+    /// СЛОВА ДО ДЛЯ ПОЧИНКИ: правило с нашим именем есть, но оно не на нашем пути или не на нашем
+    /// порту. Слова называют и уборку, и постановку — потому что нажатие ОДНО (D1 П-3, П-4).
+    /// </summary>
+    public static string BeforeRepair(int port) => Loc.T(PanelStrings.FirewallBeforeRepairFormat, port);
+
     /// <summary>СЛОВА ДО — для снятия правила.</summary>
     public static string BeforeRemove() => Loc.T(PanelStrings.FirewallBeforeRemove);
 
     /// <summary>Одна строка, пока идёт запрос подтверждения: человек видит, что панель ЖДЁТ его.</summary>
     public static string Working() => Loc.T(PanelStrings.FirewallWorking);
 
-    /// <summary>ОДНА СТРОКА ПОСЛЕ: правило поставлено (и это подтверждено чтением).</summary>
-    public static string DoneAdd(int port) => Loc.T(PanelStrings.FirewallDoneAddFormat, port);
+    /// <summary>
+    /// ОДНА СТРОКА ПОСЛЕ: правило поставлено и подключение ОТКРЫЛОСЬ. Решает «калитка слушает»,
+    /// а не код возврата netsh: человеку нужен ответ про телефон, а не про команду.
+    /// </summary>
+    public static string DoneOpened(int port) => Loc.T(PanelStrings.FirewallDoneOpenedFormat, port);
+
+    /// <summary>
+    /// ОДНА СТРОКА ПОСЛЕ: правило поставлено, а подключение НЕ открылось. Причины в данных нет
+    /// (`PhoneSectionInfo` её не несёт), поэтому подробность отправляется в журнал панели.
+    /// </summary>
+    public static string DoneNotOpened() => Loc.T(PanelStrings.FirewallDoneNotOpened);
 
     /// <summary>ОДНА СТРОКА ПОСЛЕ: правило убрано.</summary>
     public static string DoneRemove() => Loc.T(PanelStrings.FirewallDoneRemove);

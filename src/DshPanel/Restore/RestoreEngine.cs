@@ -99,6 +99,34 @@ public sealed record RestorePlan(
 
         return Notes.Count == 0 ? text : text + " · " + string.Join(" · ", Notes);
     }
+
+    // ---- BAD-DAY B (t6): версия сервера DSH в копии и на машине (S08) --------------------
+    //
+    // Поля заполняет Plan: окно и режим без окна читают ОДНО И ТО ЖЕ, и второго сравнения
+    // версий в панели не появляется — словами говорит VersionNote( ), рядом стоит совет.
+
+    /// <summary>Версия сервера DSH, который стоит на машине сейчас (пусто — его нет).</summary>
+    public string InstalledEngineVersion { get; init; } = "";
+
+    /// <summary>Версия из описи копии (пусто — не записана).</summary>
+    public string CopyEngineVersion =>
+        Manifest is not null && Manifest.Versions.TryGetValue("dsh", out var version) ? version : string.Empty;
+
+    /// <summary>Обе версии известны и разошлись — сессии из копии могут стать невидимыми.</summary>
+    public bool VersionDiffers =>
+        CopyEngineVersion.Length > 0 && InstalledEngineVersion.Length > 0
+        && !string.Equals(CopyEngineVersion, InstalledEngineVersion, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Ту же версию МОЖНО поставить: для неё есть проверенный набор (иначе — словами).</summary>
+    public bool CanInstallCopyVersion =>
+        CopyEngineVersion.Length > 0 && EngineTreeLocks.Load().Has(CopyEngineVersion);
+
+    /// <summary>
+    /// ПОДПИСЬ двери «поставить ту же версию» (S08) — пусто, когда предлагать нечего. Слова
+    /// берутся здесь, а не в окне: у C своя вёрстка, у слов одно место (как у VersionNote).
+    /// </summary>
+    public string VersionInstallButton =>
+        VersionDiffers && CanInstallCopyVersion ? PanelStrings.RestoreVersionInstallButton : string.Empty;
 }
 
 /// <summary>
@@ -267,7 +295,12 @@ public static class RestoreEngine
             return Refuse(PanelStrings.RestoreArchivePathNotSet, archivePath, working);
 
         var read = ZipReader.Read(archivePath);
-        if (!read.Ok) return Refuse(read.Error, archivePath, working);
+        if (!read.Ok)
+        {
+            // ОБОРВАННЫЙ АРХИВ НАЗЫВАЕТСЯ ОБОРВАННЫМ (S07): файл начинается как zip и кончился
+            // раньше данных. Техническая причина остаётся только для чужого файла.
+            return Refuse(read.Truncated ? PanelStrings.RestoreArchiveTruncated : read.Error, archivePath, working);
+        }
 
         if (read.State != ManifestState.Read || read.Manifest is null)
             return Refuse(
@@ -288,6 +321,19 @@ public static class RestoreEngine
                     CultureInfo.CurrentCulture, PanelStrings.RestoreManifestNewerFormat,
                     manifest.Format, BackupManifest.SupportedFormat),
                 archivePath, working);
+        }
+        // ЗДОРОВЬЕ СЕРВЕРА DSH — ДО ПЕРВОЙ ЗАПИСИ (S06): та же дверь, что у старта и у копии
+        // (`EngineHealth.Check`). Повреждённый сервер накатом не лечится: файлы лягут, а работать
+        // будет нечем — и человек прочитаёт «восстановлено». Поэтому отказ, и данные целы.
+        var health = EngineHealth.Check(paths.EngineDir, paths.StateDir);
+        if (health.Broken)
+        {
+            return Refuse(
+                string.Format(
+                    CultureInfo.CurrentCulture, PanelStrings.RestoreEngineBrokenRefusalFormat, health.Missing),
+                archivePath,
+                working,
+                new[] { PanelStrings.RestoreEngineBrokenNote });
         }
 
         var groups = new List<RestoreGroup>();
@@ -385,10 +431,42 @@ public static class RestoreEngine
 
         WarnAboutMachine(manifest, notes);
 
+        // КОПИЯ СНЯТА ПОСЛЕ ПОЛОМКИ (S05): прямо говорим, что это не спасение, и называем причину.
+        // Молчание здесь дороже всего: человек читает «полная» и успокаивается.
+        if (manifest.EngineBroken)
+        {
+            notes.Add(string.Format(
+                CultureInfo.CurrentCulture,
+                PanelStrings.BackupTakenAfterBreakFormat,
+                string.Format(
+                    CultureInfo.CurrentCulture, PanelStrings.BackupHealthMissingFormat,
+                    manifest.EngineMissing)));
+
+            notes.Add(PanelStrings.BackupNotRescueNote);
+        }
+
+        if (manifest.EngineForeign) notes.Add(PanelStrings.BackupForeignEngineNote);
+
+        // ВЕРСИЯ КОПИИ НЕ СОВПАЛА (S08): предлагаем поставить ту же версию; «нельзя» — тоже
+        // словами, а не молчанием: проверенного набора этой версии нет, панель за неё не ручается.
+        var installed = BackupEngine.InstalledVersion(engine);
+        var copyVersion = manifest.Versions.TryGetValue("dsh", out var copyEngine) ? copyEngine : string.Empty;
+        var differs = copyVersion.Length > 0 && installed.Length > 0
+            && !string.Equals(copyVersion, installed, StringComparison.OrdinalIgnoreCase);
+        if (differs)
+        {
+            notes.Add(EngineTreeLocks.Load().Has(copyVersion)
+                ? PanelStrings.RestoreVersionInstallNote
+                : PanelStrings.SrvEngineUncheckableNote);
+        }
+
         var selected = groups.Any(group => group.Selected);
         return new RestorePlan(
             selected, selected ? string.Empty : PanelStrings.RestoreNoGroupSelected,
-            Path.GetFullPath(archivePath), manifest, working, groups, notes, read.Unsafe.Count);
+            Path.GetFullPath(archivePath), manifest, working, groups, notes, read.Unsafe.Count)
+        {
+            InstalledEngineVersion = installed,
+        };
     }
 
     /// <summary>
@@ -401,7 +479,8 @@ public static class RestoreEngine
         AppPaths paths,
         DshEngine? engine = null,
         Action<string>? progress = null,
-        Func<string, string, JunctionAttempt>? junction = null)
+        Func<string, string, JunctionAttempt>? junction = null,
+        Func<string, Stream>? createFile = null)
     {
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(options);
@@ -499,6 +578,9 @@ public static class RestoreEngine
         var avoidedLinks = 0;
         var dangerEntries = 0;
 
+        // ХОД НАКАТА (C2-a, t44): считаются ФАКТИЧЕСКИ обработанные записи архива, а не часы.
+        var processed = 0;
+        var planned = 0;
         // Записи, не попавшие ни в одну группу описи. Раньше такие записи исчезали МОЛЧА
         // (поиск группы шёл по первому отрезку пути и вложенные имена не находил) — теперь
         // их число и первые имена называются в отчёте.
@@ -516,10 +598,33 @@ public static class RestoreEngine
 
         var landed = new Dictionary<string, int>(StringComparer.Ordinal);
         var linkCache = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        // Счётчики причин отказа записи: их ДВЕ, и они различаются кодом Windows (S09).
+        var diskFull = 0;
+        var diskFullPath = string.Empty;
+
+        // ⚠️ ОТ НАЧАЛА ДО КОНЦА: «ход» обязан закрыться, чем бы накат ни кончился — иначе окно
+        // показало бы вечную полосу, а на самом деле операции уже нет.
+        try
+        {
 
         try
         {
             using var zip = ZipFile.OpenRead(plan.ArchivePath);
+
+            // СКОЛЬКО ЗАПИСЕЙ ПЛАНА ВООБЩЕ БУДЕТ ОБРАБОТАНО — считается по тем же правилам, по
+            // каким их отбирает цикл ниже: иначе полоса дошла бы до края раньше работы или не дошла
+            // никогда. Число берётся у архива, а не у таймера.
+            planned = zip.Entries.Count(entry =>
+            {
+                var name = ZipReader.Normalize(entry.FullName);
+
+                return !ZipReader.IsDirectory(name)
+                    && !string.Equals(name, ZipLayout.ManifestEntry, StringComparison.OrdinalIgnoreCase)
+                    && ZipReader.IsSafe(name)
+                    && ZipReader.GroupOf(name, targets.Keys).Length > 0;
+            });
+
+            RestoreProgressBoard.Begin(plan.ArchivePath, planned);
 
             foreach (var entry in zip.Entries)
             {
@@ -558,6 +663,13 @@ public static class RestoreEngine
                     continue;
                 }
 
+                // ОДНА ЗАПИСЬ ПЛАНА ОБРАБОТАНА — это и есть ход наката: он растёт от работы,
+                // а не от времени. Пока запись не обработана, счётчик стоит, и остаток стоит тоже.
+                processed++;
+
+                if (processed % 25 == 0 || processed == planned)
+                    RestoreProgressBoard.Step(processed, planned);
+
                 var root = targets[group];
                 var relative = name.Length > group.Length ? name[(group.Length + 1)..] : string.Empty;
                 if (relative.Length == 0) continue;
@@ -591,7 +703,19 @@ public static class RestoreEngine
                     var directory = Path.GetDirectoryName(full);
                     if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
 
-                    entry.ExtractToFile(full, overwrite: true);
+                    // ШОВ ТОЛЬКО ДЛЯ ПРОВЕРОК (`createFile`): на нём доказывается, что
+                    // «нет места» и «файл занят» — РАЗНЫЕ причины, а не один отказ (S09).
+                    // У обычного наката здесь null и работает обычное извлечение.
+                    if (createFile is null)
+                    {
+                        entry.ExtractToFile(full, overwrite: true);
+                    }
+                    else
+                    {
+                        using var target = createFile(full);
+                        using var origin = entry.Open();
+                        origin.CopyTo(target);
+                    }
                     files++;
                     bytes += entry.Length;
 
@@ -602,11 +726,21 @@ public static class RestoreEngine
                 }
                 catch (Exception error)
                 {
-                    // Файл может быть занят: движок держит node, антивирус проверяет, человек открыл
-                    // его в проводнике. Один такой файл — не повод бросать весь накат, но и молчать
-                    // о нём нельзя: «легло всё» и «легло почти всё» — разные вещи.
-                    locked++;
-                    if (failed.Count < 5) failed.Add($"{relative} ({error.GetType().Name})");
+                    // ДВЕ РАЗНЫЕ ПРИЧИНЫ — ДВА РАЗНЫХ ОТВЕТА (S09): «не хватило места» больше не
+                    // называется «файлы заняты». Класс отказа решается по коду Windows, а не по тексту.
+                    if (DiskSpace.IsFull(error))
+                    {
+                        diskFull++;
+                        if (diskFullPath.Length == 0) diskFullPath = full;
+                    }
+                    else
+                    {
+                        // Файл может быть занят: движок держит node, антивирус проверяет, человек открыл
+                        // его в проводнике. Один такой файл — не повод бросать весь накат, но и молчать
+                        // о нём нельзя: «легло всё» и «легло почти всё» — разные вещи.
+                        locked++;
+                        if (failed.Count < 5) failed.Add($"{relative} ({error.GetType().Name})");
+                    }
                 }
             }
         }
@@ -693,7 +827,8 @@ public static class RestoreEngine
 
         var took = started.Elapsed;
 
-        if (files == 0)
+        // Если диск был полон — причина НАЗВАНА ИМ, а не «ничего не легло» (S09).
+        if (files == 0 && diskFull == 0)
             return Failed(PanelStrings.RestoreNothingLanded, plan.ArchivePath, took, notes, skipped);
 
         // Ссылки не легли — накат успешным НЕ ВЫГЛЯДИТ (находка В6): без них часть профиля движка
@@ -721,6 +856,18 @@ public static class RestoreEngine
                 plan.ArchivePath, files, bytes, took, restored, skipped, notes, links, safetyPath, linksFailed);
         }
 
+        // ПОЛНЫЙ ДИСК — СВОЯ ПРИЧИНА (S09): до этой правки он назывался «файлы заняты»,
+        // и человек закрывал программы, которые ни при чём. Здесь — «не хватило места»,
+        // диск назван, и сказано, что делать.
+        if (diskFull > 0)
+        {
+            return new RestoreRunResult(false,
+                string.Format(
+                    CultureInfo.CurrentCulture, PanelStrings.RestoreNoSpaceFormat,
+                    DiskSpace.DriveName(diskFullPath), diskFull),
+                plan.ArchivePath, files, bytes, took, restored, skipped, notes, links, safetyPath);
+        }
+
         if (locked > 0)
         {
             return new RestoreRunResult(false,
@@ -730,6 +877,12 @@ public static class RestoreEngine
 
         return new RestoreRunResult(true, string.Empty, plan.ArchivePath, files, bytes, took,
             restored, skipped, notes, links, safetyPath);
+        }
+        finally
+        {
+            // КОНЕЦ НАКАТА — ЛЮБОЙ: и успех, и отказ, и исключение. Итог хода больше не растёт.
+            RestoreProgressBoard.Finish();
+        }
     }
 
     // --- показ плана ---------------------------------------------------------
@@ -811,6 +964,15 @@ public static class RestoreEngine
                 if (target.Length == 0)
                     return (string.Empty, PanelStrings.RestoreWorkingFolderPathEmpty);
 
+                // ИЗОЛЯЦИЯ (t26, F1): записанный путь — это путь МАШИНЫ-ИСТОЧНИКА, и в изолированном
+                // прогоне он может лежать ВНЕ корня. Разложить туда значит положить данные в рабочую
+                // папку владельца, а не в прогон — именно этот пробел нашёл стенд t24. Группа
+                // не выбирается, и причина называется словами в плане и отчёте.
+                if (!RestoreConfine.Allows(target, paths, options.ConfineToRunRoot))
+                {
+                    return (string.Empty, OutsideRoot(target, paths));
+                }
+
                 // Находка В3: сессии движка лежат в `~/.dsh/sessions\<слаг рабочей папки>`,
                 // то есть привязаны к пути. Разошёлся — скажем, и не только «скажем»: назовём,
                 // что именно поправить в настройках, чтобы сессии нашлись.
@@ -848,13 +1010,7 @@ public static class RestoreEngine
                 // Группа просто не выбирается, и причина называется словами: пропуск, о котором
                 // молчат, человек читает как потерю данных.
                 if (!RestoreConfine.Allows(target, paths, options.ConfineToRunRoot))
-                {
-                    return (string.Empty, string.Format(
-                        CultureInfo.CurrentCulture,
-                        PanelStrings.RestoreEngineOutsideRootFormat,
-                        DisplayMask.Path(target),
-                        DisplayMask.Path(paths.Root)));
-                }
+                    return (string.Empty, OutsideRoot(target, paths));
 
                 return string.IsNullOrWhiteSpace(own)
                     ? (target, PanelStrings.RestoreEngineAbsentUsesRecordedPath)
@@ -868,7 +1024,7 @@ public static class RestoreEngine
                 if (!options.WithKeys)
                     return (string.Empty, PanelStrings.RestoreKeysNeedConsent);
 
-                return KeyTarget(prefix, recorded, manifest, paths);
+                return KeyTarget(prefix, recorded, manifest, paths, options);
             }
 
             default:
@@ -882,6 +1038,16 @@ public static class RestoreEngine
     }
 
     /// <summary>
+    /// ОТКАЗ ИЗОЛЯЦИИ СЛОВАМИ: цель лежит вне корня прогона (t26, F1). Одна строка на все группы —
+    /// движок, рабочая папка, каталоги ключей: читаются одинаково, второго текста на панели нет.
+    /// </summary>
+    private static string OutsideRoot(string target, AppPaths paths) => string.Format(
+        CultureInfo.CurrentCulture,
+        PanelStrings.RestoreEngineOutsideRootFormat,
+        DisplayMask.Path(target),
+        DisplayMask.Path(paths.Root));
+
+    /// <summary>
     /// Куда возвращать каталог ключей. Перенесено из v1 (<c>RestoreService.KeyTarget</c>) «как есть»,
     /// потому что правило здесь — не вкус, а две настоящие опасности: на НОВОЙ машине записанный
     /// путь увёл бы ключи в чужой профиль, а у СВОЕЙ копии ключи могли лежать вне профиля
@@ -893,6 +1059,19 @@ public static class RestoreEngine
     /// чужой каталог НЕ восстанавливаем и говорим об этом в отчёте.
     /// </summary>
     private static (string Target, string Note) KeyTarget(
+        string prefix, string recorded, BackupManifest manifest, AppPaths paths, RestoreOptions options)
+    {
+        var (target, note) = KeyTargetRaw(prefix, recorded, manifest, paths);
+
+        // ИЗОЛЯЦИЯ (t26, F1): цель ключей — тоже чужое место бывает: у своей копии ключи лежат
+        // на другом диске или в профиле, а изолированный прогон живёт под своим корнем. Туда
+        // не пишем; причина называется словами, а не молчанием.
+        return RestoreConfine.Allows(target, paths, options.ConfineToRunRoot)
+            ? (target, note)
+            : (string.Empty, OutsideRoot(target, paths));
+    }
+
+    private static (string Target, string Note) KeyTargetRaw(
         string prefix, string recorded, BackupManifest manifest, AppPaths paths)
     {
         var original = (recorded ?? string.Empty).Trim();
@@ -1465,12 +1644,136 @@ public static class RestoreEngine
     private static string Join(string left, string right) =>
         left.Length == 0 ? right : right.Length == 0 ? left : left + "; " + right;
 
-    private static RestorePlan Refuse(string error, string archivePath, string working) =>
-        new(false, error, archivePath, null, working, Array.Empty<RestoreGroup>(), Array.Empty<string>(), 0);
+    private static RestorePlan Refuse(
+        string error, string archivePath, string working, IReadOnlyList<string>? notes = null) =>
+        new(false, error, archivePath, null, working, Array.Empty<RestoreGroup>(),
+            notes ?? Array.Empty<string>(), 0);
 
     private static RestoreRunResult Failed(
         string error, string archivePath, TimeSpan took, IReadOnlyList<string> notes,
         IReadOnlyList<string>? skipped = null) =>
         new(false, error, archivePath, 0, 0, took, Array.Empty<string>(), skipped ?? Array.Empty<string>(),
             notes, 0, null);
+}
+
+/// <summary>
+/// ХОД НАКАТА ДЛЯ ОКНА: сколько записей плана обработано, сколько всего и когда начали.
+///
+/// **Считается по РАБОТЕ, а не по часам** (требование владельца 19.11.2026, `design-itog4.md` §4 п. 3–4:
+/// «время даёт операция, а не таймер»). Значения ставит <see cref="RestoreEngine.Run"/>: обработал
+/// запись — вырос счётчик; не обработал — счётчик стоит, и остаток стоит тоже.
+/// </summary>
+public sealed record RestoreProgress(string ArchivePath, int Done, int Total, DateTime StartedUtc, DateTime? FinishedUtc)
+{
+    /// <summary>Накат кончился — прошло ли всё или отказ, окну уже нечего показывать живым.</summary>
+    public bool Finished => FinishedUtc is not null;
+
+    /// <summary>Доля обработанного для полосы: 0…1. Нечего делить — 0, а не «готово».</summary>
+    public double Fraction => Total <= 0 ? 0 : Math.Clamp((double)Done / Total, 0, 1);
+}
+
+/// <summary>
+/// ОДНА ДВЕРЬ ХОДА НАКАТА. Нужна потому, что окно говорит с движком через контроллер копий
+/// (<c>IBackupControl.RunRestore</c>), а тот отдаёт только строки хода; числа же обязаны идти
+/// от самой операции. Поэтому движок кладёт их сюда, а окно читает и подписывается на изменение.
+///
+/// ⚠️ Дверь знает ОДИН текущий накат: второй одновременно не начинается (занятость окна).
+/// </summary>
+public static class RestoreProgressBoard
+{
+    private static readonly object Gate = new();
+
+    private static RestoreProgress? _current;
+
+    /// <summary>Последнее состояние хода. Пусто — наката ещё не было в этом запуске панели.</summary>
+    public static RestoreProgress? Current
+    {
+        get
+        {
+            lock (Gate) return _current;
+        }
+    }
+
+    /// <summary>Ход изменился. Зовётся с рабочей нитки — окно само переносит показ на свою.</summary>
+    public static event Action<RestoreProgress>? Changed;
+
+    /// <summary>Накат начался: известно, сколько записей плана будет обработано.</summary>
+    public static void Begin(string archivePath, int total)
+    {
+        RestoreProgress progress;
+
+        lock (Gate)
+        {
+            progress = new RestoreProgress(archivePath, 0, Math.Max(0, total), DateTime.UtcNow, null);
+            _current = progress;
+        }
+
+        Changed?.Invoke(progress);
+    }
+
+    /// <summary>Обработана ещё часть записей. Больше плана не бывает — счётчик не перепрыгнет край.</summary>
+    public static void Step(int done, int total)
+    {
+        RestoreProgress progress;
+
+        lock (Gate)
+        {
+            if (_current is null) return;
+
+            var bounded = total > 0 ? Math.Clamp(done, 0, total) : Math.Max(0, done);
+
+            if (bounded <= _current.Done && total == _current.Total) return;
+
+            progress = _current with { Done = bounded, Total = total > 0 ? total : _current.Total };
+            _current = progress;
+        }
+
+        Changed?.Invoke(progress);
+    }
+
+    /// <summary>Накат кончился — любым исходом. Итог хода больше не растёт.</summary>
+    public static void Finish()
+    {
+        RestoreProgress? progress = null;
+
+        lock (Gate)
+        {
+            if (_current is null || _current.Finished) return;
+
+            progress = _current with { FinishedUtc = DateTime.UtcNow };
+            _current = progress;
+        }
+
+        if (progress is not null) Changed?.Invoke(progress);
+    }
+
+    /// <summary>Забыть прошлый накат — чтобы окно не показывало чужой ход (проверки и новый накат).</summary>
+    public static void Reset()
+    {
+        lock (Gate) _current = null;
+    }
+
+    /// <summary>
+    /// СКОЛЬКО ЕЩЁ ЖДАТЬ — по факту сделанного: сколько времени ушло на одну запись, столько уйдёт
+    /// на каждую оставшуюся. Пусто — судить не по чему (ни одной записи ещё не обработано).
+    ///
+    /// ⚠️ **Пока накат не кончился, остаток НЕ БЫВАЕТ НУЛЁМ.** Застрявшая операция (файл занят,
+    /// диск медленный) не «доходит до нуля по часам»: счётчик записей стоит, значит и остаток стоит.
+    /// Ноль на живой операции был бы обещанием, которого у панели нет.
+    /// </summary>
+    public static TimeSpan? Remaining(RestoreProgress progress, DateTime now)
+    {
+        ArgumentNullException.ThrowIfNull(progress);
+
+        if (progress.Finished) return TimeSpan.Zero;
+        if (progress.Done <= 0 || progress.Total <= 0) return null;
+
+        var elapsed = now - progress.StartedUtc;
+
+        if (elapsed <= TimeSpan.Zero) return null;
+
+        var seconds = elapsed.TotalSeconds * (progress.Total - progress.Done) / progress.Done;
+
+        return TimeSpan.FromSeconds(Math.Max(1, Math.Ceiling(seconds)));
+    }
 }

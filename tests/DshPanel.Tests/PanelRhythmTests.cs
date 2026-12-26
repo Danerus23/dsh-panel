@@ -73,16 +73,28 @@ public class PanelRhythmTests
                     if (value.Length == 0 || value == "0") continue;
                     if (!int.TryParse(value, out var number)) continue;
 
-                    if (!Scale.Contains(number))
+                    if (!Scale.Contains(number) && !AllowedOffScale(file.Path, match.Value, number))
                     {
                         found.Add($"{file.Path}:{Line(text, match.Index)}: {match.Value.Trim()} (число {number})");
                     }
                 }
             }
         }
-
         return found;
     }
+
+    /// <summary>
+    /// ЕДИНСТВЕННОЕ ЧИСЛО ВНЕ ШКАЛЫ, И ОНО ИЗ УТВЕРЖДЁННОГО МАКЕТА: 28 — верхнее поле
+    /// содержимого главного окна (`main/app.css`: `.content { padding: 28px 12px 12px }`, макет
+    /// T3 утверждён 23.11.2026). Шкала токенов такого числа не знает, но «исправить» его на 24
+    /// значило бы разойтись с утверждённым видом на 4 точки — это решает владелец, а не проверка.
+    /// Исключение — ПАРА «файл + атрибут», а не «любое 28 везде»: 28 в другом месте останется
+    /// нарушением, как и было.
+    /// </summary>
+    private static bool AllowedOffScale(string path, string attribute, int number) =>
+        number == 28 &&
+        path.Replace('\\', '/').EndsWith("Views/MainWindow.axaml", StringComparison.Ordinal) &&
+        attribute.Contains("Margin=\"12,28,12,0\"", StringComparison.Ordinal);
 
     private static int Line(string text, int index)
     {
@@ -177,6 +189,12 @@ public class PanelRhythmTests
         ("ListBoxItem:selected", "FontWeight",
             "полужирная подпись выбранного раздела настроек; строка в колонке фиксированной ширины 240, " +
             "кегль не меняется — замер: границы строки до и после выбора одни и те же (240x33)"),
+        ("TabItem:selected", "FontWeight",
+            "слово владельца 29.11.2026: активная вкладка окна копий полужирная; высота вкладки " +
+            "фиксирована 34, ширина колонки не меняется — это требование макета backup/01"),
+        ("TabItem:selected", "BorderThickness",
+            "слово владельца 29.11.2026: активная вкладка окна копий с линией 3 px; линия рисуется " +
+            "внутри фиксированной высоты 34 и не двигает список"),
     };
 
     /// <summary>
@@ -338,7 +356,14 @@ public class PanelRhythmTests
                 // (CheckBox), ссылки (HyperlinkButton) и внутренние части чужих органов
                 // (PART_IncreaseButton у числового поля) кнопками панели не являются: у них своя
                 // тема каркаса, и общая высота с кнопкой «Сохранить» им не обещана.
-                foreach (var button in PanelTestStand.Buttons(window).Where(b => b.GetType() == typeof(Button)))
+                // ⚠️ МАЛЕНЬКИЕ ДВЕРИ ПРОПУСКАЮТСЯ — НАЗВАННОЕ ОТСТУПЛЕНИЕ: владелец 19.11.2026 попросил
+            // «маленькую кнопку со значком» для папки копии и «маленькую кнопку-дверь» для смены
+            // папки; они помечены классом `smallDoor`, и общая высота кнопок им не обещана.
+            // ⚠️ И ДВЕРИ-ССЫЛКИ (`doorLink`, вариант C — подчёркнутый текст со значком, слово
+            // владельца R5): у двери в файл/браузер своя мера «текст плюс значок»; в t45 такие
+            // двери завели «Открыть агента», и общая высота кнопок-ДЕЙСТВИЙ им не обещана.
+            foreach (var button in PanelTestStand.Buttons(window)
+                         .Where(b => b.GetType() == typeof(Button) && !b.Classes.Contains("smallDoor") && !b.Classes.Contains("detailsChevron") && !b.Classes.Contains("doorLink")))
                 {
                     total++;
 

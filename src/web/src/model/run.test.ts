@@ -16,7 +16,14 @@ function end(seq: number, number: number): FeedRecord {
   return { type: "turn-end", seq, time: T, turn: number, ok: true, reason: "completed" };
 }
 
-const user: FeedRecord = { type: "user", seq: 2, time: T, text: "почини", attachment: false };
+const user: FeedRecord = {
+  type: "user",
+  seq: 2,
+  time: T,
+  text: "почини",
+  attachment: false,
+  photoIds: [],
+};
 
 describe("ход идёт", () => {
   it("последний turn без turn-end — ход идёт", () => {

@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
+using Avalonia.LogicalTree;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
@@ -298,13 +299,19 @@ internal static class PanelTestStand
         ArgumentNullException.ThrowIfNull(button);
 
         if (button.Content is string text) return text;
-
         if (button.Content is Control content)
         {
+            // СНАЧАЛА ВИДИМОЕ ДЕРЕВО: у показанной кнопки оно и есть то, что видит человек.
             var block = content.GetVisualDescendants().OfType<TextBlock>().FirstOrDefault()
                         ?? content as TextBlock;
 
-            return block?.Text ?? string.Empty;
+            // СВЁРНУТАЯ КНОПКА НЕ ШАБЛОНИРУЕТСЯ — у неё нет ни шаблона, ни визуального дерева,
+            // и подпись искали бы в пустоте (C2-b, t45: «Запустить» и «Остановить» стали
+            // ситуационными, и в каждый миг одна из них скрыта). Подпись лежит в СОДЕРЖИМОМ —
+            // и это та же подпись, которая появится на экране, когда кнопка станет видимой.
+            return block?.Text
+                   ?? content.GetLogicalDescendants().OfType<TextBlock>().FirstOrDefault()?.Text
+                   ?? string.Empty;
         }
 
         return button.Content?.ToString() ?? string.Empty;
@@ -315,9 +322,18 @@ internal static class PanelTestStand
     {
         ArgumentNullException.ThrowIfNull(button);
 
-        return button.GetVisualDescendants().OfType<PathIcon>().FirstOrDefault();
-    }
+        var shown = button.GetVisualDescendants().OfType<PathIcon>().FirstOrDefault();
+        if (shown is not null) return shown;
 
+        // СВЁРНУТАЯ КНОПКА НЕ ШАБЛОНИРУЕТСЯ — значка в визуальном дереве нет. Он лежит в
+        // СОДЕРЖИМОМ (тот же самый, что появится на экране), и проверять надо его, а не пустоту:
+        // иначе «у кнопки нет значка» означало бы «кнопка сейчас скрыта».
+        return button.Content is Control content
+            ? content.GetVisualDescendants().OfType<PathIcon>().FirstOrDefault()
+              ?? content.GetLogicalDescendants().OfType<PathIcon>().FirstOrDefault()
+              ?? content as PathIcon
+            : null;
+    }
     /// <summary>
     /// Временный корень прогона: свои настройки, ни одного каталога владельца.
     /// Свой у КАЖДОГО прогона (`TempRoots`): два одновременных `dotnet test` не делят ни одного
@@ -469,7 +485,11 @@ internal static class PanelTestStand
 
         public ServerState Refresh() => State;
 
-        public ServerState Start(TimeSpan timeout) => State;
+        public ServerState Start(TimeSpan timeout)
+        {
+            Starts.Add(1);
+            return State;
+        }
 
         public ServerState Stop(bool confirmed) => State;
 
@@ -488,6 +508,29 @@ internal static class PanelTestStand
         public ServerState RecoverOwnServer(TimeSpan timeout, bool confirmed)
         {
             Recovers.Add(confirmed);
+            return State;
+        }
+
+        // ---- t33: BROKEN и два пути ------------------------------------------------------
+
+        public bool EngineBroken { get; set; }
+        public string EngineBrokenText { get; set; } = string.Empty;
+        public string SharedEngineNote { get; set; } = string.Empty;
+
+        public List<int> Starts { get; } = new();
+        public List<int> SharedStarts { get; } = new();
+        public int Repairs { get; private set; }
+
+
+        public ServerState StartSharedEngine(TimeSpan timeout)
+        {
+            SharedStarts.Add(1);
+            return State;
+        }
+
+        public ServerState RepairEngine()
+        {
+            Repairs++;
             return State;
         }
     }

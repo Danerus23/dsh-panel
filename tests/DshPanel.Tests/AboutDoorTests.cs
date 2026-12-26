@@ -168,7 +168,10 @@ public class AboutDoorTests
             Assert.NotNull(row);
 
             var names = row!.Children.OfType<Button>().Select(button => button.Name).ToList();
-            Assert.Equal(new[] { "SaveButton" }, names);
+            // t46: в нижней строке рядом с «Сохранить» стоит «Закрыть» (S1: design-itog5 §2). Обещание проверки
+            // прежнее — ДВЕРИ «О программе» здесь нет; двери списка разделов не считаются.
+            Assert.Equal(new[] { "SaveButton", "CloseButton" }, names);
+            Assert.DoesNotContain("AboutButton", names);
 
             window.CloseQuietly();
         }

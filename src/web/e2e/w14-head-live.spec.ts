@@ -90,21 +90,22 @@ test("(в) строка «Закончила», а в ленте идёт ход
   await expect(meta).not.toContainText("Закончила");
 });
 
-test("(г) работает подчинённая, а свой ход кончился — «Остановить» НЕ появляется", async ({
+test("(г) работает подчинённая, а свой ход кончился — «Остановить» погашена (не активна)", async ({
   page,
 }) => {
   // «Остановить» остаётся про СВОЙ ход (`runActive`): то, что строка говорит «работает»
   // (подчинённая), не даёт права гасить её с телефона — этого мы и не обещали (D3 §1.2).
+  // Вердикт №2 (15.12): кнопка стопа всегда на месте, но здесь она погашена (disabled).
   await page.goto("/?session=session-idle");
   await expect(headerMeta(page), "шапка — «Работает»").toContainText("Работает", {
     timeout: 10_000,
   });
 
-  await page.locator(".dp-handle").click();
-  const sheet = page.locator(".dp-sheet");
+  await page.locator(".dp-composer textarea").click();
+  const sheet = page.locator(".dp-composer");
   await expect(sheet).toBeVisible();
   await expect(
     sheet.getByRole("button", { name: "Остановить" }),
     "чужой ход с телефона не останавливаем",
-  ).toHaveCount(0);
+  ).toBeDisabled();
 });

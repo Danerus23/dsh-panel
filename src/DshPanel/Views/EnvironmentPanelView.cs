@@ -33,7 +33,16 @@ namespace DshPanel.Views;
 public static class EnvironmentPanelView
 {
     /// <summary>Ширина колонки имени — как у прочих таблиц панели: число, а не проценты.</summary>
-    private const double NameColumn = 250;
+    public const double NameColumn = 250;
+
+    /// <summary>Колонка состояния — одна ширина на все строки (t75).</summary>
+    public const double StateColumn = 92;
+
+    /// <summary>Колонка действия — одна ширина на все строки, даже когда кнопки нет (t75).</summary>
+    public const double ActionColumn = 120;
+
+    /// <summary>Высота строки таблицы: одинаковая у всех находок (t75).</summary>
+    public const double RowHeight = 32;
 
     /// <summary>
     /// Наполнить панель карточками. Повторный вызов заменяет прежние строки целиком.
@@ -50,6 +59,27 @@ public static class EnvironmentPanelView
         panel.Children.Clear();
 
         foreach (var group in report.Groups) panel.Children.Add(Group(group, openFolder));
+    }
+
+    /// <summary>
+    /// СТРОКИ ОТЧЁТА БЕЗ КАРТОЧЕК И ЗАГОЛОВКОВ (t41): раздел «Сервер» держит отчёт ВНУТРИ
+    /// своей карточки «Что найдено на этой машине» — имя и пояснение у неё уже есть, а вторая
+    /// карточка в карточке читалась бы как две вложенные рамки (то же, от чего уходил T11).
+    /// </summary>
+    public static void FillRows(StackPanel panel, EnvironmentReport report, Action<string>? openFolder = null)
+    {
+        ArgumentNullException.ThrowIfNull(panel);
+        ArgumentNullException.ThrowIfNull(report);
+
+        panel.Children.Clear();
+
+        foreach (var group in report.Groups)
+        {
+            for (var index = 0; index < group.Lines.Count; index++)
+            {
+                panel.Children.Add(Row(group.Lines[index], last: index == group.Lines.Count - 1, openFolder));
+            }
+        }
     }
 
     /// <summary>Карточка блока: имя, пояснение под ним и строки.</summary>
@@ -82,10 +112,13 @@ public static class EnvironmentPanelView
     /// </summary>
     private static Control Row(EnvironmentLine line, bool last, Action<string>? openFolder)
     {
+        // ТАБЛИЦА (t75): имя | состояние | значение | действие. Колонки состояния и действия
+        // одной ширины у КАЖДОЙ строки — иначе правый край значения гулял бы от строки к строке.
         var row = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions($"{NameColumn:0},16,*,16,Auto"),
-            Margin = new Thickness(0, 9),
+            ColumnDefinitions = new ColumnDefinitions(
+                $"{NameColumn:0},16,{StateColumn:0},12,*,12,{ActionColumn:0}"),
+            MinHeight = RowHeight,
         };
 
         var what = new TextBlock
@@ -96,29 +129,31 @@ public static class EnvironmentPanelView
             Opacity = 0.75,
         };
 
-        var value = new StackPanel
+        var state = State(line);
+
+        var value = new TextBlock
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 9,
+            Text = line.Detail,
+            Classes = { "rowHint" },
+            TextWrapping = TextWrapping.Wrap,
+            TextAlignment = TextAlignment.Right,
+            HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center,
         };
-
-        foreach (var child in State(line)) value.Children.Add(child);
-
-        if (line.Detail.Length > 0)
-            value.Children.Add(new TextBlock { Text = line.Detail, Classes = { "rowHint" } });
 
         var action = Action(line, openFolder);
 
         Grid.SetColumn(what, 0);
-        Grid.SetColumn(value, 2);
+        if (state is not null) Grid.SetColumn(state, 2);
+        Grid.SetColumn(value, 4);
 
         row.Children.Add(what);
-        row.Children.Add(value);
+        if (state is not null) row.Children.Add(state);
+        if (line.Detail.Length > 0) row.Children.Add(value);
 
         if (action is not null)
         {
-            Grid.SetColumn(action, 4);
+            Grid.SetColumn(action, 6);
             row.Children.Add(action);
         }
 
@@ -135,36 +170,37 @@ public static class EnvironmentPanelView
     /// ТЕКСТОМ без плашки, цветное — меткой со словом внутри. Метка не интерактивна: состояние
     /// читают, а не нажимают (GOV.UK Tag).
     /// </summary>
-    private static IEnumerable<Control> State(EnvironmentLine line)
+    private static TextBlock? State(EnvironmentLine line)
     {
-        if (line.Word.Length == 0) yield break;
+        if (line.Word.Length == 0) return null;
+
+        var block = new TextBlock
+        {
+            Text = line.Word,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
 
         if (line.State == EnvLineState.Grey)
         {
-            yield return new TextBlock { Text = line.Word, Classes = { "stateGrey" } };
-            yield break;
+            block.Classes.Add("stateGrey");
+            return block;
         }
 
-        var plate = TagClass(line.State);
-        if (plate.Length == 0) yield break;
-
-        var text = new TextBlock
+        var tone = line.State switch
         {
-            Text = line.Word,
-            Classes = { "stateTagText", plate + "Text" },
+            EnvLineState.Ok => PanelLook.GoodClass,
+            EnvLineState.Warning => PanelLook.WarningClass,
+            EnvLineState.Error => PanelLook.BadClass,
+            _ => string.Empty,
         };
 
-        yield return new Border { Classes = { "stateTag", plate }, Child = text };
+        if (tone.Length == 0) return null;
+
+        block.Classes.Add(tone);
+        return block;
     }
 
-    /// <summary>Класс метки по состоянию. Пусто — метки у этого состояния нет.</summary>
-    private static string TagClass(EnvLineState state) => state switch
-    {
-        EnvLineState.Ok => "tagOk",
-        EnvLineState.Warning => "tagWarning",
-        EnvLineState.Error => "tagBad",
-        _ => string.Empty,
-    };
 
     /// <summary>
     /// ДЕЙСТВИЕ СТРОКИ: кнопка есть РОВНО у строки с папкой — и только когда есть чем открыть.

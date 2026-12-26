@@ -322,6 +322,31 @@ public class PeakTableTests
     }
 
     /// <summary>
+    /// «ДО 04:00» И «ЧЕРЕЗ 39 Ч 20 МИН» ГОВОРЯТ ОБ ОДНОМ (t50): если переключение не сегодня,
+    /// короткая строка называет ДЕНЬ СЛОВОМ СЛОВАРЯ — иначе «до 04:00» читается как ближайшие
+    /// четыре часа, а впереди выходные. В один день день не подписывается — макет не меняется.
+    /// Мутация: убрать DaySuffix — проверка падает.
+    /// </summary>
+    [Fact]
+    public void Короткая_строка_называет_день_когда_переключение_не_сегодня()
+    {
+        var agent = AgentCatalog.DeepSeek;
+
+        // Суббота 12:00 UTC: ближайший пик — понедельник 01:00 UTC, через 1 день 13 часов.
+        var weekend = PeakDecisions.State(
+            agent, new DateTimeOffset(2026, 9, 26, 12, 0, 0, TimeSpan.Zero), _ => 0);
+
+        Assert.Equal(PeakMoment.PeakStart, weekend.NextKind);
+        Assert.True(weekend.MinutesUntilNext > 24 * 60, $"до пика {weekend.MinutesUntilNext} мин — ждали не сегодняшний");
+
+        var line = PeakTable.NowLine(weekend);
+
+        Assert.Contains(PanelStrings.PeakShortOffPeak, line, StringComparison.Ordinal);
+        Assert.Contains(PanelStrings.PeakDayMonday, line, StringComparison.Ordinal);
+        Assert.Contains("01:00", line, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// СЕГОДНЯШНИЙ ДЕНЬ СЧИТАЕТСЯ ОТ МОМЕНТА, а не берётся у системных часов внутри построителя:
     /// неделя таблицы начинается с понедельника, поэтому воскресенье — последняя строка.
     /// Перебираются все семь дней: ошибка на одном из них уехала бы на соседний день у человека.
@@ -344,6 +369,75 @@ public class PeakTableTests
         // Воскресенье — последняя строка: у DayOfWeek оно нулевое, и без сдвига таблица
         // начиналась бы с него.
         Assert.Equal(6, PeakTable.TodayIndex(monday.AddDays(6)));
+    }
+
+    /// <summary>
+    /// СТЫК ДВУХ НУМЕРАЦИЙ ДНЯ: номер строки таблицы (0 = понедельник) после ЕДИНСТВЕННОГО
+    /// переводчика (<see cref="PeakTable.DayOfIndex"/>) — тот же день, что у <see cref="DayOfWeek"/>
+    /// (0 = воскресенье). Перебираются все семь дней: ошибка на одном уехала бы на соседний.
+    ///
+    /// DEF-254: прежде номер строки уходил прямо в расчёт, и шкала «Пиков» показывала окна
+    /// соседнего дня. Мутация «вернуть номер строки» — красная.
+    /// </summary>
+    [Fact]
+    public void Шкала_берёт_окна_того_же_дня_что_и_DayOfWeek()
+    {
+        var agent = PeakDayFixture.DistinctDays();
+        var monday = new DateTimeOffset(2026, 9, 21, 12, 0, 0, TimeSpan.Zero);
+
+        for (var step = 0; step < 7; step++)
+        {
+            var moment = monday.AddDays(step);
+            var day = PeakTable.DayOfIndex(PeakTable.TodayIndex(moment));
+
+            Assert.Equal(moment.DayOfWeek, day);
+            Assert.Equal(PeakTable.Spans(agent, 0, moment.DayOfWeek), PeakTable.Spans(agent, 0, day));
+        }
+    }
+
+    /// <summary>
+    /// ВОСКРЕСЕНЬЕ — НУЛЕВОЙ ДЕНЬ НЕДЕЛИ: шкала показывает `Spans` именно нулевого дня, а не
+    /// субботнего. Прежде номер строки воскресенья (6) уходил в расчёт как суббота, и проверка
+    /// не ронялась только потому, что у DeepSeek оба выходных пусты; здесь у каждого дня своё окно.
+    ///
+    /// DEF-254: тест «для воскресенья окна = Spans[0]».
+    /// </summary>
+    [Fact]
+    public void Воскресенье_шкала_берёт_окна_нулевого_дня_недели()
+    {
+        var agent = PeakDayFixture.DistinctDays();
+        var sunday = new DateTimeOffset(2026, 9, 27, 12, 0, 0, TimeSpan.Zero);
+
+        Assert.Equal(DayOfWeek.Sunday, sunday.DayOfWeek);
+
+        var day = PeakTable.DayOfIndex(PeakTable.TodayIndex(sunday));
+
+        Assert.Equal(DayOfWeek.Sunday, day);
+        Assert.Equal(PeakTable.Spans(agent, 0, (DayOfWeek)0), PeakTable.Spans(agent, 0, day));
+        Assert.NotEqual(PeakTable.Spans(agent, 0, DayOfWeek.Saturday), PeakTable.Spans(agent, 0, day));
+        Assert.NotEmpty(PeakTable.Spans(agent, 0, day));
+    }
+
+    /// <summary>
+    /// СУББОТА — ШЕСТОЙ ДЕНЬ НЕДЕЛИ: шкала показывает `Spans` именно шестого дня, а не пятничного.
+    /// Именно этот сдвиг и был виден на приёмке 06.12.2026 — субботний кадр показывал пятничные
+    /// окна «04:00–07:00, 09:00–13:00».
+    ///
+    /// DEF-254: тест «для субботы окна = Spans[6]».
+    /// </summary>
+    [Fact]
+    public void Суббота_шкала_берёт_окна_шестого_дня_недели()
+    {
+        var agent = PeakDayFixture.DistinctDays();
+        var saturday = new DateTimeOffset(2026, 9, 26, 12, 0, 0, TimeSpan.Zero);
+
+        Assert.Equal(DayOfWeek.Saturday, saturday.DayOfWeek);
+
+        var day = PeakTable.DayOfIndex(PeakTable.TodayIndex(saturday));
+
+        Assert.Equal(DayOfWeek.Saturday, day);
+        Assert.Equal(PeakTable.Spans(agent, 0, (DayOfWeek)6), PeakTable.Spans(agent, 0, day));
+        Assert.NotEqual(PeakTable.Spans(agent, 0, DayOfWeek.Friday), PeakTable.Spans(agent, 0, day));
     }
 
     // ------------------------------------------------------------------ в окне
@@ -384,19 +478,18 @@ public class PeakTableTests
             Assert.Null(window.FindControl<TextBlock>("PriceTitleText"));
             Assert.Null(window.FindControl<TextBlock>("PriceSourceText"));
 
-            // И человеку сказано СЛОВАМИ, куда это уехало: раздел, у которого что-то исчезло молча,
-            // читается как сломанный.
-            var hint = window.FindControl<TextBlock>("PeakWhereNoteText");
-
-            Assert.NotNull(hint);
-            Assert.Equal(PanelStrings.SettingsPeakWhereNote, hint!.Text);
-            Assert.Contains(PanelStrings.PeakButton, hint.Text!, StringComparison.Ordinal);
-
+            // И КАРТОЧКИ-УКАЗАТЕЛЯ БОЛЬШЕ НЕТ (t76): она убрана целиком, а не спрятана.
+            Assert.Null(window.FindControl<TextBlock>("PeaksCardTitle"));
+            Assert.Null(window.FindControl<TextBlock>("PeakWhereNoteText"));
             // А НАСТРОЙКИ раздела остались на месте: убраны таблицы, а не сам раздел.
+            // По k4=B (t51) их ровно две — агент и порог предупреждения; автообновление,
+            // период и напоминание о пике из формы убраны.
             Assert.NotNull(window.FindControl<ComboBox>("AgentBox"));
-            Assert.NotNull(window.FindControl<CheckBox>("BalanceAutoCheck"));
             Assert.NotNull(window.FindControl<CheckBox>("BalanceWarnCheck"));
-            Assert.NotNull(window.FindControl<NumericUpDown>("PeakNotifyBox"));
+            Assert.NotNull(window.FindControl<NumericUpDown>("ThresholdBox"));
+            Assert.Null(window.FindControl<CheckBox>("BalanceAutoCheck"));
+            Assert.Null(window.FindControl<NumericUpDown>("RefreshMinutesBox"));
+            Assert.Null(window.FindControl<NumericUpDown>("PeakNotifyBox"));
 
             window.CloseQuietly();
         }

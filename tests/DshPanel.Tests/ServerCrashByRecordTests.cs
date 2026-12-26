@@ -47,10 +47,14 @@ public class ServerCrashByRecordTests
     private static readonly DateTimeOffset At = new(2026, 10, 24, 12, 30, 50, TimeSpan.FromHours(3));
 
     /// <summary>Порт, который «занят» подставным сервером. Не 3080 и не 3081: чужие порты не трогаем.</summary>
-    private const int Port = 3097;
+    /// <summary>
+    /// СВОЙ ПОРТ ПРОБЫ — СВОБОДНЫЙ (t53): фиксированный 3097 занимал чужой DSH (design-lab), и прогон
+    /// краснел от чужого процесса. Система выдаёт свободный порт; 3080 и 3097 не выдаются никогда.
+    /// </summary>
+    private static readonly int Port = TestPorts.Next();
 
     /// <summary>Ссылка входа — секрет: проверка подаёт её, чтобы увидеть, что панель её СНЯЛА.</summary>
-    private const string EntryLink = "https://127.0.0.1:3097/?token=SECRET-ENTRY-LINK";
+    private static readonly string EntryLink = $"https://127.0.0.1:{Port}/?token=SECRET-ENTRY-LINK";
 
     /// <summary>
     /// ПОДСТАВНОЙ СЕРВЕР — НАСТОЯЩИЙ ПРОЦЕСС, живущий ≈30 секунд.

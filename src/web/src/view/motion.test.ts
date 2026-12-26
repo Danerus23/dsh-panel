@@ -5,6 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   API_BUDGET_MS,
   FADE_MS,
+  SHEET_DISMISS_PX,
+  SHEET_DISMISS_VELOCITY,
+  SHEET_SETTLE_MS,
+  SHEET_SPRING_EASE,
+  rubberBand,
+  sheetDismiss,
+  sheetDragOffset,
   FALLBACK_SHIFT_PX,
   MOTION_EASE,
   SCREEN_MS,
@@ -120,5 +127,52 @@ describe("движение: вход экрана", () => {
 
     expect(update, "навигация выполнена, несмотря на отказ API").toHaveBeenCalledTimes(1);
     expect(document.querySelector("main")!.classList.contains("dp-enter")).toBe(true);
+  });
+});
+
+describe("движение: физика шторки (волна 8, 4.1)", () => {
+  it("порог 64 и spring 240 мс с linear() и лёгким overshoot — числа не ослаблены", () => {
+    expect(SHEET_DISMISS_PX).toBe(64);
+    expect(SHEET_DISMISS_VELOCITY).toBe(0.5);
+    expect(SHEET_SETTLE_MS).toBe(240);
+    expect(SHEET_SETTLE_MS).toBeGreaterThanOrEqual(150);
+    expect(SHEET_SETTLE_MS).toBeLessThanOrEqual(250);
+    expect(SHEET_SPRING_EASE.startsWith("linear(")).toBe(true);
+    // overshoot у spring: хотя бы одно значение больше 1 (иначе это не spring, а ease).
+    const values = SHEET_SPRING_EASE.replace(/^linear\(|\)$/gu, "")
+      .split(",")
+      .map((part) => Number.parseFloat(part.trim()));
+    expect(values.some((value) => value > 1)).toBe(true);
+  });
+
+  it("rubber-band: малое перетягивание почти 1:1, большое упирается в 0.55·dim", () => {
+    expect(rubberBand(0, 500)).toBe(0);
+    expect(rubberBand(10, 500)).toBeCloseTo((10 * 500 * 0.55) / (500 + 5.5), 5);
+    expect(rubberBand(10, 500)).toBeLessThan(10);
+    const big = rubberBand(100000, 500);
+    expect(big).toBeGreaterThan(250);
+    // Асимптота формулы — сам размер поверхности (не больше): перетягивание не бесконечно.
+    expect(big).toBeLessThan(500);
+    expect(rubberBand(1000000, 500)).toBeGreaterThan(rubberBand(100000, 500));
+    expect(rubberBand(1000000, 500)).toBeLessThan(500);
+  });
+
+  it("смещение за пальцем: вниз ровно 1:1, вверх — rubber-band (меньше сдвига пальца)", () => {
+    expect(sheetDragOffset(0, 600)).toBe(0);
+    expect(sheetDragOffset(12, 600)).toBe(12);
+    expect(sheetDragOffset(120, 600)).toBe(120);
+    expect(sheetDragOffset(-100, 600)).toBeLessThan(0);
+    expect(Math.abs(sheetDragOffset(-100, 600))).toBeLessThan(100);
+    expect(sheetDragOffset(-100, 600)).toBeCloseTo(-rubberBand(100, 600), 6);
+  });
+
+  it("закрытие: порог 64 ИЛИ скорость вниз; вверх и медленный недобор — возврат", () => {
+    expect(sheetDismiss(0, 0)).toBe(false);
+    expect(sheetDismiss(63, 0)).toBe(false);
+    expect(sheetDismiss(64, 0)).toBe(true);
+    expect(sheetDismiss(20, 0.6)).toBe(true);
+    expect(sheetDismiss(20, 0.49)).toBe(false);
+    // Скорость ВВЕРХ (отрицательная) не закрывает лист даже на пороге.
+    expect(sheetDismiss(10, -2)).toBe(false);
   });
 });

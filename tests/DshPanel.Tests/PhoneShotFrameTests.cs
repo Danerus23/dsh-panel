@@ -200,7 +200,7 @@ public class PhoneShotFrameTests
 
                 Assert.False(codeButton.IsEnabled, "на кадре предлагают взять код сопряжения");
                 // Состояние говорит СЛОВАМИ ЧЕЛОВЕКА: «не открыто» и адрес, а не имя нашей двери.
-                Assert.Contains(PanelStrings.PhoneStateOffFormat.Split('·')[0].Trim(), status.Text ?? string.Empty, StringComparison.Ordinal);
+                Assert.Contains(PanelStrings.PhoneAccessClosed, status.Text ?? string.Empty, StringComparison.Ordinal);
             }
             finally
             {

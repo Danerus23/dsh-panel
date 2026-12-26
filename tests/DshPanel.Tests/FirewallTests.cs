@@ -212,6 +212,18 @@ public class FirewallTests
         Assert.False(absent.CanRemove);
         Assert.Equal(PanelStrings.FirewallStateAbsent, absent.Words);
 
+        // (1б) ДРУГАЯ СБОРКА (DEF-163): имя наше, порт наш, а ПУТЬ чужой — отказ НАЗВАННЫЙ.
+        var otherBuild = FirewallDecisions.Read(
+            Answer(Ours(exe: @"C:\upd-build\accept-ba7e765\DshPanel.exe")),
+            Answer(Ours(exe: @"C:\upd-build\accept-ba7e765\DshPanel.exe")),
+            GatePort,
+            Exe);
+
+        Assert.Equal(FirewallPresence.Other, otherBuild.Presence);
+        Assert.Equal(PanelStrings.FirewallStateOtherPath, otherBuild.Words);
+        Assert.True(otherBuild.CanRemove, "правило есть — убрать его обязано быть можно");
+        Assert.False(otherBuild.CanAdd);
+
         // (2) НАШЕ ПРАВИЛО: имя, форма (фильтрами netsh) и наши значения — порт и путь.
         var ready = FirewallDecisions.Read(Answer(Ours()), Answer(Ours()), GatePort, Exe);
 
@@ -226,13 +238,16 @@ public class FirewallTests
         Assert.Equal(FirewallPresence.Other, other.Presence);
         Assert.False(other.CanAdd);
         Assert.True(other.CanRemove);
-        Assert.Equal(PanelStrings.FirewallStateOther, other.Words);
+        Assert.Equal(PanelStrings.FirewallStateOtherPort, other.Words);
+
+        // И ЭТО ДРУГИЕ СЛОВА, ЧЕМ У ЧУЖОГО ПУТИ: две разные поломки — два разных ответа.
+        Assert.NotEqual(PanelStrings.FirewallStateOtherPath, other.Words);
 
         // (3а) форма не подтвердилась (netsh по фильтрам ничего не нашёл) — тоже «не такое»,
         //      даже когда значения в выводе наши.
         var notNarrow = FirewallDecisions.Read(Answer(Ours()), Answer(NoRules, 1), GatePort, Exe);
 
-        Assert.Equal(FirewallPresence.Other, notNarrow.Presence);
+        Assert.Equal(FirewallPresence.Unverified, notNarrow.Presence);
 
         // (4) ДВА ПРАВИЛА С ОДНИМ ИМЕНЕМ: так быть не должно, и это отдельное состояние.
         var several = FirewallDecisions.Read(Answer(Ours() + Ours()), Answer(Ours()), GatePort, Exe);
@@ -277,7 +292,9 @@ public class FirewallTests
 
         Assert.True(added.Done);
         Assert.False(added.Refused);
-        Assert.Equal(FirewallDecisions.DoneAdd(GatePort), added.Text);
+        // ⚠️ СЛОВА ПОСЛЕ у постановки/починки ставит ОКНО по проверке сокета, а не оно:
+        // здесь пусто — это «подтверждено чтением».
+        Assert.Empty(added.Text);
         Assert.True(machine.Rule);
         Assert.True(machine.Reads > 0, "успех не подтверждён чтением");
 
@@ -379,13 +396,15 @@ public class FirewallTests
         Assert.Contains(GatePort.ToString(System.Globalization.CultureInfo.InvariantCulture), FirewallDecisions.BeforeAdd(GatePort), StringComparison.Ordinal);
         Assert.False(string.IsNullOrWhiteSpace(FirewallDecisions.BeforeRemove()));
         Assert.False(string.IsNullOrWhiteSpace(FirewallDecisions.Working()));
-        Assert.Contains(GatePort.ToString(System.Globalization.CultureInfo.InvariantCulture), FirewallDecisions.DoneAdd(GatePort), StringComparison.Ordinal);
+        Assert.Contains(GatePort.ToString(System.Globalization.CultureInfo.InvariantCulture), FirewallDecisions.DoneOpened(GatePort), StringComparison.Ordinal);
+        Assert.False(string.IsNullOrWhiteSpace(FirewallDecisions.DoneNotOpened()));
+        Assert.Contains(GatePort.ToString(System.Globalization.CultureInfo.InvariantCulture), FirewallDecisions.BeforeRepair(GatePort), StringComparison.Ordinal);
         Assert.False(string.IsNullOrWhiteSpace(FirewallDecisions.DoneRemove()));
         Assert.False(string.IsNullOrWhiteSpace(FirewallDecisions.Refused()));
         Assert.False(string.IsNullOrWhiteSpace(FirewallDecisions.NotRemoved()));
 
         // Слова ДО отличаются от слов ПОСЛЕ: «сейчас сделаю» и «сделано» — разные ответы.
-        Assert.NotEqual(FirewallDecisions.BeforeAdd(GatePort), FirewallDecisions.DoneAdd(GatePort));
+        Assert.NotEqual(FirewallDecisions.BeforeAdd(GatePort), FirewallDecisions.DoneOpened(GatePort));
         Assert.NotEqual(PanelStrings.FirewallBeforeRemove, PanelStrings.FirewallDoneRemove);
     }
 
@@ -438,7 +457,8 @@ public class FirewallTests
         var blind = FirewallDecisions.Read(Answer(WithoutProgram()), Answer(WithoutProgram()), GatePort, Exe);
 
         Assert.Equal(FirewallPresence.Unverified, blind.Presence);
-        Assert.NotEqual(PanelStrings.FirewallStateOther, blind.Words);
+        Assert.NotEqual(PanelStrings.FirewallStateOtherPath, blind.Words);
+        Assert.NotEqual(PanelStrings.FirewallStateOtherPort, blind.Words);
         Assert.Contains("не удалось", blind.Words, StringComparison.Ordinal);
         Assert.False(blind.CanAdd);
         Assert.True(blind.CanRemove, "правило есть — убрать его обязано быть можно");
@@ -452,18 +472,66 @@ public class FirewallTests
             Assert.True(state.CanRemove);
         }
 
-        // (4) А ЧУЖАЯ ПРОГРАММА и ДРУГОЙ ПОРТ — это действительно «не такое».
+        // (4) А ЧУЖАЯ ПРОГРАММА и ДРУГОЙ ПОРТ — это действительно «не такое», и КАЖДЫЙ СВОИМИ СЛОВАМИ
+        //     (DEF-163: «другая сборка» и «другой порт» — разные поломки).
         var foreignProgram = FirewallDecisions.Read(
             Answer(Ours()), Answer(Ours(exe: @"C:\Windows\System32\svchost.exe")), GatePort, Exe);
 
         Assert.Equal(FirewallPresence.Other, foreignProgram.Presence);
+        Assert.Equal(PanelStrings.FirewallStateOtherPath, foreignProgram.Words);
 
         var foreignPort = FirewallDecisions.Read(Answer(Ours()), Answer(Ours(port: 4444)), GatePort, Exe);
 
         Assert.Equal(FirewallPresence.Other, foreignPort.Presence);
-
+        Assert.Equal(PanelStrings.FirewallStateOtherPort, foreignPort.Words);
+        Assert.NotEqual(foreignProgram.Words, foreignPort.Words);
         // (5) И НАШЕ правило по-прежнему читается как наше — иначе «не такое» ничего не значило бы.
         Assert.Equal(FirewallPresence.Ready, FirewallDecisions.Read(Answer(Ours()), Answer(Ours()), GatePort, Exe).Presence);
+    }
+
+    /// <summary>
+    /// ПОЧИНКА — УБРАТЬ СВОЁ И ПОСТАВИТЬ ОДНО, ДВУМЯ КОМАНДАМИ (DEF-163).
+    ///
+    /// **Что доказывается.** Одно нажатие одной кнопки ставит правило на ТЕКУЩИЙ путь и порт — в том
+    /// числе когда правило с нашим именем уже есть, но от ДРУГОЙ сборки или на ДРУГОМ порту. Прежнее
+    /// правило убирается ДО добавления, поэтому дублей не бывает; имя в обеих командах — ровно НАШЕ
+    /// (`DshPanel2-Phone-Gate`), чужих имён не трогаем.
+    ///
+    /// Мутации, которые обязаны упасть здесь: «Repair ставит без уборки» · «уборка идёт после
+    /// постановки» · «уборка по имени all» · «второе правило с другим именем».
+    /// </summary>
+    [Fact]
+    public void Починка_убирает_своё_имя_и_ставит_одно_правило()
+    {
+        var repair = FirewallDecisions.Repair(GatePort, Exe);
+
+        Assert.True(repair.Ok, repair.Refusal);
+        Assert.Empty(repair.Refusal);
+
+        // ОБЕ КОМАНДЫ — ПО ИМЕНИ ПАНЕЛИ, и других имён в них нет.
+        foreach (var line in new[] { repair.RemoveLine, repair.AddLine })
+        {
+            Assert.Contains("name=\"" + FirewallDecisions.RuleName + "\"", line, StringComparison.Ordinal);
+            Assert.DoesNotContain("name=all", line, StringComparison.OrdinalIgnoreCase);
+        }
+
+        Assert.Equal(FirewallDecisions.Remove(), repair.RemoveLine);
+        Assert.Equal(FirewallDecisions.Add(GatePort, Exe).Line, repair.AddLine);
+
+        // УБОРКА — ПЕРВАЯ: иначе своё имя оказалось бы дважды, и дубли пришлось бы разбирать руками.
+        Assert.StartsWith("advfirewall firewall delete rule", repair.RemoveLine, StringComparison.Ordinal);
+        Assert.StartsWith("advfirewall firewall add rule", repair.AddLine, StringComparison.Ordinal);
+
+        // И НОВОЕ ПРАВИЛО — НА НАШ ПУТЬ И НАШ ПОРТ.
+        Assert.Contains("localport=" + GatePort, repair.AddLine, StringComparison.Ordinal);
+        Assert.Contains("program=\"" + Exe + "\"", repair.AddLine, StringComparison.Ordinal);
+
+        // Порт, на котором панель двери не держит, не чинится «молча»: причина отказа — те же слова,
+        // что у `Add`, и они называют номер.
+        var forbidden = FirewallDecisions.Repair(3080, Exe);
+
+        Assert.False(forbidden.Ok);
+        Assert.Contains("3080", forbidden.Refusal, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -496,7 +564,9 @@ public class FirewallTests
 
             if (!Rule) return FirewallDecisions.Absent();
 
-            return Narrow ? FirewallDecisions.Ready(port) : new FirewallState(FirewallPresence.Other, PanelStrings.FirewallStateOther);
+            return Narrow
+                ? FirewallDecisions.Ready(port)
+                : new FirewallState(FirewallPresence.Other, PanelStrings.FirewallStateOtherPort);
         }
 
         public FirewallChange Add(int port)
@@ -515,6 +585,19 @@ public class FirewallTests
 
             if (Refuse) return FirewallChange.Refusal();
             if (!Ignore) Rule = false;
+
+            return FirewallChange.Yes(string.Empty);
+        }
+
+        /// <summary>ПОЧИНКА: одно действие двери — снять своё имя и поставить одно правило.</summary>
+        public FirewallChange Repair(int port)
+        {
+            Removes++;
+            Adds++;
+
+            if (Refuse) return FirewallChange.Refusal();
+
+            if (!Ignore) Rule = true;
 
             return FirewallChange.Yes(string.Empty);
         }

@@ -1,7 +1,56 @@
+using System;
+using System.Net;
+using System.Net.Sockets;
 using DshPanel.Server;
 using Xunit;
 
 namespace DshPanel.Tests;
+
+/// <summary>
+/// СВОБОДНЫЙ ПОРТ ДЛЯ ПРОБ (t53): порт берётся У СИСТЕМЫ, а не из головы.
+///
+/// **От какого случая.** Пробы «своего сервера» держали ФИКСИРОВАННЫЙ 3097 как «свой» порт.
+/// 21.11.2026 на 3097 работал ЧУЖОЙ DSH (design-lab), и полный прогон краснел не от своего кода,
+/// а от чужого процесса: падали `OwnServerTests.Найденный_сервер_на_нашем_движке_называется_нашим_и_
+/// версией` и `ServerCrashByRecordTests.Код_неизвестен_когда_дескриптора_нет` (baseline
+/// `c2-t51-baseline.log`). Лечение — не «убить процесс», а изоляция: порт назначает система
+/// (связывание на :0), а 3080 (канал владельца) и «старый» 3097 не выдаются никогда.
+/// </summary>
+internal static class TestPorts
+{
+    /// <summary>Порт владельца — канал этой сессии; пробы его не занимают никогда.</summary>
+    public const int OwnerPort = 3080;
+
+    /// <summary>Прежний фиксированный порт проб, из-за которого прогон зависел от чужого DSH.</summary>
+    public const int OldFixed = 3097;
+
+    /// <summary>
+    /// Свободный порт от системы. Порт, который удалось связать, и есть доказательство свободы:
+    /// система не выдала бы занятый. 3080 и 3097 отбрасываются и запрашиваются заново.
+    /// </summary>
+    public static int Next()
+    {
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+
+            try
+            {
+                listener.Start();
+
+                var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+
+                if (port != OwnerPort && port != OldFixed) return port;
+            }
+            finally
+            {
+                listener.Stop();
+            }
+        }
+
+        throw new InvalidOperationException("не нашёл свободный порт для пробы");
+    }
+}
 
 /// <summary>
 /// СЛУШАЮЩАЯ СТРОКА ТАБЛИЦЫ ПОРТОВ — РЕШЕНИЕ БЕЗ ЖИВОЙ ТАБЛИЦЫ (DEF-074, §4.1).
@@ -96,5 +145,68 @@ public sealed class PortTableTests
     {
         // Порт 0 не слушает никто и слушать не может: ответ обязан быть «никто» (0), а не «ошибка».
         Assert.Equal(0, PortTable.GetListenerPid(0));
+    }
+
+    // ---------------------------------------------------------------- изоляция портов (t53)
+
+    /// <summary>
+    /// ПОРТ ПРОБ — СВОБОДНЫЙ, НЕ 3080 И НЕ 3097. Порт, который вернула система, был связан (иначе
+    /// система его не выдала бы), а канал владельца и «старый» порт чужого DSH отбрасываются.
+    /// </summary>
+    [Fact]
+    public void Порт_проб_свободен_и_не_3080_и_не_3097()
+    {
+        for (var i = 0; i < 5; i++)
+        {
+            var port = TestPorts.Next();
+
+            Assert.NotEqual(TestPorts.OwnerPort, port);
+            Assert.NotEqual(TestPorts.OldFixed, port);
+            Assert.InRange(port, 1, 65535);
+        }
+    }
+
+    /// <summary>
+    /// СТОРОЖ: ЗАНЯТЫЙ «СТАРЫЙ» 3097 НЕ МЕШАЕТ ВЫБРАТЬ ПОРТ. Держим 3097 так, как его держал чужой
+    /// DSH, и проверяем, что выдача всё равно даёт ДРУГОЙ порт и что связывание этого другого проходит.
+    /// Если 3097 занят и снаружи — это ровно тот случай, от которого заведена проба, и она проходит так же.
+    /// </summary>
+    [Fact]
+    public void Занятый_старый_3097_не_мешает_выбрать_свободный_порт()
+    {
+        var squatter = new TcpListener(IPAddress.Loopback, TestPorts.OldFixed);
+
+        try
+        {
+            try
+            {
+                squatter.Start();
+            }
+            catch (SocketException)
+            {
+                // 3097 уже занят снаружи (чужой DSH) — тот самый случай; проба обязана пройти и так.
+            }
+
+            var port = TestPorts.Next();
+
+            Assert.NotEqual(TestPorts.OldFixed, port);
+            Assert.NotEqual(TestPorts.OwnerPort, port);
+
+            // Выданный порт ДЕЙСТВИТЕЛЬНО свободен: связываем его и сразу отпускаем.
+            var probe = new TcpListener(IPAddress.Loopback, port);
+
+            try
+            {
+                probe.Start();
+            }
+            finally
+            {
+                probe.Stop();
+            }
+        }
+        finally
+        {
+            squatter.Stop();
+        }
     }
 }

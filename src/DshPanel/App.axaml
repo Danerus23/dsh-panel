@@ -213,6 +213,28 @@
     </Style>
 
     <!--
+      КАРТОЧКА КОПИИ — форма `.copy` макета backup/01: поверхность, линия, скругление, отступ
+      10×12. Выбранная — РАМКОЙ основного цвета (подложка остаётся), наведение — только
+      поверхность-2: состояние не двигает размер и не меняет толщину рамки.
+    -->
+    <Style Selector="Border.copyCard">
+      <Setter Property="Background" Value="{DynamicResource PanelSurfaceBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PanelLineBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="{DynamicResource PanelRadiusMedium}" />
+      <Setter Property="Padding" Value="10,12" />
+    </Style>
+
+    <Style Selector="Border.copyCard:pointerover">
+      <Setter Property="Background" Value="{DynamicResource PanelSurface2Brush}" />
+    </Style>
+
+    <Style Selector="Border.copyCard.backupSelected">
+      <Setter Property="Background" Value="{DynamicResource PanelSurfaceBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PanelPrimaryBrush}" />
+    </Style>
+
+    <!--
       ПОДСВЕТКА ТАБЛИЦЫ ГРАФИКА (замечание владельца 27.09.2026: «чтобы человек сразу видел,
       где он сейчас»). Два класса и ДВЕ кисти, и обе — из темы:
 
@@ -266,6 +288,17 @@
     </Style>
 
     <!--
+      ДУГА У ВЕРДИКТА (t82, решение владельца 05.12.2026): пока идёт остановка или
+      перезапуск, на месте точки стоит вращающаяся дуга 3/4 оборота, 16×16, штрих 2.
+      Цвет — роль заливки хода (светлая #2457F5, тёмная #4A72FF): на карточке вердикта
+      она даёт 5,59:1 и 4,19:1 (WCAG 1.4.11, пол 3:1). Кисть — ролью, чтобы обе темы
+      получались одним кодом; форму и вращение задаёт `MainWindow`.
+    -->
+    <Style Selector="Path#VerdictArc">
+      <Setter Property="Stroke" Value="{DynamicResource PanelProgressFillBrush}" />
+    </Style>
+
+    <!--
       ЦВЕТА СОСТОЯНИЯ: класс ставит КОД (`Shell\PanelLook.cs` — по тону, который решил
       `Shell\TrayStatus.cs`), а сам цвет берётся у темы. Так «пик», «работает» и «авария»
       выглядят одинаково в окне, в меню значка и на его огоньке, и ни один оттенок
@@ -279,6 +312,11 @@
     </Style>
     <Style Selector="TextBlock.tone-bad">
       <Setter Property="Foreground" Value="{DynamicResource PanelToneBad}" />
+    </Style>
+    <!-- ОБЫЧНЫЙ ТЕКСТ ЗНАЧЕНИЯ — когда беды нет (макет T3: значения тёмные, цвет появляется
+         там, где есть что сказать). Класс несёт роль текста, а не тон; ставит его `PanelLook.ValueTone`. -->
+    <Style Selector="TextBlock.tone-text">
+      <Setter Property="Foreground" Value="{DynamicResource PanelTextBrush}" />
     </Style>
     <Style Selector="TextBlock.tone-neutral">
       <Setter Property="Foreground" Value="{DynamicResource PanelToneNeutral}" />
@@ -295,6 +333,18 @@
     <Style Selector="Border.tone-neutral">
       <Setter Property="Background" Value="{DynamicResource PanelToneNeutral}" />
     </Style>
+    <!-- ПЛАШКА РЕЗУЛЬТАТА В ОКНЕ ОТЧЁТА (макет T8, `welcome/05-issue-copied.html` и
+         `06-issue-clipboard-error.html`): зелёная у удачи, красная у причины. Подложка и кромка —
+         роли вида (`PanelOkBg`/`PanelBadBg`, точки тона); сам текст красит КЛАСС ТОНА (`PanelLook.Tone`),
+         а не эта плашка: у плашки только фон и рамка. -->
+    <Style Selector="Border.statusPlateOk">
+      <Setter Property="Background" Value="{DynamicResource PanelOkBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PanelOkDotBrush}" />
+    </Style>
+    <Style Selector="Border.statusPlateBad">
+      <Setter Property="Background" Value="{DynamicResource PanelBadBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PanelBadDotBrush}" />
+    </Style>
 
     <!--
       ПЛОТНАЯ МЕТКА СОСТОЯНИЯ (раздел «Сервер», решение владельца 14.10.2026 по рендеру).
@@ -309,7 +359,7 @@
     -->
     <Style Selector="Border.stateTag">
       <Setter Property="CornerRadius" Value="3" />
-      <Setter Property="Padding" Value="10,3" />
+      <Setter Property="Padding" Value="6,0" />
       <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
     <Style Selector="TextBlock.stateTagText">
@@ -327,12 +377,18 @@
     </Style>
     <Style Selector="TextBlock.tagOkText">
       <Setter Property="Foreground" Value="{DynamicResource PanelTagGoodText}" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
     <Style Selector="TextBlock.tagWarningText">
       <Setter Property="Foreground" Value="{DynamicResource PanelTagWarningText}" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
     <Style Selector="TextBlock.tagBadText">
       <Setter Property="Foreground" Value="{DynamicResource PanelTagBadText}" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
 
     <!-- СЕРОЕ СОСТОЯНИЕ — ПРОСТО СЕРЫЙ ТЕКСТ, БЕЗ ПЛАШКИ (решение владельца 14.10.2026;
@@ -340,6 +396,62 @@
     <Style Selector="TextBlock.stateGrey">
       <Setter Property="FontSize" Value="13" />
       <Setter Property="Foreground" Value="{DynamicResource PanelGreyText}" />
+    </Style>
+
+    <!--
+      МАЛЕНЬКАЯ ДВЕРЬ (t45, слово владельца R5: «Пики и тарифы должны быть сделаны маленькой
+      кнопкой и добавить значок»; «Изменить в настройках должно быть в виде маленькой кнопки
+      с значком»). Класс `smallDoor` уже есть в окне копий — теперь у него есть и вид, а не
+      только имя: 24 точки в высоту и кегль 12.
+
+      ⚠️ Цена названа: у этих кнопок своя высота, и общая «одна высота кнопок на все окна»
+      (`PanelRhythmTests`) их не проверяет — исключение по классу, как было объявлено в C2-a.
+    -->
+    <Style Selector="Button.smallDoor">
+      <Setter Property="MinHeight" Value="24" />
+      <Setter Property="Padding" Value="8,4" />
+      <Setter Property="FontSize" Value="12" />
+    </Style>
+
+    <!--
+      ДВЕРЬ-ССЫЛКА — ВАРИАНТ C (R5: «Ссылки: подчёркнутый текст+значок»): прозрачная кнопка
+      без рамки, текст подчёркнут (подчёркивание ставит код — у кнопки такого свойства нет),
+      значок рядом. Дверь в ФАЙЛ/ПАПКУ/БРАУЗЕР отличается от кнопки-действия видом: она не
+      меняет состояние панели, а уводит.
+
+      ⚠️ Высота 24 и общий ритм: у такой двери своя мера (текст плюс значок), и общая высота
+      кнопок ей не обещана — исключение то же, что у `smallDoor`, и объявлено в проверке ритма.
+    -->
+    <Style Selector="Button.doorLink">
+      <Setter Property="MinHeight" Value="24" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="HorizontalAlignment" Value="Left" />
+    </Style>
+    <Style Selector="Button.doorLink /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+    </Style>
+
+    <!--
+      ЖЁЛТАЯ ДУЖКА ЗАНЯТОСТИ (t45, R5 «жёлтое вращение при запуске-остановке»): незамкнутое
+      кольцо, которое крутит окно. Цвет — тон внимания из темы, тот же, что у жёлтого шарика.
+    -->
+    <Style Selector="PathIcon.tone-warning">
+      <Setter Property="Foreground" Value="{DynamicResource PanelToneWarning}" />
+    </Style>
+
+    <!--
+      СТРОКА ГЛАВНОГО ОКНА — линией снизу, как строки таблиц пиков и копий: «таблица» в панели
+      обязана выглядеть одинаково везде. У последней строки линии нет — иначе карточка кончалась
+      бы чертой под пустым местом.
+    -->
+    <Style Selector="Border.mainRow">
+      <Setter Property="BorderThickness" Value="0,0,0,1" />
+      <Setter Property="BorderBrush" Value="{DynamicResource SystemControlForegroundBaseLowBrush}" />
+    </Style>
+    <Style Selector="Border.mainRowLast">
+      <Setter Property="BorderThickness" Value="0" />
     </Style>
 
     <!-- ПОДРОБНОСТЬ СТРОКИ — короткая фраза рядом с меткой: тем же серым, но мельче. -->
@@ -357,16 +469,6 @@
       <Setter Property="HorizontalAlignment" Value="Right" />
     </Style>
 
-    <!-- РАЗДЕЛИТЕЛЬ СТРОК СПИСКА РАЗДЕЛА «СЕРВЕР» — ТОЙ ЖЕ линией, что отделяет строки таблиц
-         пиков и копий: «таблица» в панели обязана выглядеть одинаково везде. У последней строки
-         линии нет — иначе карточка кончалась бы чертой под пустым местом. -->
-    <Style Selector="Border.envRow">
-      <Setter Property="BorderThickness" Value="0,0,0,1" />
-      <Setter Property="BorderBrush" Value="{DynamicResource SystemControlForegroundBaseLowBrush}" />
-    </Style>
-    <Style Selector="Border.envRowLast">
-      <Setter Property="BorderThickness" Value="0" />
-    </Style>
 
     <!--
       ФОКУС СТРОКИ ТАБЛИЦЫ КОПИЙ — ВИДИМЫЙ И НЕ ДВИГАЮЩИЙ РАСКЛАДКУ (пачка долгов 14.10.2026, §2).
@@ -480,5 +582,381 @@
     <Style Selector="Button:focus /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="BorderBrush" Value="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
     </Style>
+    <!--
+      ============================================================ ПАНЕЛЬ 2.0: ТОКЕНЫ ВИДА
+
+      Значения этих правил — НЕ здесь, а в `Shell\PanelTokens.cs`: один набор ролей цвета на две
+      темы, четыре кегля, шаг 4/8, меры контролов, одна тень. Утверждено владельцем (стиль A,
+      `_team\redesign\main\tokens.css`, заморожен 22.11.2026), поэтому в этом файле ни одного
+      `#RRGGBB` и ни одного «подобранного» числа быть не должно — только имя роли.
+
+      Почему правила общие, а не в окне: окна 2.0 переезжают на токены ПО ОДНОМУ, и правило,
+      объявленное в разметке окна, пришлось бы повторять в каждом следующем. Здесь оно одно, и
+      расходиться ему негде.
+
+      ⚠️ Состояние (наведение, фокус) меняет только ЦВЕТ: правило `PanelRhythmTests`
+      «состояние не меняет размер» действует на всю разметку панели.
+    -->
+
+    <Style Selector="Border.panelCard">
+      <Setter Property="CornerRadius" Value="{DynamicResource PanelRadiusLarge}" />
+      <Setter Property="Padding" Value="{DynamicResource PanelCardPadding}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Background" Value="{DynamicResource PanelSurfaceBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PanelLineBrush}" />
+      <Setter Property="BoxShadow" Value="{DynamicResource PanelCardShadow}" />
+    </Style>
+
+    <!-- Плитка факта. От карточки отличается только тем, что не задаёт свой отступ содержимого:
+         у плитки он свой у каждой части (подпись, значение, пары), и общий Padding разъехался бы
+         с макетом. -->
+    <Style Selector="Border.panelTile">
+      <Setter Property="CornerRadius" Value="{DynamicResource PanelRadiusLarge}" />
+      <Setter Property="Padding" Value="{DynamicResource PanelCardPadding}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Background" Value="{DynamicResource PanelSurfaceBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PanelLineBrush}" />
+      <Setter Property="BoxShadow" Value="{DynamicResource PanelCardShadow}" />
+    </Style>
+
+    <!-- Плитка в скудном состоянии: подложка чуть темнее и без тени — «здесь нечего разглядывать»,
+         а не «здесь пусто и сломано». Размер при этом не меняется ни на точку. -->
+    <Style Selector="Border.panelTileQuiet">
+      <Setter Property="Background" Value="{DynamicResource PanelSurface2Brush}" />
+    </Style>
+
+    <!-- Плитка Пиков: широкая, во всю ширину окна (макет T3, вариант «шкала суток»). -->
+    <Style Selector="Border.panelTilePeaks">
+      <Setter Property="BorderBrush" Value="{DynamicResource PanelLineBrush}" />
+    </Style>
+
+    <!-- Пик идёт: кромка плитки в тон предупреждения (макет, состояние «пик идёт»). -->
+    <Style Selector="Border.panelTileInPeak">
+      <Setter Property="BorderBrush" Value="{DynamicResource PanelWarnDotBrush}" />
+    </Style>
+
+    <!-- Нижняя полоса дверей: своя подложка и линия сверху, как у панели действий макета. -->
+    <Style Selector="Border.panelActionBar">
+      <Setter Property="Background" Value="{DynamicResource PanelSurfaceBrush}" />
+      <Setter Property="BorderThickness" Value="0,1,0,0" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PanelLineBrush}" />
+      <Setter Property="Padding" Value="12,8" />
+      <Setter Property="MinHeight" Value="48" />
+    </Style>
+
+    <!-- Вердикт — единственный фокус экрана: 24, полужирный, шрифт заголовков, цвет роли PanelTextBrush.
+         ⚠️ ЦВЕТ ЗДЕСЬ — РОЛЬ ТЕКСТА, а не тон: в утверждённом макете T3 у `.verdict__text`
+         цвета нет, тон несут кружок и (у плохого) красная подпись под словом. Пока заголовок
+         красился тоном, 24-й текст был зелёным — и «цвет кричит громче слова».
+         Значения плиток цвета по-прежнему НЕ получают: их красит КЛАСС ТОНА, а правила тонов
+         объявлены выше и обязаны остаться главными. -->
+    <Style Selector="TextBlock.panelVerdict">
+      <Setter Property="FontFamily" Value="{DynamicResource PanelDisplayFontFamily}" />
+      <Setter Property="FontSize" Value="{DynamicResource PanelVerdictSize}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Foreground" Value="{DynamicResource PanelTextBrush}" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+    <!-- Подпись под вердиктом: 14, тихая. -->
+    <Style Selector="TextBlock.panelSay">
+      <Setter Property="FontSize" Value="{DynamicResource PanelBodySize}" />
+      <Setter Property="Foreground" Value="{DynamicResource PanelMutedBrush}" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <!-- Надпись плитки: 12, полужирная, разрядка, капитель. -->
+    <Style Selector="TextBlock.panelLabel">
+      <Setter Property="FontSize" Value="{DynamicResource PanelLabelSize}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="LetterSpacing" Value="0.6" />
+      <Setter Property="Foreground" Value="{DynamicResource PanelMutedBrush}" />
+    </Style>
+
+    <!-- Главное значение плитки: 20, полужирное. -->
+    <Style Selector="TextBlock.panelValue">
+      <Setter Property="FontSize" Value="{DynamicResource PanelValueSize}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <!-- Значение-слово (не сумма): 16 — роль `tile__big` с font-size:16px в макете T3.
+         Сумма остаётся 20: число читают быстро, фразу — нет. -->
+    <Style Selector="TextBlock.panelValueSmall">
+      <Setter Property="FontSize" Value="16" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <!-- Крупное значение плитки (Пики): тот же кегль, что у вердикта — макет T3. -->
+    <Style Selector="TextBlock.panelValueLarge">
+      <Setter Property="FontSize" Value="{DynamicResource PanelVerdictSize}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <!-- Значение-имя: адрес, имя файла — моноширинным, чтобы цифры не плясали. -->
+    <Style Selector="TextBlock.panelValueMono">
+      <Setter Property="FontFamily" Value="{DynamicResource PanelMonoFontFamily}" />
+      <Setter Property="FontSize" Value="16" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <!-- Строка «подпись — значение» внутри плитки. -->
+    <Style Selector="TextBlock.panelKey">
+      <Setter Property="FontSize" Value="{DynamicResource PanelHintSize}" />
+      <Setter Property="Foreground" Value="{DynamicResource PanelMutedBrush}" />
+    </Style>
+
+    <Style Selector="TextBlock.panelKeyValue">
+      <Setter Property="FontSize" Value="{DynamicResource PanelHintSize}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Foreground" Value="{DynamicResource PanelTextBrush}" />
+      <Setter Property="TextAlignment" Value="Right" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <!-- Тихая строка («обновлено 21:48», «проверено 08:00»). -->
+    <Style Selector="TextBlock.panelQuiet">
+      <Setter Property="FontSize" Value="{DynamicResource PanelLabelSize}" />
+      <Setter Property="Foreground" Value="{DynamicResource PanelMutedBrush}" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <!-- Дверь ВНУТРИ плитки («Пики и тарифы…», «Открыть журнал»): маленькая, тихая, слева. -->
+    <!-- ============================================================ НАСТРОЙКИ (t11, макет T4)
+
+         Макет: слева список разделов на подложке, справа ПОЛЕ раздела на фоне окна, внутри поля —
+         карточки-секции (`panelCard`). Прежняя разметка держала всё содержимое в ОДНОЙ карточке,
+         и карточки внутри неё читались как карточки в карточке. -->
+
+    <!-- Левое меню настроек: своя подложка и скругление — ТОЛЬКО у этого списка
+         (`ListBox#SectionsList`), общие правила списков панели не тронуты. Выбранное состояние
+         остаётся общим (подложка `SelectionFill` из темы): своего состояния у списка нет, и менять
+         размер в состоянии разметка панели не имеет права. -->
+    <Style Selector="ListBox#SectionsList">
+      <Setter Property="Background" Value="{DynamicResource PanelSurfaceBrush}" />
+      <Setter Property="Padding" Value="8" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PanelLineBrush}" />
+      <Setter Property="CornerRadius" Value="{DynamicResource PanelRadiusLarge}" />
+    </Style>
+
+    <Style Selector="ListBox#SectionsList ListBoxItem">
+      <Setter Property="Padding" Value="8,6" />
+      <Setter Property="CornerRadius" Value="{DynamicResource PanelRadiusMedium}" />
+    </Style>
+
+    <!-- Поле раздела: подложка — ТОТ ЖЕ фон окна, а не прозрачность. Прозрачное поле читалось бы
+         как «подложки нет», и замер контраста заголовка раздела (PanelLookTests) остался бы без
+         подложки: контраст мерить не на чем. Цвет — из токена, обе темы. -->
+    <Style Selector="Border.paneShell">
+      <Setter Property="Background" Value="{DynamicResource PanelBgBrush}" />
+      <Setter Property="Padding" Value="24,16,0,16" />
+    </Style>
+
+    <!-- КНОПКА-ИКОНКА В ПЛИТКЕ (T3c: `.balrefresh`): 26×26, скругление 6, своя рамка и подложка.
+         Слово у неё есть — но как доступное имя и подсказка, а не как видимая подпись. -->
+    <Style Selector="Button.panelIcon">
+      <Setter Property="MinWidth" Value="26" />
+      <Setter Property="MinHeight" Value="26" />
+      <Setter Property="Width" Value="26" />
+      <Setter Property="Height" Value="26" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="CornerRadius" Value="{DynamicResource PanelRadiusMedium}" />
+      <Setter Property="Background" Value="{DynamicResource PanelSurfaceBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PanelLineStrongBrush}" />
+    </Style>
+
+    <!--
+      ЗНАЧОК МАЛЕНЬКОЙ ДВЕРИ В ПЛИТКЕ (t86/t87, макет `.tiledoor svg`): ЛИНИИ, А НЕ ЗАЛИВКА.
+
+      Обводка — ролью текста, как `currentColor` макета: значок принадлежит слову рядом, а не
+      спорит с ним цветом. Толщина и поле — из макета и живут в `Views\TileDoor.cs` (1,75 единицы
+      поля 16, показанные в 14 px); здесь только ЦВЕТ и скругления концов.
+
+      ⚠️ У НЕДОСТУПНОЙ двери значок приглушается до роли `PanelMutedBrush` — так велит макет
+      (в нём это цвет приглушённого текста; двойного дефиса в XML-комментарии писать нельзя).
+      Заливкой этого не сделать (у `PathIcon` своя кисть), а подсказку с причиной человек и так
+      получает (панель показывает подсказки у недоступных кнопок).
+    -->
+    <Style Selector="Path.doorGlyph">
+      <Setter Property="Stroke" Value="{DynamicResource PanelTextBrush}" />
+    </Style>
+    <Style Selector="Button:disabled Path.doorGlyph">
+      <Setter Property="Stroke" Value="{DynamicResource PanelMutedBrush}" />
+    </Style>
+
+    <!-- КРУГЛАЯ МЕТКА ТОНА ДИАЛОГА (утверждённый шаблон T7: `.mark`, 32 точки):
+         размер задаёт роль, цвет подложки — роль тона в самой метке.
+         Цвет значка внутри — тоже тоном (PanelWarn/PanelBad/PanelOk). -->
+    <Style Selector="Border.panelMark">
+      <Setter Property="Width" Value="32" />
+      <Setter Property="Height" Value="32" />
+      <Setter Property="CornerRadius" Value="16" />
+      <Setter Property="VerticalAlignment" Value="Top" />
+    </Style>
+
+    <!--
+      КНОПКИ УТВЕРЖДЁННОГО ДИАЛОГА T7 (`dialogs/*.html`, класс `.btn`): вторичная — БЕЛАЯ
+      с рамкой `line-strong`, кегль 14 и высота 34; главное действие — заливкой главным цветом;
+      опасное — красной заливкой с чернилами `danger-ink` (в тёмной теме белый на красном давал
+      2,19:1 — ниже пола). Ряд диалога остаётся контурным: заливка отмечает РОВНО ОДНО действие.
+
+      ⚠️ Почему три роли, а не одна с классами по месту: вид кнопки диалога — это решение шаблона,
+      и оно обязано сходиться во ВСЕХ пяти окнах (`ConfirmStop`, `ConfirmEngine`, `BackupStop`,
+      `BusyClose`, `UnsavedChanges`). Мера (14/34) входит в роль, иначе кнопки разной высоты
+      снова разошлись бы по окнам, как было до t37.
+    -->
+    <Style Selector="Button.panelSecondary">
+      <Setter Property="MinHeight" Value="{DynamicResource PanelControlLargeHeight}" />
+      <Setter Property="Padding" Value="14,6" />
+      <Setter Property="FontSize" Value="{DynamicResource PanelBodySize}" />
+      <Setter Property="Background" Value="{DynamicResource PanelSurfaceBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource PanelTextBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PanelLineStrongBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+    </Style>
+    <!-- Наведение вторичной кнопки — ТОЛЬКО подложка (макет `.btn:hover`): рамка и слово не меняются. -->
+    <Style Selector="Button.panelSecondary:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource PanelSurface2Brush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PanelLineStrongBrush}" />
+      <Setter Property="TextBlock.Foreground" Value="{DynamicResource PanelTextBrush}" />
+    </Style>
+    <Style Selector="Button.panelSecondary:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource PanelSurface3Brush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PanelLineStrongBrush}" />
+      <Setter Property="TextBlock.Foreground" Value="{DynamicResource PanelTextBrush}" />
+    </Style>
+
+    <Style Selector="Button.panelDialogPrimary">
+      <Setter Property="MinHeight" Value="{DynamicResource PanelControlLargeHeight}" />
+      <Setter Property="Padding" Value="14,6" />
+      <Setter Property="FontSize" Value="{DynamicResource PanelBodySize}" />
+      <Setter Property="Background" Value="{DynamicResource PanelPrimaryBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource PanelPrimaryInkBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PanelPrimaryBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+    </Style>
+    <Style Selector="Button.panelDialogPrimary:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource PanelPrimaryHoverBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PanelPrimaryHoverBrush}" />
+      <Setter Property="TextBlock.Foreground" Value="{DynamicResource PanelPrimaryInkBrush}" />
+    </Style>
+    <Style Selector="Button.panelDialogPrimary:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource PanelPrimaryHoverBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PanelPrimaryHoverBrush}" />
+      <Setter Property="TextBlock.Foreground" Value="{DynamicResource PanelPrimaryInkBrush}" />
+    </Style>
+
+    <!-- ОПАСНОЕ ДЕЙСТВИЕ ДИАЛОГА (макет, класс опасной кнопки): красная заливка, текст `danger-ink`. -->
+    <Style Selector="Button.panelDanger">
+      <Setter Property="MinHeight" Value="{DynamicResource PanelControlLargeHeight}" />
+      <Setter Property="Padding" Value="14,6" />
+      <Setter Property="FontSize" Value="{DynamicResource PanelBodySize}" />
+      <Setter Property="Background" Value="{DynamicResource PanelBadBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource PanelDangerInkBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PanelBadBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+    </Style>
+    <Style Selector="Button.panelDanger:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource PanelBadBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PanelBadBrush}" />
+      <Setter Property="TextBlock.Foreground" Value="{DynamicResource PanelDangerInkBrush}" />
+    </Style>
+    <Style Selector="Button.panelDanger:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource PanelBadBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PanelBadBrush}" />
+      <Setter Property="TextBlock.Foreground" Value="{DynamicResource PanelDangerInkBrush}" />
+    </Style>
+
+    <!-- ЗАЛИВКА ГЛАВНОГО ДЕЙСТВИЯ (кегль и высота — от каркаса): роли окон первого запуска и
+         отчёта. Диалоги T7 берут `panelDialogPrimary`: у них своя мера 14/34. -->
+    <Style Selector="Button.panelPrimary">
+      <Setter Property="Background" Value="{DynamicResource PanelPrimaryBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource PanelPrimaryInkBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PanelPrimaryBrush}" />
+    </Style>
+    <!-- КОНТУРНАЯ КНОПКА (макет T3c, `.btn`: кнопки вердикта и подвал — белые с рамкой,
+         без заливки, кегль 12 полужирный). Заливка главным осталась только у главного
+         действия состояния и у главной двери карточки находки. -->
+    <Style Selector="Button.panelGhost">
+      <Setter Property="Background" Value="{DynamicResource PanelSurfaceBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource PanelTextBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PanelLineStrongBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="FontSize" Value="{DynamicResource PanelHintSize}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+
+    <!--
+      КНОПКА СО СЛОВОМ В ПЛИТКЕ — РОЛЬ `.btn` МАКЕТА (круг 13, «Пики и тарифы…»): высота 30
+      (роль `PanelControlHeight`), поле 12 по бокам (шаг шкалы 12), скругление 6 (`PanelRadiusMedium`),
+      кегль 12 полужирный (роль `PanelHintSize`, 600).
+
+      ⚠️ ОБЪЯВЛЕНА ПОСЛЕ `smallDoor` И `rowAction` НАРОЧНО: у тех свои мера и кегль (24 и 8,4), а
+      свойство одно — и побеждает последнее правило. Класс `smallDoor` при этом остаётся: по нему
+      проверка ритма кнопок знает, что у этой кнопки СВОЯ мера и общей высоты ей не обещано.
+    -->
+    <Style Selector="Button.panelButton">
+      <Setter Property="MinHeight" Value="{DynamicResource PanelControlHeight}" />
+      <Setter Property="Height" Value="{DynamicResource PanelControlHeight}" />
+      <Setter Property="Padding" Value="12,0" />
+      <Setter Property="CornerRadius" Value="{DynamicResource PanelRadiusMedium}" />
+      <Setter Property="FontSize" Value="{DynamicResource PanelHintSize}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <!-- Наведение и нажатие контурной кнопки — ТОЛЬКО подложка (макет `.btn:hover` / `.btn:active`).
+         Мера органа не меняется: правило PanelRhythmTests «состояние не меняет размер». -->
+    <Style Selector="Button.panelGhost:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource PanelSurface2Brush}" />
+    </Style>
+    <Style Selector="Button.panelGhost:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource PanelSurface3Brush}" />
+    </Style>
+
+    <!-- ГЛАВНОЕ ДЕЙСТВИЕ ГЛАВНОГО ОКНА (макет T3, залитая кнопка): заливка главным цветом.
+         ⚠️ Почему не `panelPrimary`: та роль — кнопка ДИАЛОГА (14 и высота 34, макет T7), и здесь
+         она дала бы другой кегль рядом с контурной. Одно имя — одна мера. -->
+    <Style Selector="Button.panelAction">
+      <Setter Property="Background" Value="{DynamicResource PanelPrimaryBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource PanelPrimaryInkBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PanelPrimaryBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="FontSize" Value="{DynamicResource PanelHintSize}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="Button.panelAction:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource PanelPrimaryHoverBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PanelPrimaryHoverBrush}" />
+    </Style>
+    <Style Selector="Button.panelAction:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource PanelPrimaryHoverBrush}" />
+    </Style>
+
+    <!-- ВЫБОР АГЕНТА В ВЕРДИКТЕ (макет T3c, `.sel`): белое поле с рамкой `line-strong`, 150×26,
+         кегль 12. Свойства шаблона каркаса перекрыты ролями вида, размер — из макета. -->
+    <Style Selector="ComboBox.panelSelect">
+      <Setter Property="MinWidth" Value="150" />
+      <Setter Property="Width" Value="150" />
+      <Setter Property="MinHeight" Value="26" />
+      <Setter Property="FontSize" Value="{DynamicResource PanelHintSize}" />
+      <Setter Property="Background" Value="{DynamicResource PanelSurfaceBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PanelLineStrongBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="{DynamicResource PanelRadiusMedium}" />
+    </Style>
+
+    <Style Selector="Button.panelDoor">
+      <Setter Property="HorizontalAlignment" Value="Left" />
+      <Setter Property="FontSize" Value="{DynamicResource PanelHintSize}" />
+    </Style>
+    <!-- ⚠️ КОЛЬЦО ФОКУСА КАРТОЧКИ ЗАМЕНЫ — ПОСЛЕ РОЛЕЙ КАРТОЧЕК. Правила одного свойства
+         применяются по порядку объявления: объявленное раньше кольцо перебила бы сама карточка
+         (`panelCard` задаёт тень), и кадр «подготовлено, фокус» перестал бы отличаться от обычного. -->
+    <Style Selector="Border#UpdateReplaceCard:focus-visible">
+      <Setter Property="BoxShadow" Value="{DynamicResource PanelRowFocusRing}" />
+    </Style>
+
   </Application.Styles>
 </Application>

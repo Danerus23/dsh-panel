@@ -330,7 +330,14 @@ public static class ZipWriter
                         var entry = zip.CreateEntry(name, LevelFor(length));
 
                         using (var target = entry.Open())
-                        using (var origin = File.OpenRead(file))
+                        // DEF-251: journal of the engine is written by the host, and the file is
+                        // legitimately open for writing right now. File.OpenRead is FileShare.Read and
+                        // refuses such a file ("used by another process"), taking the whole archive down.
+                        // The reader shares read, write and delete, so a live writer does not block the copy;
+                        // size, SHA and order do not change.
+                        using (var origin = new FileStream(
+                                   file, FileMode.Open, FileAccess.Read,
+                                   FileShare.ReadWrite | FileShare.Delete))
                         {
                             origin.CopyTo(target);
                         }

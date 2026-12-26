@@ -8,6 +8,7 @@ using Avalonia.Platform.Storage;
 using DshPanel.Issue;
 using DshPanel.Localization;
 using DshPanel.Shell;
+using DshPanel.Tray;
 
 namespace DshPanel.Views;
 
@@ -50,6 +51,14 @@ public partial class IssueWindow : Window
         MessageLabelText.Text = PanelStrings.IssueMessageLabel;
         PreviewLabelText.Text = PanelStrings.IssuePreviewLabel;
         OmittedText.Text = IssueReport.OmittedNote;
+
+        // ЧЕГО ПАНЕЛЬ НЕ ЗНАЕТ И ЧТО ПИШЕТ ЧЕЛОВЕК (t19, круг 13; макет `welcome/04-issue.html`):
+        // три тихие строки под полем. Слова — из словаря, точки в коде две: состав отчёта и
+        // просьба дописать то, чего в журнале нет (имени агента там нет вовсе).
+        MissingText.Text = PanelStrings.IssueMissingNote;
+        ComposePanelText.Text = "• " + PanelStrings.IssueComposePanel;
+        ComposeMeText.Text = "• " + PanelStrings.IssueComposeMe;
+        LogRussianText.Text = PanelStrings.IssueReportLogRussianNote;
         OpenOnGithubButton.Content = PanelStrings.IssueOpenButton;
         CopyButton.Content = PanelStrings.IssueCopyButton;
         SaveButton.Content = PanelStrings.IssueSaveButton;
@@ -61,15 +70,19 @@ public partial class IssueWindow : Window
         SaveButton.Click += async (_, _) => await SaveAsync();
         CloseButton.Click += (_, _) => Close();
 
+        // ПРЕДПРОСМОТР — ЖИВОЙ, А НЕ ПО КНОПКЕ (F1, t24). Человек набирает свои слова в левой
+        // колонке и обязан видеть, что уйдёт, СРАЗУ: обещание окна — «покажем ровно тот текст,
+        // который уйдёт». Прежде перерисовка шла только в Attach и по ручному Render(): в живом
+        // окне набор не менял предпросмотр, а проверка звала Render() сама и дефекта не видела.
+        MessageBox.TextChanged += (_, _) => Render();
+
         PanelToolTip.Set(OpenOnGithubButton, PanelStrings.TipIssueOpenButton);
         PanelToolTip.Set(CopyButton, PanelStrings.TipIssueCopyButton);
         PanelToolTip.Set(SaveButton, PanelStrings.TipIssueSaveButton);
         PanelToolTip.Set(CloseButton, PanelStrings.TipIssueCloseButton);
 
         // Подсказка внутри поля — это и есть ответ на «а что писать»: без неё человек видит
-        // пустое поле и не знает, чего от него хотят.
-        MessageLabelText.Text = PanelStrings.IssueMessageLabel;
-
+        // пустое поле и не знает, чего от него хотят (ставится выше, вместе с подписями).
         Render();
     }
 
@@ -94,6 +107,27 @@ public partial class IssueWindow : Window
         PreviewBox.Text = IssueReport.Text(facts, MessageBox.Text);
     }
 
+    /// <summary>
+    /// ПОКАЗАТЬ СТРОКУ РЕЗУЛЬТАТА В ОКНЕ — плашкой по роли, а не окном поверх него.
+    /// Зелёная — удалось (скопировано, сохранено), красная — причина (не открылось, нет буфера),
+    /// и та же строка читается свойством <see cref="Status"/>. Пустая строка ПРЯЧЕТ плашку:
+    /// у окна есть честное состояние «ещё ничего не нажимали».
+    /// </summary>
+    private void ShowStatus(string text, bool ok)
+    {
+        StatusText.Text = text ?? string.Empty;
+
+        var visible = !string.IsNullOrEmpty(text);
+        StatusPlate.IsVisible = visible;
+
+        StatusPlate.Classes.Remove("statusPlateOk");
+        StatusPlate.Classes.Remove("statusPlateBad");
+
+        if (!visible) return;
+
+        StatusPlate.Classes.Add(ok ? "statusPlateOk" : "statusPlateBad");
+        PanelLook.Tone(StatusText, ok ? TrayTone.Good : TrayTone.Bad);
+    }
     // ------------------------------------------------------------------ три пути наружу
 
     /// <summary>
@@ -106,7 +140,8 @@ public partial class IssueWindow : Window
         var facts = _facts ?? EmptyFacts();
         var error = ProductLinks.Open(IssueReport.GitHubUrl(facts, MessageBox.Text));
 
-        StatusText.Text = error;
+        // Пустой ответ — это УДАЧА: браузер открылся, причина не нужна, плашка не показывается.
+        ShowStatus(error, ok: false);
     }
 
     /// <summary>Скопировать текст в буфер обмена — на случай, когда браузера под рукой нет.</summary>
@@ -118,7 +153,7 @@ public partial class IssueWindow : Window
 
         if (clipboard is null)
         {
-            StatusText.Text = PanelStrings.IssueClipboardUnavailable;
+            ShowStatus(PanelStrings.IssueClipboardUnavailable, ok: false);
             return;
         }
 
@@ -129,12 +164,12 @@ public partial class IssueWindow : Window
             // DataObject и SetDataAsync(формат, строка) — оба устарели, и оба не собрались.
             await clipboard.SetTextAsync(PreviewBox.Text ?? string.Empty);
 
-            StatusText.Text = PanelStrings.IssueCopied;
+            ShowStatus(PanelStrings.IssueCopied, ok: true);
         }
         catch (Exception error)
         {
             // Причина как есть: «не удалось» без причины человеку ничего не говорит.
-            StatusText.Text = error.Message;
+            ShowStatus(error.Message, ok: false);
         }
     }
 
@@ -167,12 +202,13 @@ public partial class IssueWindow : Window
             await using var writer = new System.IO.StreamWriter(stream, System.Text.Encoding.UTF8);
             await writer.WriteAsync(PreviewBox.Text ?? string.Empty);
 
-            StatusText.Text = string.Format(
-                CultureInfo.CurrentCulture, PanelStrings.IssueSavedFormat, file.Name);
+            ShowStatus(
+                string.Format(CultureInfo.CurrentCulture, PanelStrings.IssueSavedFormat, file.Name),
+                ok: true);
         }
         catch (Exception error)
         {
-            StatusText.Text = error.Message;
+            ShowStatus(error.Message, ok: false);
         }
     }
 
@@ -199,6 +235,16 @@ public partial class IssueWindow : Window
     /// <summary>Строка состояния: пусто или причина (не открылось, нет буфера, сохранили).</summary>
     public string Status => StatusText.Text ?? string.Empty;
 
+    /// <summary>
+    /// ПОКАЗАТЬ ПЛАШКУ РЕЗУЛЬТАТА ДЛЯ КАДРА (t19, круг 13).
+    ///
+    /// **Зачем дверь.** Кадры `issue-copied` и `issue-clipboard-error` — состояния ПОСЛЕ нажатия
+    /// (макеты `welcome/05` и `06`), и снять их без показа плашки нельзя. Текст не выдумывается
+    /// в съёмке: он идёт через тот же `ShowStatus`, что и у кнопок, то есть слова — из словаря,
+    /// а тон — из того же решения.
+    /// </summary>
+    public void ShowStatusForShot(string text, bool ok) => ShowStatus(text, ok);
+
     /// <summary>Подпись кнопки «Открыть на GitHub».</summary>
     public string OpenLine => OpenOnGithubButton.Content?.ToString() ?? string.Empty;
 
@@ -210,6 +256,18 @@ public partial class IssueWindow : Window
 
     /// <summary>Строка «чего в отчёте нет и почему».</summary>
     public string OmittedLine => OmittedText.Text ?? string.Empty;
+
+    /// <summary>Строка «чего панель не знает» — то же, что стоит под полем.</summary>
+    public string MissingLine => MissingText.Text ?? string.Empty;
+
+    /// <summary>Строка состава отчёта: что приложит панель.</summary>
+    public string ComposeLine => ComposePanelText.Text ?? string.Empty;
+
+    /// <summary>Строка состава отчёта: что пишет человек.</summary>
+    public string ComposeMeLine => ComposeMeText.Text ?? string.Empty;
+
+    /// <summary>Строка «почему журнал по-русски».</summary>
+    public string LogRussianLine => LogRussianText.Text ?? string.Empty;
 
     /// <summary>Ввести свои слова — так же, как это делает человек в поле.</summary>
     public void TypeMessage(string? message) => MessageBox.Text = message;

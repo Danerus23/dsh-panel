@@ -1,37 +1,103 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="DshPanel.Views.FirstRunWindow"
-        Width="560" SizeToContent="Height"
+        Width="560" Height="424"
         MinWidth="440"
         CanResize="False"
         ShowInTaskbar="True"
+        Background="{DynamicResource PanelBgBrush}"
         WindowStartupLocation="CenterScreen">
   <!--
-    ТЕКСТОВ В РАЗМЕТКЕ НЕТ: всё, что здесь увидит человек, ставится из PanelStrings
-    (`Views\FirstRunWindow.axaml.cs`). Правило то же, что у четырёх существующих диалогов панели
-    (`Views\ConfirmEngineWindow.axaml:4–16`) — и размеры взяты у них: 560 / мин. 440,
-    высота по содержимому, отступ 24, промежуток 16, ряд кнопок 12 справа.
+    ПЕРВЫЙ ЗАПУСК — ПО УТВЕРЖДЁННОМУ МАКЕТУ T8 (`_team\redesign\welcome\`, слово владельца
+    28.11.2026): метка тона кружком 32, ЗАГОЛОВОК 20 отдельной строкой, вступление 14, каждая
+    нехватка — КАРТОЧКОЙ с точкой тревоги (подпись 14 полужирным и следствие 12 тихим), тихая
+    строка «что нужно для работы» и ряд действий, где главное — одно.
+
+    ⚠️ ТЕКСТОВ В РАЗМЕТКЕ НЕТ: всё, что здесь увидит человек, ставится из PanelStrings
+    (`Views\FirstRunWindow.axaml.cs`). Ни одного литерала — правило панели.
 
     ⚠️ Окно НЕ модальное и без владельца: оно ничего не спрашивает и не имеет права запирать панель
     (нормы «модальное или нет» для информационного окна нет — это наше решение, названо в спеке Д1).
     Поэтому `CenterScreen`/`ShowInTaskbar="True"`, в отличие от диалогов с `CenterOwner`/`False`.
+
+    ⚠️ КЛАВИАТУРА: `Esc` закрывает (`IsCancel` у «Закрыть»), действия по Enter нет ни у одной
+    кнопки — человек, закрывающий окно с клавиатуры, не должен попасть в настройки случайным
+    нажатием. Главное действие — «Открыть раздел „Обновление“» — залито главным цветом, и оно ОДНО.
   -->
-  <StackPanel Margin="24" Spacing="16">
-    <TextBlock x:Name="IntroText" TextWrapping="Wrap" FontSize="14" />
+  <Grid Margin="24,24,24,16" RowDefinitions="*,Auto">
 
-    <!-- СТРОКА 1: сервер DSH (нет / не поднялся). Заголовок, следствие для человека и подсказка. -->
-    <StackPanel x:Name="RowOnePanel" Spacing="4">
-      <TextBlock x:Name="RowOneTitle" TextWrapping="Wrap" FontSize="14" FontWeight="SemiBold" />
-      <TextBlock x:Name="RowOneBody" TextWrapping="Wrap" />
-      <TextBlock x:Name="RowOneHint" Classes="hint" TextWrapping="Wrap" />
+    <StackPanel Grid.Row="0" Spacing="12">
+
+    <!-- ШАПКА: метка тона и заголовок. Плашка «внимание» — чего-то не хватает, а не беда. -->
+    <StackPanel Orientation="Horizontal" Spacing="12">
+      <Border x:Name="ToneMark" Classes="panelMark" Background="{DynamicResource PanelWarnBgBrush}">
+        <Path x:Name="ToneGlyph" Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center"
+              Stretch="Uniform" Stroke="{DynamicResource PanelWarnBrush}" StrokeThickness="1.8"
+              StrokeLineCap="Round"
+              Data="M10,2.6 L17.4,15.8 H2.6 Z M10,7.6 V11 M10,13.6 H10.01" />
+      </Border>
+
+      <TextBlock x:Name="TitleText" TextWrapping="Wrap" VerticalAlignment="Center"
+                 FontSize="{DynamicResource PanelValueSize}" FontWeight="SemiBold" />
     </StackPanel>
 
-    <!-- СТРОКА 2: ключ модели (нет / не прочитан). -->
-    <StackPanel x:Name="RowTwoPanel" Spacing="4">
-      <TextBlock x:Name="RowTwoTitle" TextWrapping="Wrap" FontSize="14" FontWeight="SemiBold" />
-      <TextBlock x:Name="RowTwoBody" TextWrapping="Wrap" />
-      <TextBlock x:Name="RowTwoHint" Classes="hint" TextWrapping="Wrap" />
+    <TextBlock x:Name="IntroText" TextWrapping="Wrap" FontSize="{DynamicResource PanelBodySize}" />
+
+    <!--
+      ХОД ПОДГОТОВКИ (макет 02): слово операции и полоса. Видно только пока идёт НАСТОЯЩАЯ
+      операция — старт сервера, который запустил вызывающий; кнопки недоступны.
+    -->
+    <StackPanel x:Name="PreparingPanel" Spacing="8" IsVisible="False">
+      <TextBlock x:Name="PreparingText" TextWrapping="Wrap"
+                 FontSize="{DynamicResource PanelBodySize}"
+                 AutomationProperties.LiveSetting="Polite" />
+      <ProgressBar x:Name="PreparingBar" IsIndeterminate="True" Height="4" MinHeight="4"
+                   MinWidth="0" HorizontalAlignment="Stretch"
+                   Background="{DynamicResource PanelSurface3Brush}"
+                   Foreground="{DynamicResource PanelProgressFillBrush}" />
     </StackPanel>
+
+    <!-- СТРОКА 1: сервер DSH (нет / не поднялся). Карточка, а не абзац: нехватка — предмет. -->
+    <Border x:Name="RowOneCard" Classes="panelCard" IsVisible="False">
+      <StackPanel x:Name="RowOnePanel" Spacing="4">
+        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+          <Border x:Name="RowOneDot" Width="{DynamicResource PanelDotLargeSize}"
+                  Height="{DynamicResource PanelDotLargeSize}"
+                  CornerRadius="5" Margin="0,4,0,0" VerticalAlignment="Top"
+                  Background="{DynamicResource PanelWarnDotBrush}" />
+
+          <StackPanel Grid.Column="1" Spacing="0">
+            <TextBlock x:Name="RowOneTitle" TextWrapping="Wrap"
+                       FontSize="{DynamicResource PanelBodySize}" FontWeight="SemiBold" />
+            <TextBlock x:Name="RowOneBody" TextWrapping="Wrap"
+                       FontSize="{DynamicResource PanelLabelSize}"
+                       Foreground="{DynamicResource PanelMutedBrush}" />
+            <TextBlock x:Name="RowOneHint" Classes="hint" TextWrapping="Wrap" />
+          </StackPanel>
+        </Grid>
+      </StackPanel>
+    </Border>
+
+    <!-- СТРОКА 2: ключ модели (нет / не прочитан) — та же карточка, свой предмет. -->
+    <Border x:Name="RowTwoCard" Classes="panelCard" IsVisible="False">
+      <StackPanel x:Name="RowTwoPanel" Spacing="4">
+        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+          <Border Width="{DynamicResource PanelDotLargeSize}"
+                  Height="{DynamicResource PanelDotLargeSize}"
+                  CornerRadius="5" Margin="0,4,0,0" VerticalAlignment="Top"
+                  Background="{DynamicResource PanelWarnDotBrush}" />
+
+          <StackPanel Grid.Column="1" Spacing="0">
+            <TextBlock x:Name="RowTwoTitle" TextWrapping="Wrap"
+                       FontSize="{DynamicResource PanelBodySize}" FontWeight="SemiBold" />
+            <TextBlock x:Name="RowTwoBody" TextWrapping="Wrap"
+                       FontSize="{DynamicResource PanelLabelSize}"
+                       Foreground="{DynamicResource PanelMutedBrush}" />
+            <TextBlock x:Name="RowTwoHint" Classes="hint" TextWrapping="Wrap" />
+          </StackPanel>
+        </Grid>
+      </StackPanel>
+    </Border>
 
     <!-- РЕЗУЛЬТАТ «ПРОВЕРИТЬ СНОВА»: объявляется читалке (LiveSetting=Polite) и только он. -->
     <TextBlock x:Name="RecheckLine" TextWrapping="Wrap"
@@ -40,10 +106,16 @@
     <!-- ЧТО НУЖНО ДО ЗАПУСКА — тихая строка внизу. -->
     <TextBlock x:Name="NeedsNote" Classes="hint" TextWrapping="Wrap" />
 
-    <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Right">
-      <Button x:Name="DoorButton" />
-      <Button x:Name="RecheckButton" />
-      <Button x:Name="CloseButton" IsCancel="True" />
     </StackPanel>
-  </StackPanel>
+
+    <!-- ПОЛОСА ДЕЙСТВИЙ — ВНИЗУ ОКНА, как `.actions` макета (t57): 20 px от клиента
+         (16 нижнего поля + 4 отступа), 16 px от содержимого. Прежде она стояла сразу под
+         карточкой и уезжала в середину окна. -->
+    <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8"
+                HorizontalAlignment="Right" Margin="0,16,0,4">
+      <Button x:Name="CloseButton" IsCancel="True" />
+      <Button x:Name="RecheckButton" />
+      <Button x:Name="DoorButton" />
+    </StackPanel>
+  </Grid>
 </Window>

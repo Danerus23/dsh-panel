@@ -1,6 +1,7 @@
 using System.Globalization;
 using Avalonia.Controls;
 using Avalonia.Markup.Xaml;
+using DshPanel.Backup;
 using DshPanel.Shell;
 
 namespace DshPanel.Views;
@@ -42,6 +43,10 @@ public partial class BackupStopWindow : Window
 
         Icon = PanelIcon.Window;
 
+        // ОСНОВНОЕ ДЕЙСТВИЕ — ЗАЛИВКОЙ ГЛАВНЫМ (утверждённый макет T7 `05-backup-stop.html`:
+        // «Погасить и снять копию» — `.btn--primary`, а «Отмена» и «Снять копию на ходу» — вторичные).
+        // Роль `panelDialogPrimary` (14/34) стоит в разметке — она же у главного действия остальных
+        // диалогов; второй роли для того же смысла не заводим.
         CancelButton.Click += (_, _) => Close(StopChoice.Cancel);
         LiveButton.Click += (_, _) => Close(StopChoice.ContinueLive);
         StopButton.Click += (_, _) => Close(StopChoice.StopAndContinue);
@@ -57,14 +62,24 @@ public partial class BackupStopWindow : Window
     /// Наполнить окно. Порт называется прямо: «сервер вообще» человеку подтверждать нечего —
     /// он должен видеть, о каком сервере речь.
     /// </summary>
-    public void Attach(int port)
+    public void Attach(int port, BackupPurpose purpose = BackupPurpose.Copy)
     {
-        Title = PanelStrings.BackupStopTitle;
-        QuestionText.Text = string.Format(
-            CultureInfo.CurrentCulture, PanelStrings.BackupStopQuestionFormat, port);
+        // ПРИ НАКАТЕ — СВОИ СЛОВА (S11): человек не «снимает копию», а восстанавливает.
+        // Сами слова живут в домене (`BackupStopDecisions.Words`): у них есть проверка без экрана.
+        var words = BackupStopDecisions.Words(purpose);
 
-        CancelButton.Content = PanelStrings.BackupStopCancel;
-        LiveButton.Content = PanelStrings.BackupStopNo;
-        StopButton.Content = PanelStrings.BackupStopYes;
+        Title = words.Title;
+        // Заголовок окна повторён СТРОКОЙ в теле — так велит шаблон диалога (метка тона,
+        // заголовок 20, тело): слово то же, нового нет.
+        TitleText.Text = words.Title;
+        QuestionText.Text = string.Format(CultureInfo.CurrentCulture, words.QuestionFormat, port);
+
+        CancelButton.Content = words.Cancel;
+        LiveButton.Content = words.Live;
+        StopButton.Content = words.Stop;
+
+        PanelToolTip.Set(CancelButton, words.TipCancel);
+        PanelToolTip.Set(LiveButton, words.TipLive);
+        PanelToolTip.Set(StopButton, words.TipStop);
     }
 }

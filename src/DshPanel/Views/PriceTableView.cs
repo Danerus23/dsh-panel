@@ -1,3 +1,4 @@
+using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using DshPanel.Pricing;
@@ -25,6 +26,39 @@ namespace DshPanel.Views;
 /// </summary>
 public static class PriceTableView
 {
+    /// <summary>
+    /// ПОДПИСЬ СТРОКИ ИЗ УТВЕРЖДЁННЫХ СЛОВ (t50): направление и количество — словами панели
+    /// (`PricingTokensInFormat`/`Out`, «1 млн»), а пометка кэша — СЛОВАМИ САМОЙ СТРАНИЦЫ
+    /// в скобках: её не переводят, но и не выбрасывают — иначе две строки входа стали бы
+    /// одинаковыми с разными ценами. Незнакомая единица остаётся как пришла.
+    /// </summary>
+    public static string Label(PriceRow row)
+    {
+        var item = row.Item;
+
+        if (string.IsNullOrWhiteSpace(item)) return item;
+
+        var lower = item.ToLowerInvariant();
+        var input = lower.Contains("input", StringComparison.Ordinal) || item.Contains("输入", StringComparison.Ordinal);
+        var output = lower.Contains("output", StringComparison.Ordinal) || item.Contains("输出", StringComparison.Ordinal);
+
+        if (input == output) return item;
+
+        // Количество берётся только там, где оно названо ОДНИМ известным способом: «1M».
+        // Иначе подпись остаётся страничной: выдумать «1 тыс.» без утверждённого слова нельзя.
+        var space = item.IndexOf(' ');
+        if (space <= 0 || !item[..space].Equals("1M", StringComparison.OrdinalIgnoreCase)) return item;
+
+        var label = string.Format(
+            CultureInfo.CurrentCulture,
+            input ? PanelStrings.PricingTokensInFormat : PanelStrings.PricingTokensOutFormat,
+            "1 млн");
+
+        var open = item.IndexOfAny(new[] { '(', '（' });
+
+        return open > 0 ? label + " " + item[open..].Trim() : label;
+    }
+
     /// <summary>
     /// Ширины пяти колонок: единица, промежуток, цена вне пика, промежуток, цена пика.
     ///
@@ -90,7 +124,7 @@ public static class PriceTableView
                 Columns.Length,
                 new[]
                 {
-                    (TableGrid.Cell(row.Item, wrap: true), 0),
+                    (TableGrid.Cell(Label(row), wrap: true), 0),
                     (TableGrid.Cell(row.OffPeak, right: true, minWidth: PriceColumnWidth), 2),
                     (TableGrid.Cell(row.Peak, right: true, minWidth: PriceColumnWidth), 4),
                 });

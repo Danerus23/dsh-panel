@@ -69,11 +69,15 @@ public class ServerSectionLiveTests
     /// <summary>ЧТО НАРИСОВАНО В РАЗДЕЛЕ — текстом строк, а не разбором: проверяется вид.</summary>
     private static List<string> Drawn(SettingsWindow window)
     {
-        var panel = window.FindControl<StackPanel>("EnvironmentPanel");
+        // ⚠️ ДВЕ ПАНЕЛИ, А НЕ ОДНА (t46): умения переехали в свою карточку (`SkillsPanel`),
+        // и раздел показывает правду В ОБЕИХ. Смотреть только в отчёт значило бы проверять половину.
+        // ⚠️ ВЕСЬ РАЗДЕЛ, А НЕ ДВЕ ПАНЕЛИ (t38, F1): «Живая проба умений» вынесена за пределы
+        // SkillsPanel отдельной строкой-действием — она тоже обязана быть видна разделу.
+        var section = window.FindControl<StackPanel>("ServerSectionPanel");
 
-        Assert.NotNull(panel);
+        Assert.NotNull(section);
 
-        return panel!.GetVisualDescendants()
+        return section!.GetVisualDescendants()
             .OfType<TextBlock>()
             .Select(block => block.Text ?? string.Empty)
             .Where(text => text.Length > 0)

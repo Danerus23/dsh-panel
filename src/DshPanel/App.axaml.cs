@@ -213,6 +213,23 @@ public partial class App : Application
         var human = ProgramOptions.HumanLaunch;
         var isolated = RunContext.Current.IsIsolated;
 
+        // ПЕРВАЯ СТРОКА ЖУРНАЛА — ШАПКА ЗАПУСКА (t8, DEF-242). Без неё отчёт не разбирается:
+        // «какая версия, какой режим, под каким корнем» — три вопроса, на которые хвост журнала
+        // раньше не отвечал вовсе (первой строкой шло «значок поставлен»).
+        log(LogEvent.Info(LogCode.PanelStart, "панель запущена")
+            .With("version", AboutInfo.PanelVersion)
+            .With("mode", isolated ? "isolated" : human ? "human" : "check")
+            .With("root", DisplayMask.Path(paths.Root))
+            .With("log", DisplayMask.Path(paths.LogFile))
+            .With("os", Environment.OSVersion.VersionString)
+            .With("dotnet", System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription)
+            .Format(DateTimeOffset.Now));
+
+        // УБОРКА ЖУРНАЛОВ — ПРИ СТАРТЕ, ОДИН ПРОХОД (t9, аудит §8.2). Стоит ПОСЛЕ шапки: она
+        // только что записана, и под «старый» текущий panel.log попасть не может. Самотест пишет
+        // строки в память и ничего на диске не трогает — уборка там не нужна.
+        if (selfTest is null) LogHousekeeping.Start(paths.StateDir);
+
         // Показано ли окно панели при этом запуске. Обычный запуск окна НЕ показывает (панель
         // живёт в трее), и это единственный случай, о котором человеку надо сказать словами:
         // молчаливый уход в трей он понимает как «панель не запустилась» (замечание владельца
@@ -341,6 +358,10 @@ public partial class App : Application
                         // значит и «нет», и «не прочитали», и на чистой машине карточка раньше
                         // не показывала ни одной кнопки — дорога к установке была тупиком.
                         ReadPresent = () => OwnEngine.Locate(paths) is not null,
+                        ReadUnhealthy = () => EngineHealth.IsUnhealthy,
+
+                        // РЕМОНТ ТОЙ ЖЕ ВЕРСИИ (A-9/A-10): та же дверь, что у старта, и тот же лог.
+                        RepairEngine = () => EngineHealth.Repair(paths.EngineDir, paths.StateDir, log),
                         RollbackDoors = EngineUpdateRealDoors.Rollback(paths, () => _server, log),
 
                         // ЧИСЛА ЖУРНАЛА С ДИСКА (блок C плана 2.2.0): сколько сессий и в каком они
@@ -463,6 +484,12 @@ public partial class App : Application
 
         window.Attach(_server);
         window.SettingsRequested += () => _shell?.OpenSettings();
+        window.OpenAddressRequested += port => _shell?.OpenAddress(port);
+
+        // ⚠️ ДВЕРЕЙ «ИЗМЕНИТЬ В НАСТРОЙКАХ» И «ОТКРЫТЬ АГЕНТА» ЗДЕСЬ БОЛЬШЕ НЕТ: владелец убрал
+        // их с главного окна (T3c, 28.11.2026), и события без единого подъёма были бы мёртвой
+        // проводкой — тем самым «обещанием», которое проверки вида ищут отдельно. Раздел
+        // «Баланс» открывается из окна настроек, а панель — из настройки и с меню значка.
 
         // СВОЙ СЕРВЕР УПАЛ САМ — ТРИ КАНАЛА (DEF-052/053, 2.4.0): журнал пишет контроллер
         // (`EngineExitReport`), событие — `Crashed`, а шарик показывает этот подписчик.
@@ -562,11 +589,6 @@ public partial class App : Application
                 PanelStrings.PhoneGateRefusedLogFormat,
                 Localization.Loc.T(PanelStrings.PhoneGateNoRightLog)));
         }
-
-        // «Открыть панель» — четвёртая дверь главного окна, и она ведёт туда же, куда пункт меню
-        // значка: в связку, а та уже спрашивает предохранитель изоляции. Двух путей к браузеру
-        // в панели быть не должно — один из них однажды открыл бы окно в прогоне проверки.
-        window.OpenAgentRequested += () => _shell?.OpenEntryLink();
 
         // Состояние сервера перечитано (опрос раз в секунду и каждое действие человека) —
         // обновляем ОГОНЁК на значке тем же решением, что и строку в меню. Повторы гасит сам
@@ -1437,9 +1459,47 @@ public partial class App : Application
     /// на всю панель: просьбу принимает связка и её слот (<see cref="PanelShell.OpenAbout"/>),
     /// поэтому дверей у него может быть сколько угодно, а окно остаётся одно.
     /// </summary>
+    /// <summary>Раздел настроек, который надо показать при следующем создании окна (-1 — обычный).</summary>
+    private int _settingsRevealSection = -1;
+
+    /// <summary>
+    /// ОТКРЫТЬ НАСТРОЙКИ НА РАЗДЕЛЕ (C2-a и C2-b). Проситокно, открывает связка: единственный
+    /// экземпляр настроек — её забота. Окно уже было открыто — связка его подняла, и раздел
+    /// показываем сами. Номер раздела зовётся у САМОГО окна настроек: второго числа не заводим.
+    /// </summary>
+    private void OpenSettingsAt(int section)
+    {
+        if (_shell is null) return;
+
+        _settingsRevealSection = section;
+        _shell.OpenSettings();
+        _settingsRevealSection = -1;
+
+        if (Application.Current?.ApplicationLifetime is not IClassicDesktopStyleApplicationLifetime desktop) return;
+
+        foreach (var window in desktop.Windows)
+        {
+            if (window is SettingsWindow settings) settings.ShowSection(section);
+        }
+    }
+
+    /// <summary>Окно копий попросило раздел «Резервное копирование» (C2-a).</summary>
+    private void OpenSettingsBackupSection() => OpenSettingsAt(SettingsWindow.BackupSection);
+
     private Window CreateSettingsWindow()
     {
         var window = new SettingsWindow();
+
+        // ⏹ ПОДПИСКИ НА ДВЕРЬ ИЗ НАСТРОЕК В ОКНО КОПИЙ ЗДЕСЬ БОЛЬШЕ НЕТ (t17, круг 11): карточка
+        // «Окно копий» снята из раздела «Копии», и событие `BackupsRequested` у окна настроек
+        // никто не поднимает. Вход в окно копий ОСТАЛСЯ ОДИН — `MainWindow.BackupsRequested` →
+        // `_shell.OpenBackups()` (он и подписан выше), слот `_backups` в `PanelShell` тот же.
+
+        // C2-a: окно копий попросило открыть настройки НА РАЗДЕЛЕ «Резервное копирование» — показываем
+        // его сразу при создании; номер раздела зовётся у самого окна, второго числа не заводим.
+        var reveal = _settingsRevealSection;
+        _settingsRevealSection = -1;
+        if (reveal >= 0) window.ShowSection(reveal);
 
         // РАЗДЕЛУ «ОБНОВЛЕНИЕ» нужны ДВА домена: состояние выпусков и движок установки —
         // других мест, где панель готовит замену файлов, не осталось вовсе (отдельного окна
@@ -1494,7 +1554,22 @@ public partial class App : Application
     private Window CreateBackupWindow()
     {
         var window = new BackupWindow();
-        window.Attach(_backups!, _server);
+
+        // ДВЕ ДВЕРИ ДВИЖКА — те же, что у раздела «Обновление» (t7, S01/S06):
+        //  * ремонт той же версии — по нему живёт кнопка «Переустановить» в отказе «сначала ремонт»;
+        //  * сверка файлов сервера DSH — по ней окно называет «в порядке / повреждён / не сверен».
+        // Второго решения о здоровье сервера не заводится: обе двери — те же, что у старта.
+        var paths = RunContext.Current.Paths;
+
+        window.Attach(
+            _backups!,
+            _server,
+            repairEngine: _engineUpdate is null ? null : _engineUpdate.Repair,
+            healthCheck: () => EngineHealth.Check(paths.EngineDir, paths.StateDir));
+
+        // C2-a: дверь «Сменить в настройках» рядом со строкой «Папка» — настройки на поле папки копий.
+        window.BackupFolderSettingsRequested += OpenSettingsBackupSection;
+
         return window;
     }
 
@@ -1567,6 +1642,15 @@ public partial class App : Application
 
         log(UpdateOutcomeLines.JournalLine(outcome));
 
+        // ИТОГ ОБНОВЛЕНИЯ — ФАКТАМИ (t8): вердикт, версия и маркер сценария. Слова остаются ниже:
+        // человеку нужны они, разбору — эти четыре поля.
+        log(LogEvent.Info(LogCode.UpdateOutcome, "итог обновления")
+            .With("verdict", outcome.Verdict.ToString())
+            .With("version", outcome.Version)
+            .With("marker", outcome.Marker)
+            .With("cleanup", outcome.CleanupFailed ? "failed" : "ok")
+            .Format(DateTimeOffset.Now));
+
         // «Молчать или говорить» решает ЧИСТАЯ функция (`UpdateOutcomeLines.Notice`), а не условие
         // здесь: у Applied она пуста (человеку нечего сказать — панель и так обновилась),
         // у остальных называет и версию, и причину словами.
@@ -1603,7 +1687,11 @@ public partial class App : Application
             LaunchMode: LaunchModeText(),
             ServerState: ServerStateText(),
             ServerPort: _server?.State.Port ?? 0,
-            LogTail: LogTail(60)));
+            // t19: шапка запуска — ОТДЕЛЬНЫМ ФАКТОМ, а не выисканная из хвоста. В длинном журнале её
+            // в хвосте из 60 строк нет вовсе, а макет `welcome/04-issue.html` ставит её ПЕРВОЙ
+            // строкой журнального раздела. Всего строк в разделе остаётся 60: шапка входит в них.
+            LogTail: LogTail(IssueReport.MaxLogLines),
+            PanelStart: PanelStartLine()));
 
         return window;
     }
@@ -1690,6 +1778,37 @@ public partial class App : Application
     }
 
     /// <summary>
+    /// СТРОКА ЗАПУСКА ПАНЕЛИ (`panel.start`) — ПЕРВАЯ ТАКАЯ В ЖУРНАЛЕ (t19, круг 13).
+    ///
+    /// **Зачем отдельно.** Отчёт начинается журнальным разделом с шапки запуска — так в макете
+    /// `welcome/04-issue.html`: по ней видно, какой именно запуск пострадал. В хвосте из 60 строк
+    /// её может не быть (журнал длиннее 60), а искать её в файле должен тот, у кого есть право
+    /// читать журнал — то есть здесь, а не в чистом решении `IssueReport`.
+    ///
+    /// Пусто — шапки нет (журнал новый, или в нём только старые строки до t8): тогда отчёт
+    /// начинает сразу с хвоста, и ничего не выдумывает.
+    /// </summary>
+    private static string PanelStartLine()
+    {
+        try
+        {
+            var path = RunContext.Current.Paths.LogFile;
+            if (!File.Exists(path)) return string.Empty;
+
+            foreach (var line in File.ReadLines(path))
+            {
+                if (line.Contains(" panel.start ", StringComparison.Ordinal)) return line;
+            }
+
+            return string.Empty;
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    /// <summary>
     /// Подсказка значка: агент, баланс, тариф. Значок — единственное, что человек видит,
     /// не открывая окна, поэтому баланс и пик попадают именно сюда.
     /// </summary>
@@ -1749,11 +1868,15 @@ public partial class App : Application
             // СТРОКА ТЕЛЕФОНА (F1.d). Решение о ней — ЧИСТОЕ и живёт в `PhoneDecisions.TrayLine`:
             // не разрешён — пустой текст, и меню не покажет строки ВОСЕМЬ («ждёт» или «подключён»
             // тоже решаются там). Здесь только два факта: разрешён ли телефон (настройки)
-            // и подключён ли (калитка). Второе спросить больше негде: движок не знает, кто к нему
-            // подключён вовсе (замер `docs\PHONE-F0.md` §5.4).
+            // и СЛУШАЕТ ЛИ КАЛИТКА — проверка сокета, а не файл пропуска.
+            //
+            // ⚠️ **БЫЛО `Connected`, СТАЛО `Listening` (DEF-163).** `Connected` — это «устройство
+            // хоть раз выходило на связь» (запись в файле пропуска), и при закрытой двери оно тоже
+            // истинно: 14.11.2026 трей говорил «Телефон: подключён» над неслушающей калиткой.
+            // Строка меню обязана говорить то, что проверил бы сам человек — дотянется ли телефон.
             phone: PhoneDecisions.TrayLine(
                 _settings?.Settings.PhoneEnabled ?? false,
-                _phoneGate?.Connected == true));
+                _phoneGate?.Listening == true));
     }
 
     /// <summary>

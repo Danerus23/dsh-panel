@@ -14,7 +14,7 @@ public sealed record EngineRpcProbeResult(
     /// <summary>
     /// ФАКТЫ УМЕНИЙ, СОБРАННЫЕ ЭТОЙ ЖЕ ПРОБОЙ — то, из чего отчёт об окружении выводит таблицу
     /// умений. Отдельным полем, а не «пусть отчёт спросит ещё раз»: проба ходит в сеть и стоит
-    /// 84 вызова, и второй её прогон ради той же таблицы был бы и медленнее, и врал бы — момент
+    /// 73 вызова, и второй её прогон ради той же таблицы был бы и медленнее, и врал бы — момент
     /// пробы был бы ДРУГОЙ, чем у вердиктов, которые показаны рядом.
     ///
     /// <c>null</c> — проба не дошла до умений (отказ входа и т.п.). Тогда таблица честно говорит
@@ -91,15 +91,15 @@ public static class EngineRpcProbe
 
         var declaration = EngineRpcDeclarations.Read(binPath);
 
-        lines.Add($"движок: версия «{declaration.Version}»; список панели снят на «{EngineRpcSurface.MeasuredOnVersion}» ({EngineRpcSurface.MeasuredOn}); линия 0.2.x знакома по «{EngineRpcSurface.KnownOnVersion}» ({EngineRpcSurface.KnownOn})");
-        lines.Add($"  объявлений у движка: {declaration.Endpoints.Count}; в списке панели: {EngineRpcSurface.Methods.Count} (нужных {EngineRpcSurface.RequiredTotal}, снятых с надобности {EngineRpcSurface.Retired.Count}); знакомых новых у движка: {EngineRpcSurface.KnownAddedPresent(declaration.Endpoints)} из {EngineRpcSurface.KnownAddedCount}");
+        lines.Add($"движок: версия «{declaration.Version}»; список панели снят на «{EngineRpcSurface.MeasuredOnVersion}» ({EngineRpcSurface.MeasuredOn}); линия 0.2.x знакома по «{EngineRpcSurface.KnownOnVersion}» ({EngineRpcSurface.KnownOn}); линия 0.3.x — по «{EngineRpcSurface.CurrentOnVersion}» ({EngineRpcSurface.CurrentOn})");
+        lines.Add($"  объявлений у движка: {declaration.Endpoints.Count}; в списке панели: {EngineRpcSurface.Methods.Count} (нужных {EngineRpcSurface.RequiredTotal}, снятых с надобности {EngineRpcSurface.Retired.Count}); знакомых новых у движка: {EngineRpcSurface.KnownAddedPresent(declaration.Endpoints)} из {EngineRpcSurface.KnownAddedCount}; из восьми знакомых новых 0.2.x эта версия не объявляет: {EngineRpcSurface.LostKnownAdded(declaration.Endpoints).Count}");
 
         Check("опись движка прочитана", declaration.Endpoints.Count > 0);
 
         if (declaration.Endpoints.Count > 0)
         {
             // ⚠️ Сверка идёт по ТРЁМ разным множествам, и это не педантизм: нужное имя — провал
-            // при пропаже; снятое с надобности (7 имён линии 0.2.x) — законная потеря; незнакомое
+            // при пропаже; снятое с надобности (11 имён обеих линий) — законная потеря; незнакомое
             // имя у движка — тревога «поверхность изменилась», и она обязана ронять пробу.
             var goneRequired = EngineRpcSurface.MissingRequired(declaration.Endpoints);
 
@@ -151,8 +151,8 @@ public static class EngineRpcProbe
         var recognisedNames = new List<string>();
         var recognised = 0;
 
-        // ⚠️ Зовутся ТОЛЬКО нужные имена (77), а не все 84: снятые с надобности семь панель живьём
-        // не зовёт вовсе, и их отсутствие у 0.2.x не даёт права объявить годный движок негодным.
+        // ⚠️ Зовутся ТОЛЬКО нужные имена (73), а не все 84: снятые с надобности одиннадцать панель живьём
+        // не зовёт вовсе, и их отсутствие у 0.2.x/0.3.x не даёт права объявить годный движок негодным.
         foreach (var method in EngineRpcSurface.Required)
         {
             var answer = client.Call(method.Endpoint, EngineRpcSurface.InvalidPayload);
@@ -189,7 +189,7 @@ public static class EngineRpcProbe
 
         // --- (4) УМЕНИЯ: что из этого панель умеет с ЭТИМ движком ---
         //
-        // Имена вызовов и умения — РАЗНЫЕ вопросы, и здесь второй: «признано 84 из 84» ничего не
+        // Имена вызовов и умения — РАЗНЫЕ вопросы, и здесь второй: «признано 73 из 73» ничего не
         // говорит о том, есть ли у панели ключ модели, раскладка профиля и открывается ли канал
         // управления. Умения печатаются СТРОКАМИ, у каждого — своё «есть» или «нет» с причиной
         // ключом словаря, и пометка, КАК это проверено (живым вызовом · по объявлению · по файлу ·

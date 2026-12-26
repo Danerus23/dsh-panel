@@ -1,10 +1,14 @@
 using System.Globalization;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Threading.Channels;
+using DshPanel.Backup;
 using DshPanel.Isolation;
 using DshPanel.Localization;
 using DshPanel.Pricing;
@@ -262,6 +266,46 @@ public static class PhoneLoginPage
 /// </summary>
 public sealed class PhoneGate : IDisposable
 {
+    /// <summary>
+    /// ПРОВЕРКА СОКЕТА: СЛУШАЕТ ЛИ КТО-ТО ЭТОТ АДРЕС И ПОРТ ПРЯМО СЕЙЧАС (DEF-163).
+    ///
+    /// **Зачем отдельным членом.** «Слушает» — это факт о СЕТИ, а не о настройках: разница видна
+    /// ровно тогда, когда слушателя нет (порт освобождён, калитка упала, слушатель есть, а сокет
+    /// уже не отвечает). Спрашивается соединением, а не списком сокетов: список — это снимок
+    /// чужого состояния, а соединение — ответ на вопрос «дотянется ли телефон».
+    ///
+    /// ⚠️ Проверка короткая и НЕСТРОГАЯ: она лишь подтверждает, что порт принял соединение.
+    /// Соединение сразу закрывается — калитка такую пустую пробу молча отпускает (не HTTP — молча,
+    /// DEF-062), и ни в журнал, ни в ответ ничего не уходит.
+    /// </summary>
+    public static class PhonePortProbe
+    {
+        /// <summary>Сколько ждём соединения. Петля и своя сеть отвечают мгновенно; ждать дольше —
+        /// значит держать экран настроек в ожидании того, чего не будет.</summary>
+        private static readonly TimeSpan Timeout = TimeSpan.FromMilliseconds(300);
+
+        /// <summary>Устанавливается ли TCP-соединение с адресом и портом. Ложно — без исключений
+        /// и без текста: причина одна и та же («не отвечает»), а слова говорит раздел.</summary>
+        public static bool Connectable(string address, int port)
+        {
+            if (port is <= 0 or > 65535) return false;
+
+            if (!IPAddress.TryParse(address ?? string.Empty, out var ip)) return false;
+
+            try
+            {
+                using var client = new TcpClient();
+
+                // Ждём ЗАВЕРШЕНИЯ задачи, а не «соединения»: отказ приходит исключением, и оно
+                // тоже ответ («не слушает»), а не беда панели.
+                return client.ConnectAsync(ip, port).Wait(Timeout) && client.Connected;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+    }
     /// <summary>Имя cookie телефона. Своё: cookie движка к телефону не попадает.</summary>
     public const string CookieName = "dsh-phone";
 
@@ -307,6 +351,60 @@ public sealed class PhoneGate : IDisposable
     /// константой и меняется в ОДНОМ месте.
     /// </summary>
     public const int MaxBodyBytes = 64 * 1024;
+
+    /// <summary>
+    /// СВОЙ ПОТОЛОК ТЕЛА У ДВЕРИ С ФОТО — <b>28 МиБ = 29 360 128 Б</b> (S3b, контракт t1 §2.2).
+    ///
+    /// **Откуда число, а не «примерно».** Арифметика от пределов движка (замер t1 §5):
+    /// * base64 одного фото 20 971 520 Б = <c>ceil(20 971 520 × 4 / 3)</c> = <b>27 962 027</b> знаков;
+    /// * текст 4000 знаков в худшем JSON-экранировании (<c>\u0000</c> — 6 байт на знак) — <b>24 000</b> Б;
+    /// * обвязка тела и идентификаторы (<c>sessionId</c> + <c>requestId</c> ≤ 128+128, имена полей) — ≈ <b>400</b> Б;
+    /// * итого максимум ≈ <b>27 986 427</b> Б. Запас к нему — 1 373 701 Б (1,31 МиБ, 4,7 %).
+    ///
+    /// ⚠️ **Потолок поднимается ПО ИМЕНИ ПУТИ, а не для калитки целиком** (<see cref="BodyLimitFor"/>):
+    /// текстовая дверь остаётся с 64 КиБ. Разница названа в словах: два разных отказа.
+    /// </summary>
+    public const int MaxPromptBodyBytes = 28 * 1024 * 1024;
+
+    /// <summary>
+    /// СКОЛЬКО ЖДЁТ ОТВЕТА ДВЕРЬ С ФОТО — <b>45 с</b> (контракт t1 §2.3).
+    ///
+    /// 40 с — чтение тела 28 МБ по Wi-Fi (0,7 МБ/с — уже 40 с; типичное сжатое фото ≈ 5,6 МБ
+    /// base64 — 8 с) плюс приём движка (замер t1: 699–721 мс на 12 МП, 884 мс на 20 МиБ) с запасом.
+    /// Текстовая дверь остаётся на 12 с: там тело в тысячи раз меньше.
+    /// </summary>
+    public static readonly TimeSpan PromptImageTimeout = TimeSpan.FromSeconds(45);
+
+    /// <summary>
+    /// СКОЛЬКО ЖДЁМ ЧТЕНИЕ ЗАПРОСА У ДВЕРИ С ФОТО — <b>40 с</b> (контракт t1 §2.3).
+    /// Общий срок 15 с остаётся у всех остальных дверей: там тело ≤ 64 КиБ, и 15 с — уже много.
+    /// </summary>
+    public static readonly TimeSpan PromptReadTimeout = TimeSpan.FromSeconds(40);
+
+    /// <summary>
+    /// ПРЕДЕЛ ТЕЛА ПО ИМЕНИ ПУТИ — ОДНО МЕСТО, ИМ ЖЕ ПОЛЬЗУЕТСЯ ЧТЕНИЕ ЗАПРОСА.
+    ///
+    /// Имя пути здесь не «красивость», а условие: предел обязан проверяться ДО ЧТЕНИЯ тела
+    /// (<c>Content-Length</c> уже разобран, тело ещё нет). Поэтому функция статическая и без сети.
+    ///
+    /// ⚠️ С S6/t12 путей с фото ДВА: D1 (`/api/phone/prompt`) и D2 (`/api/phone/new`) — иначе фото
+    /// на создании отрезал бы `413` до чтения, и скрепка в композере осталась бы украшением.
+    /// </summary>
+    public static int BodyLimitFor(string? path) =>
+        string.Equals(path, PromptPath, StringComparison.Ordinal)
+            || string.Equals(path, NewPath, StringComparison.Ordinal)
+                ? MaxPromptBodyBytes
+                : MaxBodyBytes;
+
+    /// <summary>
+    /// СВОЙ СРОК ЧТЕНИЯ ПО ИМЕНИ ПУТИ: у двери с фото 40 с, у остальных — общий
+    /// <see cref="RequestTimeout"/>. Зовётся там же, где читается голова.
+    /// </summary>
+    public static TimeSpan ReadTimeoutFor(string? path) =>
+        string.Equals(path, PromptPath, StringComparison.Ordinal)
+            || string.Equals(path, NewPath, StringComparison.Ordinal)
+                ? PromptReadTimeout
+                : RequestTimeout;
 
     /// <summary>Предел заголовков по длине. Отдельно от предела тела: длинный заголовок съел бы
     /// память до того, как станет ясна длина тела.</summary>
@@ -446,12 +544,36 @@ public sealed class PhoneGate : IDisposable
     /// спрашивается в <see cref="Start"/> — то есть в тот момент, когда человек щёлкнул.
     /// </summary>
     public PhoneGate(PhoneGateDoors doors, Func<bool> enabled, bool humanLaunch, RunContext context)
+        : this(doors, enabled, humanLaunch, context, portProbe: null)
+    {
+    }
+
+    /// <summary>
+    /// Та же калитка, но с ПОДСТАВНОЙ ПРОВЕРКОЙ СОКЕТА (<paramref name="portProbe"/>).
+    ///
+    /// ⚠️ Шов нужен ровно затем, чтобы проверялось ПРАВИЛО, а не сеть той машины, где идёт
+    /// проверка: «слушатель есть, а соединения нет — значит не слушает» краснеет только с подставкой.
+    /// В жизни сюда приходит <see cref="PhonePortProbe.Connectable"/> — настоящее TCP-соединение.
+    /// </summary>
+    internal PhoneGate(
+        PhoneGateDoors doors,
+        Func<bool> enabled,
+        bool humanLaunch,
+        RunContext context,
+        Func<string, int, bool>? portProbe)
     {
         _doors = doors ?? throw new ArgumentNullException(nameof(doors));
         _context = context ?? throw new ArgumentNullException(nameof(context));
         _enabled = enabled ?? throw new ArgumentNullException(nameof(enabled));
         _humanLaunch = humanLaunch;
+        _probe = portProbe ?? PhonePortProbe.Connectable;
     }
+
+    /// <summary>
+    /// ПОДМЕНИТЬ ПРОВЕРКУ СОКЕТА — ШОВ ТОЛЬКО ДЛЯ ПРОВЕРОК. В жизни её не подменяет никто:
+    /// настоящая проверка — это и есть соединение к своему порту.
+    /// </summary>
+    internal void AttachPortProbeForTests(Func<string, int, bool>? probe) => _probe = probe ?? _probe;
 
     private readonly object _gate = new();
 
@@ -483,6 +605,19 @@ public sealed class PhoneGate : IDisposable
     private readonly List<PhoneDecisions.Attempt> _attempts = new();
 
     private TcpListener? _listener;
+
+    /// <summary>Локальный CA и лист для HTTPS на том же порту (t21). null — сертификата нет, HTTP живёт.</summary>
+    private PhoneTls? _tls;
+
+    /// <summary>Для самотеста: сертификат, которым калитка отвечает на TLS.</summary>
+    internal PhoneTls? Tls => _tls;
+
+
+    /// <summary>
+    /// ПРОВЕРКА СОКЕТА: устанавливается ли соединение с этим адресом и портом. Подменяемый довод —
+    /// шов для проверок (<see cref="AttachPortProbeForTests"/>); в жизни — настоящее TCP-соединение.
+    /// </summary>
+    private Func<string, int, bool> _probe;
     private CancellationTokenSource? _stop;
     private Task? _accept;
     private Timer? _watch;
@@ -548,13 +683,33 @@ public sealed class PhoneGate : IDisposable
     /// <summary>Раньше этого времени новую попытку подписки не делаем.</summary>
     private DateTimeOffset _nextTry = DateTimeOffset.MinValue;
 
-    /// <summary>Слушает ли калитка прямо сейчас. Не «право ли выдано», а «порт занят ею» —
-    /// этим признаком F1.d покажет человеку состояние, и он же нужен проверкам.</summary>
+    /// <summary>
+    /// СЛУШАЕТ ЛИ КАЛИТКА ПРЯМО СЕЙЧАС — и это ПРОВЕРКА СОКЕТОМ, а не настройка (DEF-163).
+    ///
+    /// **От какого случая.** Настройки говорят «телефон разрешён»; файл пропуска — «устройство
+    /// видели»; и то, и другое живёт само по себе и правдой о двери не является. Человеку же нужен
+    /// ответ на один вопрос: дотянется ли до панели телефон СЕЙЧАС.
+    ///
+    /// **Поэтому тут TCP-СОЕДИНЕНИЕ к своему порту** (<see cref="PhonePortProbe"/>): есть
+    /// слушатель и соединение устанавливается — слушает; нет слушателя или порт не отвечает —
+    /// не слушает, и тогда раздел говорит «дверь закрыта», а не «телефон подключён».
+    /// </summary>
     public bool Listening
     {
         get
         {
-            lock (_gate) return _listener is not null;
+            OwnDoor? door;
+
+            lock (_gate)
+            {
+                if (_listener is null) return false;
+
+                // АДРЕС И ПОРТ ДВЕРИ — те, на которых она встала, а не те, что в настройках:
+                // настройки могли уехать после старта, и проверять чужой порт значило бы гадать.
+                door = _own;
+            }
+
+            return door is not null && _probe(door.Address.ToString(), door.Port);
         }
     }
 
@@ -622,17 +777,30 @@ public sealed class PhoneGate : IDisposable
 
         // ЧТЕНИЕ-ИЗМЕНЕНИЕ-ЗАПИСЬ ПОД ЗАМКОМ: иначе одновременная отвязка двух устройств
         // вернула бы одно из них обратно — прочитали одно состояние, записали по очереди.
+        bool saved;
+
         lock (_pass)
         {
             var pass = PhonePass.Load(_doors.Pass);
 
             // Пропуска нет — отвязывать нечего, и это НЕ ошибка: устройство и так не пустят.
-            if (!pass.Any) return true;
-
-            var next = pass.WithoutDevice(deviceId.Trim());
-
-            return next.Save(_doors.Pass);
+            saved = !pass.Any || pass.WithoutDevice(deviceId.Trim()).Save(_doors.Pass);
         }
+
+        // КЭШ ВЛОЖЕНИЙ ЧИСТИТСЯ ЗДЕСЬ (модель угроз §4: «сброс при отвязке»). Отвязанный телефон
+        // не должен получить кадр из памяти калитки: иначе «Отключить телефон» убирает вход, а фото
+        // ещё живёт в кэше и отдалось бы любой валидной cookie.
+        _attachments.Clear();
+
+        // И ЗНАНИЕ ПРОСТРАНСТВ — тоже: названия и членство — данные владельца, и новое сопряжение
+        // не должно их наследовать (то же правило, что у кэша вложений, ADR-2 проекта).
+        ForgetWorkspace();
+
+        // И НАБЛЮДЕНИЕ ЗА ПЕРЕБОРОМ ЭТОГО УСТРОЙСТВА — тоже (F-2): заново сопряжённый телефон не должен
+        // получить паузу за то, что было ДО отвязки. Другим устройствам это не мешает — у них свой счёт.
+        ForgetAttachmentWatch(deviceId.Trim());
+
+        return saved;
     }
 
     /// <summary>
@@ -652,7 +820,25 @@ public sealed class PhoneGate : IDisposable
         // Под замком — по той же причине, что и отвязка одного: без него одновременное сопряжение
         // успело бы прочитать прежнее состояние и записать его ОБРАТНО уже после выключения —
         // то есть «телефон выключен», а устройство снова пускает.
-        lock (_pass) return PhonePass.Empty.Save(_doors.Pass);
+        bool saved;
+
+        lock (_pass) saved = PhonePass.Empty.Save(_doors.Pass);
+
+        // ВСЕМ ОТВЯЗАННЫМ — И КЭШ ВЛОЖЕНИЙ: старые cookie больше не пускают, а кадры в памяти
+        // калитки принадлежали тем самым телефонам (модель угроз §4, «сброс при отвязке»).
+        _attachments.Clear();
+
+        // И ЗНАНИЕ ПРОСТРАНСТВ — у всех: пропуска нет ни у кого, а данные владельца остаются в памяти
+        // калитки только пока есть кому их читать.
+        ForgetWorkspace();
+
+        // И СЧЁТ ПЕРЕБОРА У ВСЕХ (F-2): пропуска больше нет ни у кого, значит и паузы нет ни у кого.
+        ClearAttachmentWatch();
+
+        // И ЗАЩЁЛКИ ДЕЙСТВИЙ ОЧЕРЕДИ (F-1): пропуска нет ни у кого, значит и «в полёте» никого нет.
+        _queueActions.Clear();
+
+        return saved;
     }
 
     // ---- правила порта ----------------------------------------------------------------------
@@ -768,6 +954,25 @@ public sealed class PhoneGate : IDisposable
                 string.Format(CultureInfo.CurrentCulture, PanelStrings.PhoneGateAnyAddressLogFormat, wanted));
         }
 
+        // (3a) СЕРТИФИКАТ HTTPS. CA создаётся один раз в состоянии панели (не в репозитории и не
+        //      в ~/.dsh); лист перевыпускается тем же CA, когда сменился адрес. Ошибка не гасит
+        //      HTTP-запасной вход — но и не прячется: в журнал уходит класс ошибки без путей и ключей.
+        PhoneTls? tls = null;
+        try
+        {
+            tls = PhoneTls.LoadOrCreate(_context.Paths, address);
+        }
+        catch (Exception failure)
+        {
+            _doors.Log("https не поднялся: сертификат недоступен (" + failure.GetType().Name + ")");
+        }
+
+        lock (_gate)
+        {
+            _tls?.Dispose();
+            _tls = tls;
+        }
+
         // (3b) ДВЕРЬ УЖЕ СТОИТ — НА КАКОМ АДРЕСЕ? (DEF-069)
         //
         // Живая дверь на ТОМ ЖЕ адресе и порту — идемпотентный повтор, и он распознаётся там, где
@@ -873,6 +1078,7 @@ public sealed class PhoneGate : IDisposable
         Timer? watch;
         CancellationTokenSource? stop;
         TcpListener? listener;
+        PhoneTls? tls;
 
         lock (_gate)
         {
@@ -883,6 +1089,8 @@ public sealed class PhoneGate : IDisposable
             _watch = null;
             _stop = null;
             _listener = null;
+            tls = _tls;
+            _tls = null;
 
             // ЗАКРЫТАЯ КАЛИТКА СВОЕГО ИМЕНИ НЕ ИМЕЕТ: после остановки запросов быть не может,
             // а «имя осталось» означало бы, что сверка двери пускает к двери, которой нет (B-03).
@@ -907,6 +1115,7 @@ public sealed class PhoneGate : IDisposable
         }
 
         listener?.Stop();
+        tls?.Dispose();
 
         lock (_gate)
         {
@@ -1357,11 +1566,45 @@ public sealed class PhoneGate : IDisposable
         }
     }
 
+    /// <summary>
+    /// ЭТО TLS-РУКОПОЖАТИЕ? Первый байт ClientHello — 0x16. Смотрим через Peek: байт не съедается,
+    /// поэтому HTTP-разбор получает запрос целиком, а SslStream — целый ClientHello.
+    /// </summary>
+    private static bool LooksLikeTls(TcpClient client, CancellationToken token)
+    {
+        try
+        {
+            var socket = client.Client;
+            if (socket is null) return false;
+
+            while (!token.IsCancellationRequested)
+            {
+                if (socket.Poll(200_000, SelectMode.SelectRead))
+                {
+                    if (socket.Available == 0) return false;
+                    var first = new byte[1];
+                    if (socket.Receive(first, 0, 1, SocketFlags.Peek) <= 0) return false;
+                    return first[0] == 0x16;
+                }
+            }
+        }
+        catch
+        {
+            // Сокет закрылся/недоступен — это не TLS и не запрос: пусть обычный путь решит.
+        }
+
+        return false;
+    }
+
     private async Task ServeAsync(TcpClient client, CancellationToken token)
     {
         using (client)
         {
             PhoneHttpResponse? response = null;
+
+            // МЕСТО ОТВЕТА, ЖИВУЩЕЕ ДОЛЬШЕ ПОДМЕНЫ: `Late` возвращает новый ответ без `Lease`
+            // (см. ниже, у самого вызова) — без этой ссылки место живого потока утекало бы.
+            IDisposable? lease = null;
 
             try
             {
@@ -1370,8 +1613,36 @@ public sealed class PhoneGate : IDisposable
                 using var timed = CancellationTokenSource.CreateLinkedTokenSource(token);
                 timed.CancelAfter(RequestTimeout);
 
-                var stream = client.GetStream();
-                var (request, notHttp) = await ReadAsync(stream, client, timed.Token).ConfigureAwait(false);
+                var network = client.GetStream();
+
+                // СНИФФИНГ ПЕРВОГО БАЙТА: на одном порту живут HTTPS и HTTP. TLS ClientHello — это
+                // 0x16; его отдаём SslStream, обычный запрос — прежнему HTTP-разбору. Пока калитка
+                // без сертификата, TLS-соединение закрывается молча (как и раньше).
+                Stream stream = network;
+                var secure = false;
+
+                if (LooksLikeTls(client, timed.Token))
+                {
+                    var tls = _tls;
+                    if (tls is null) return;
+
+                    var ssl = new SslStream(network, leaveInnerStreamOpen: false);
+                    await ssl.AuthenticateAsServerAsync(
+                        new SslServerAuthenticationOptions
+                        {
+                            ServerCertificate = tls.Leaf,
+                            ClientCertificateRequired = false,
+                            EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                            CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
+                        }, timed.Token).ConfigureAwait(false);
+
+                    stream = ssl;
+                    secure = true;
+                }
+
+                var (request, notHttp) = await ReadAsync(stream, client, timed).ConfigureAwait(false);
+
+                if (secure && request is not null) request = request with { Secure = true };
 
                 // ⚠️ НЕ HTTP — ЗАКРЫВАЕМ СРАЗУ И МОЛЧА, НИ ОДНОГО БАЙТА В ОТВЕТ (DEF-062). Чужая
                 // проба — это TLS ClientHello от браузера телефона (`0x16 0x03…`), сканер или
@@ -1405,15 +1676,23 @@ public sealed class PhoneGate : IDisposable
                 // ОТЛОЖЕННЫЙ ОТВЕТ: тело собирается АСИНХРОННО (D4 ждёт baseline). Голова при
                 // этом пишется по-прежнему одна и та же — `WriteAsync`, с Content-Length.
                 if (response.Late is not null)
+                {
+                    // ⚠️ МЕСТО ЖИВОГО ПОТОКА ЖИВЁТ У ПЕРВОГО ОТВЕТА, И ЭТО НЕ МЕЛОЧЬ.
+                    // `Late` возвращает НОВЫЙ ответ без `Lease`; если отпускать `response.Lease`
+                    // после подмены, место утекает — пятое чтение очереди получает 429
+                    // («слишком часто») навсегда. Нашлось проверкой «вклинил — ушёл и не вернулся»:
+                    // она добавила пятое чтение на тот же стенд и вскрыла утечку. Держим ОТДЕЛЬНОЙ
+                    // ссылкой и отпускаем вместе с ответом, как и обещано в `Lease`.
+                    lease = response.Lease;
                     response = await response.Late(writing.Token).ConfigureAwait(false);
-
+                }
                 await WriteAsync(stream, response, writing.Token).ConfigureAwait(false);
 
                 // ВЕЖЛИВОЕ ЗАКРЫТИЕ — и это не украшение. Если закрыть сокет, не дочитав то, что
                 // клиент ещё шлёт, Windows отвечает ему `RST`, и ответ до него НЕ ДОХОДИТ: отказ
                 // «слишком большое тело» превратился бы в «соединение сброшено», то есть в молчание.
                 // Поэтому сначала «я больше не пишу», потом дочитывание остатка с пределом.
-                await LingerAsync(stream, writing.Token).ConfigureAwait(false);
+                await LingerAsync(client, stream, writing.Token).ConfigureAwait(false);
             }
             catch (Exception)
             {
@@ -1424,7 +1703,7 @@ public sealed class PhoneGate : IDisposable
             {
                 // МЕСТО ЖИВОГО ПОТОКА ВОЗВРАЩАЕТСЯ ВСЕГДА — и когда поток открылся, и когда
                 // голова не записалась: иначе «слишком много экранов» осталось бы навсегда.
-                response?.Lease?.Dispose();
+                (lease ?? response?.Lease)?.Dispose();
             }
         }
     }
@@ -1438,6 +1717,14 @@ public sealed class PhoneGate : IDisposable
     /// Чужие заголовки не сохраняются вовсе — значит их нельзя случайно передать дальше,
     /// и «никаких чужих заголовков» держится устройством, а не внимательностью.
     /// </summary>
+    ///
+    ///
+    /// ⚠️ **`Body` и `BodyBytes` — одно и то же тело в двух видах, и это НЕ дубль на память.** У двери
+    /// с фото тело до 28 МиБ: `Body` там ПУСТАЯ строка (собирать UTF-16 вдвое больше незачем),
+    /// разбирает `BodyBytes` дверь. У всех остальных дверей наоборот: `Body` есть, а байты — те же
+    /// байты для проверки формы. `BodyTooBig` отличает «слишком большое ТЕЛО» от «слишком длинные
+    /// ЗАГОЛОВКИ»: только первое говорит про фото.
+    /// </summary>
     private sealed record PhoneHttpRequest(
         string Method,
         string Path,
@@ -1449,7 +1736,10 @@ public sealed class PhoneGate : IDisposable
         bool TooBig,
         string UserAgent,
         string Host,
-        string Origin);
+        string Origin,
+        byte[] BodyBytes,
+        bool BodyTooBig,
+        bool Secure = false);
 
     /// <summary>
     /// НАЧАЛА HTTP-МЕТОДОВ, которые калитка разбирает. Список нужен НЕ маршрутизации (метод сверяет
@@ -1504,17 +1794,31 @@ public sealed class PhoneGate : IDisposable
     /// ОДИН ЗАПРОС ИЗ СОКЕТА. Пара на выходе различает три исхода, и это НЕ украшение: мусору
     /// ответа не пишут вовсе (<c>NotHttp: true</c>), испорченному запросу отвечают 400 словами
     /// (<c>Request: null</c>), а разобранный уходит в <see cref="Route"/>.
+    /// <summary>
+    /// ОДИН ЗАПРОС ИЗ СОКЕТА. Пара на выходе различает три исхода, и это НЕ украшение: мусору
+    /// ответа не пишут вовсе (<c>NotHttp: true</c>), испорченному запросу отвечают 400 словами
+    /// (<c>Request: null</c>), а разобранный уходит в <see cref="Route"/>.
+    ///
+    /// ⚠️ **Срок чтения ПЕРЕСТАВЛЯЕТСЯ ПОСЛЕ РАЗБОРА ПУТИ** (S3b): голова читается под 15 с
+    /// (одинаково для всех), а тело — под свой срок двери (<see cref="ReadTimeoutFor"/>): у двери
+    /// с фото это 40 с, у остальных остаётся 15. Без перестановки 28 МБ на медленном Wi-Fi
+    /// обрывались бы на середине — и человек читал бы «ничего не пришло» вместо «не принято».
+    ///
+    /// ⚠️ **ТЕЛО ОСТАЁТСЯ БАЙТАМИ, А НЕ СТРОКОЙ** (контракт t1 §4.5): у двери с фото тело —
+    /// до 28 МиБ, и строка UTF-16 была бы вдвое больше. Строка собирается ТОЛЬКО для тела ≤ 64 КиБ
+    /// (там она нужна страницам и старым дверям); большому телу — байты, и разбирает его дверь.
     /// </summary>
-    private static async Task<(PhoneHttpRequest? Request, bool NotHttp)> ReadAsync(
-        NetworkStream stream, TcpClient client, CancellationToken token)
+    private async Task<(PhoneHttpRequest? Request, bool NotHttp)> ReadAsync(
+        Stream stream, TcpClient client, CancellationTokenSource clock)
     {
+        var token = clock.Token;
         var head = new MemoryStream();
         var chunk = new byte[4096];
         var end = -1;
 
         while (end < 0)
         {
-            if (head.Length > MaxHeaderBytes) return (TooBig(string.Empty), false);
+            if (head.Length > MaxHeaderBytes) return (TooBig(string.Empty, body: false), false);
 
             var read = await stream.ReadAsync(chunk.AsMemory(), token).ConfigureAwait(false);
             if (read <= 0) return (null, false);
@@ -1559,7 +1863,7 @@ public sealed class PhoneGate : IDisposable
 
             headers++;
 
-            if (headers > MaxHeaders) return (TooBig(AddressOf(client), path, language), false);
+            if (headers > MaxHeaders) return (TooBig(AddressOf(client), path, language, body: false), false);
             var colon = line.IndexOf(':');
             if (colon <= 0) continue;
 
@@ -1589,7 +1893,34 @@ public sealed class PhoneGate : IDisposable
             }
         }
 
-        if (contentLength < 0 || contentLength > MaxBodyBytes) return (TooBig(AddressOf(client), path, language), false);
+        // СВОЙ ПОТОЛОК ПО ИМЕНИ ПУТИ, И ПРОВЕРКА ДО ЧТЕНИЯ ТЕЛА (S3b, контракт t1 §2.2).
+        // У двери с фото 28 МиБ, у всех остальных 64 КиБ: общий предел здесь остался бы 64 КиБ и
+        // отверг бы любое фото. Длина уже разобрана, тело ещё не прочитано — отказ стоит ноль.
+        // Отрицательная длина бывает от «Content-Length: -5»: тоже отказ, а не «читать сколько дадут».
+        var limit = BodyLimitFor(path);
+
+        if (contentLength < 0 || contentLength > limit)
+            return (TooBig(AddressOf(client), path, language, body: true), false);
+
+        // ⚠️ НЕЗВАНЫЙ НЕ СТОИТ ДВЕНАДЦАТИ МИБАЙТ: ДО ЧТЕНИЯ ТЕЛА ПРОВЕРЯЕТСЯ ПОДЛИННОСТЬ ПРОПУСКА (t18, R-08).
+        // Первая редакция смотрела только «есть ли cookie `dsh-phone`» — и запрос `Cookie: dsh-phone=x`
+        // с `Content-Length: 29 360 128` снова заставлял читать (и выделять) 28 МиБ до отказа.
+        // Теперь проверка та же, что в двери — ПОДПИСЬ устройства (`PhonePass.VerifyDevice`), без сети;
+        // для тела больше 64 КиБ у двери с фото без подлинной подписи тело не читается вовсе.
+        // Решение «401» остаётся в двери (одно место правды): здесь только «тело не читаем».
+        if (contentLength > MaxBodyBytes
+            && string.Equals(path, PromptPath, StringComparison.Ordinal)
+            && !OwnCookie(cookie))
+        {
+            return (new PhoneHttpRequest(
+                method, path, query, cookie, language, AddressOf(client),
+                string.Empty, false, userAgent, host, origin, Array.Empty<byte>(), false), false);
+        }
+
+        // СРОК ЧТЕНИЯ — ПОСЛЕ РАЗБОРА ПУТИ (40 с у двери с фото, 15 у остальных). Перестановка
+        // `CancelAfter` ЗАМЕНЯЕТ прежний срок: голова уже дочитана, и дальше считается только тело.
+
+        clock.CancelAfter(ReadTimeoutFor(path));
 
         var body = new byte[contentLength];
         var carried = (int)Math.Min(head.Length - (end + 4), contentLength);
@@ -1609,9 +1940,14 @@ public sealed class PhoneGate : IDisposable
             filled += read;
         }
 
+        // СТРОКА — ТОЛЬКО ДЛЯ МАЛОГО ТЕЛА (≤ 64 КиБ). Большому (28 МиБ) — байты: дверь разбирает их
+        // сама, и второй копии в UTF-16 не появляется (контракт t1 §4.5).
+        var bytes = filled == contentLength ? body : body[..filled];
+        var bodyText = contentLength <= MaxBodyBytes ? Encoding.UTF8.GetString(bytes) : string.Empty;
+
         return (new PhoneHttpRequest(
             method, path, query, cookie, language, AddressOf(client),
-            Encoding.UTF8.GetString(body, 0, filled), false, userAgent, host, origin), false);
+            bodyText, false, userAgent, host, origin, bytes, false), false);
     }
 
     /// <summary>Второй такой же заголовок не уточняет первый, а склеивается с ним: сверка двери
@@ -1628,9 +1964,9 @@ public sealed class PhoneGate : IDisposable
     /// был бы невозможен: заголовки читаются раньше тела, а `TooBig` терял уже прочитанное.
     /// Предел заголовков путь не сохраняет (строки запроса ещё нет) — там он и не нужен.
     /// </summary>
-    private static PhoneHttpRequest TooBig(string address, string path = "", string language = "") =>
+    private static PhoneHttpRequest TooBig(string address, string path = "", string language = "", bool body = true) =>
         new(string.Empty, path, string.Empty, string.Empty, language, address, string.Empty, true,
-            string.Empty, string.Empty, string.Empty);
+            string.Empty, string.Empty, string.Empty, Array.Empty<byte>(), body);
 
     /// <summary>Адрес просящего — для ограничения попыток. Не разобрался — «адрес неизвестен»,
     /// и это отдельный ключ лимита, а не «пропустить мимо счёта».</summary>
@@ -1698,11 +2034,11 @@ public sealed class PhoneGate : IDisposable
     /// Адрес и порт — **своей** двери, а не довод запроса. `address = null` значит «калитка не знает,
     /// где она стоит», и это отказ, а не «пропустить»: своё имя — только у открытой двери.
     /// </summary>
-    internal static DoorVerdict JudgeDoor(string? host, string? origin, IPAddress? address, int port)
+    internal static DoorVerdict JudgeDoor(string? host, string? origin, IPAddress? address, int port, bool secure = false)
     {
-        if (!OwnHostName(host, address, port)) return DoorVerdict.ForeignHost;
+        if (!OwnHostName(host, address, port, secure)) return DoorVerdict.ForeignHost;
 
-        return OwnOrigin(origin, address, port) ? DoorVerdict.Own : DoorVerdict.ForeignOrigin;
+        return OwnOrigin(origin, address, port, secure) ? DoorVerdict.Own : DoorVerdict.ForeignOrigin;
     }
 
     /// <summary>
@@ -1713,7 +2049,7 @@ public sealed class PhoneGate : IDisposable
     /// Порт можно не называть ТОЛЬКО тогда, когда он и есть порт по умолчанию (80): браузер
     /// выбрасывает `:80` из адреса, и требовать его значило бы закрыть калитку, поставленную на 80.
     /// </summary>
-    internal static bool OwnHostName(string? hostHeader, IPAddress? address, int port)
+    internal static bool OwnHostName(string? hostHeader, IPAddress? address, int port, bool secure = false)
     {
         var header = (hostHeader ?? string.Empty).Trim();
 
@@ -1722,7 +2058,7 @@ public sealed class PhoneGate : IDisposable
         if (!SplitHost(header, out var name, out var given)) return false;
 
         // ПОРТ: названный обязан совпасть, неназванный годится только для порта по умолчанию.
-        if (given >= 0 ? given != port : port != 80) return false;
+        if (given >= 0 ? given != port : port != (secure ? 443 : 80)) return false;
 
         if (SameName(name, address)) return true;
 
@@ -1738,13 +2074,13 @@ public sealed class PhoneGate : IDisposable
     /// только по HTTP (шифрования у неё нет — F3), поэтому `https://` здесь не бывает, а `null`,
     /// `file://` и любой чужой адрес — не наша страница.
     /// </summary>
-    internal static bool OwnOrigin(string? originHeader, IPAddress? address, int port)
+    internal static bool OwnOrigin(string? originHeader, IPAddress? address, int port, bool secure = false)
     {
         var origin = (originHeader ?? string.Empty).Trim();
 
         if (origin.Length == 0) return true;
 
-        const string scheme = "http://";
+        var scheme = secure ? "https://" : "http://";
 
         if (!origin.StartsWith(scheme, StringComparison.OrdinalIgnoreCase)) return false;
 
@@ -1754,7 +2090,7 @@ public sealed class PhoneGate : IDisposable
         // (пробел — это уже список источников, а списков мы не принимаем).
         if (name.Length == 0 || name.IndexOfAny(new[] { '/', '?', '#', ' ' }) >= 0) return false;
 
-        return OwnHostName(name, address, port);
+        return OwnHostName(name, address, port, secure);
     }
 
     /// <summary>
@@ -1847,6 +2183,14 @@ public sealed class PhoneGate : IDisposable
             // СВОЁ СЛОВО У ДВЕРЕЙ S3 (F-1): обрывок калитки говорит «запрос… (64 КиБ)» —
             // механика и единица, которой человеку нечего делать. Чужие двери остаются как были:
             // их язык — находка для t9, а не правка S3 (контракт §0.10).
+            //
+            // ⚠️ У ДВЕРИ С ФОТО — СВОЁ СЛОВО И СВОЙ ПОТОЛОК (S3b): тело больше 28 МиБ говорит
+            // «фото слишком тяжёлое», а не «задача больше… сократите её»: сокращать тут нечего.
+            // Только ТЕЛО: слишком длинные ЗАГОЛОВКИ у этой двери говорят обычным словом S3.
+            if (request.BodyTooBig && string.Equals(request.Path, PromptPath, StringComparison.Ordinal))
+                return PhoneHttpResponse.Words(
+                    413, false, Loc.TIn(Language(request), nameof(PanelStrings.PhoneTaskImageBodyTooBig)));
+
             return IsTaskDoor(request.Path)
                 ? PhoneHttpResponse.Words(413, false, Loc.TIn(Language(request), nameof(PanelStrings.PhoneTaskTooBig)))
                 : PhoneHttpResponse.Words(
@@ -1865,10 +2209,37 @@ public sealed class PhoneGate : IDisposable
         // разобраны вовсе, и «чужая дверь» вместо «слишком много» соврала бы своему же телефону.
         var own = OwnDoorNow();
 
-        if (JudgeDoor(request.Host, request.Origin, own?.Address, own?.Port ?? 0) != DoorVerdict.Own)
+        var door = JudgeDoor(request.Host, request.Origin, own?.Address, own?.Port ?? 0, request.Secure);
+        if (door != DoorVerdict.Own && request.Path.StartsWith("/setup", StringComparison.Ordinal))
+            door = JudgeDoor(request.Host, request.Origin, own?.Address, own?.Port ?? 0, secure: false);
+
+        if (door != DoorVerdict.Own)
             return IsTaskDoor(request.Path)
                 ? PhoneHttpResponse.Words(403, false, Loc.TIn(Language(request), nameof(PanelStrings.PhoneTaskForeignDoor)))
                 : PhoneHttpResponse.Words(403, false, Loc.T(PanelStrings.PhoneGateForeignDoor));
+
+        // УСТАНОВКА СЕРТИФИКАТА (t21): публичная страница и файл, без входа и без данных.
+        // Ping — только по HTTPS и без авторизации: он и есть сторож доверия браузера.
+        if (request.Path == "/setup")
+            return request.Method == "GET" ? SetupPage(request) : NotAllowed(request);
+
+        if (request.Path == "/setup/ca.crt")
+            return request.Method == "GET" ? SetupCa(request) : NotAllowed(request);
+
+        if (request.Path == "/setup/ping")
+            return request.Method is "GET" or "OPTIONS" ? SetupPing(request) : NotAllowed(request);
+
+        // DEF-309 (волна 7): heartbeat телефона — «панель достижима?». Публичный GET БЕЗ входа/сопряжения,
+        // но за уже существующей проверкой двери Host/Origin (выше). Ответ ровно {ok:true}: ни версии, ни
+        // путей, ни баланса. No-store — пробу нельзя кэшировать: иначе значок «онлайн» по старой копии.
+        if (request.Path == "/health")
+            return request.Method == "GET"
+                ? new PhoneHttpResponse(200, "application/json; charset=utf-8", "{\"ok\":true}", null,
+                    Headers: new[] { ("Cache-Control", "no-store") })
+                : NotAllowed(request);
+
+        if (request.Path == "/sw.js")
+            return request.Method == "GET" ? ServiceWorkerFile() : NotAllowed(request);
 
         // КОРЕНЬ КАЛИТКИ — REACT-ОБОЛОЧКА ПУЛЬТА (S1+S2). Она же дверь: кто ещё не сопряжён,
         // получает оболочку с `authed:false` (экран входа), кто свой — работу. Второго адреса
@@ -1949,6 +2320,46 @@ public sealed class PhoneGate : IDisposable
         if (request.Path == QueueRemovePath)
             return request.Method == "POST" ? QueueRemoveDoor(request) : TaskNotAllowed(request);
 
+        // ДВА ДЕЙСТВИЯ ОЧЕРЕДИ — ВКЛИНИТЬ И ПРАВКА (S3b-UI, контракт t2 §2). Свои адреса по той же
+        // причине, что у D5: общая ветка увела бы имя в движок и сказала бы «вне списка» на верное
+        // действие. Метод сверяется здесь и до входа — словами S3.
+        if (request.Path == QueueSteerPath)
+            return request.Method == "POST" ? QueueSteerDoor(request) : TaskNotAllowed(request);
+
+        if (request.Path == QueueEditPath)
+            return request.Method == "POST" ? QueueEditDoor(request) : TaskNotAllowed(request);
+
+        // ШЕСТАЯ ДВЕРЬ ЧТЕНИЯ — ВЛОЖЕНИЕ СЕССИИ (S3b-UI, контракт t2 §1).
+        //
+        // ⚠️ СТОИТ ДО ОБЩЕЙ ВЕТКИ `/api/`, и это условие верного отказа: общего имени
+        // `session/attachment` в белом списке НЕТ нарочно (F-03, решение капитана §7), поэтому общая
+        // ветка ответила бы `403 вне списка` на верное действие. Свой адрес у двери свой и потому,
+        // что у неё свой кэш, свой предел кадра и своя миниатюра — всё то, что общая ветка обошла бы.
+        //
+        // Метод сверяется ЗДЕСЬ и до входа: у этой двери тело не читается вовсе, а «этот путь
+        // не принимает метод» на месте фотографии человеку ничего не говорит.
+        if (request.Path == PhoneAttachment.Path)
+            return request.Method == "GET" ? AttachmentDoor(request) : TaskNotAllowed(request);
+
+        // ДВЕ ДВЕРИ ЗАПИСИ S6 — ПЕРЕИМЕНОВАНИЯ (ADR-1 проекта).
+        //
+        // ⚠️ СТОЯТ ДО ОБЩЕЙ ВЕТКИ `/api/`, и это условие верного отказа: имён `session/rename`
+        // и `workspace/rename` в белом списке НЕТ нарочно, поэтому общая ветка ответила бы
+        // «вне списка» на верное действие (находка F-13 безопасности). Метод сверяется здесь и до
+        // входа — у двери имя меняется одним полем, и «путь не принимает метод» человеку не говорит ничего.
+        if (request.Path == SessionRenamePath)
+            return request.Method == "POST" ? SessionRenameDoor(request) : TaskNotAllowed(request);
+
+        if (request.Path == WorkspaceRenamePath)
+            return request.Method == "POST" ? WorkspaceRenameDoor(request) : TaskNotAllowed(request);
+
+        // ВОЛНА 8 (6.1): ДВЕ ДВЕРИ АРХИВА — свои адреса по той же причине, что у переименований (F-03):
+        // имён `workspace/archiveSession|unarchiveSession` в белом списке НЕТ нарочно.
+        if (request.Path == SessionArchivePath)
+            return request.Method == "POST" ? SessionArchiveDoor(request, archive: true) : TaskNotAllowed(request);
+
+        if (request.Path == SessionUnarchivePath)
+            return request.Method == "POST" ? SessionArchiveDoor(request, archive: false) : TaskNotAllowed(request);
         if (request.Path.StartsWith("/api/", StringComparison.Ordinal))
         {
             return request.Method == "POST"
@@ -1984,12 +2395,93 @@ public sealed class PhoneGate : IDisposable
     /// <summary>Адрес D5 — убрать один пункт очереди.</summary>
     public const string QueueRemovePath = "/api/phone/queue/remove";
 
+    /// <summary>Адрес D6 — вклинить пункт очереди в ИДУЩИЙ ход (S3b-UI, контракт t2 §2).</summary>
+    public const string QueueSteerPath = "/api/phone/queue/steer";
+
+    /// <summary>Адрес D7 — правка текста пункта очереди (S3b-UI, контракт t2 §2).</summary>
+    public const string QueueEditPath = "/api/phone/queue/edit";
+
+    /// <summary>
+    /// АДРЕС ДВЕРИ ПЕРЕИМЕНОВАНИЯ СЕССИИ (S6, ADR-1).
+    ///
+    /// ⚠️ **СВОЙ АДРЕС, А НЕ ОБЩАЯ ВЕТКА `/api/&lt;имя&gt;`**: имя движка `session/rename`
+    /// в белом списке НЕТ (F-03 `session/attachment`) — общая ветка увела бы его в движок доводами
+    /// телефона, без слов вместо кодов, без журнала и без сброса знания пространств.
+    /// </summary>
+    public const string SessionRenamePath = "/api/phone/session/rename";
+
+    /// <summary>АДРЕС ДВЕРИ ПЕРЕИМЕНОВАНИЯ ПРОСТРАНСТВА (S6, ADR-1) — по той же причине, что у сессии.</summary>
+    public const string WorkspaceRenamePath = "/api/phone/workspace/rename";
+
+    /// <summary>
+    /// АДРЕС ДВЕРИ АРХИВА СЕССИИ (волна 8, 6.1) — свой, как у переименования: `workspace/archiveSession`
+    /// в белом списке НЕТ (F-03), а также у неё своё тело, своё слово отказа и сброс знания пространств.
+    /// </summary>
+    public const string SessionArchivePath = "/api/phone/session/archive";
+
+    /// <summary>АДРЕС ДВЕРИ ВОЗВРАТА ИЗ АРХИВА — undo тоста «Вернуть» (волна 8, 6.1).</summary>
+    public const string SessionUnarchivePath = "/api/phone/session/unarchive";
+
+    /// <summary>
+    /// СРОК ОТВЕТА ДВУХ ДВЕРЕЙ ПЕРЕИМЕНОВАНИЯ — <b>12 с</b>, как у D1/D3/D5 и вложения.
+    ///
+    /// Почему не «сколько нужно»: вызов движка — один (10 с внутри <see cref="EngineRpcClient"/>),
+    /// а остальное — разбор ответа и журнал (единицы миллисекунд).
+    /// </summary>
+    public static readonly TimeSpan RenameDoorTimeout = TimeSpan.FromSeconds(12);
+
+    /// <summary>
+    /// СРОК ОТВЕТА ДВЕРИ ВЛОЖЕНИЯ — <b>12 с</b>, как у D1/D3/D5.
+    ///
+    /// Почему не «сколько нужно»: вызов движка — один (10 с внутри <see cref="EngineRpcClient"/>, замер t2 §1:
+    /// кадр 2,5 МБ — 91 мс), а остальное — сборка ответа и своя миниатюра (единицы миллисекунд).
+    /// 12 с — это «вызов успел + запас», а не второй предел на глаз.
+    /// </summary>
+    public static readonly TimeSpan AttachmentDoorTimeout = TimeSpan.FromSeconds(12);
+
+    /// <summary>
+    /// СКОЛЬКО ЧТЕНИЙ ВЛОЖЕНИЯ ИДЁТ ОДНОВРЕМЕННО — <b>ДВА</b> (модель угроз §4).
+    ///
+    /// Каждое чтение — до 5,6 МБ base64 в памяти, декод кадра и кодирование миниатюры: четыре разом
+    /// (как у очереди) на слабом телефоне — это десятки мегабайт и секунды CPU. Третье получает `429`
+    /// теми же словами, что и «слишком часто».
+    /// </summary>
+    public const int MaxAttachmentReads = 2;
+
+    /// <summary>
+    /// СКОЛЬКО ОТКАЗОВ (404) ВКЛЮЧАЕТ ПАУЗУ — <b>10</b>, и сама пауза — <b>5 минут</b> (модель угроз §4).
+    ///
+    /// Зачем, если id и так подделывать нечего: цена отказа нулевая только до движка — за поддельным
+    /// `sha256:` идёт вызов, и перебор упирается в движок, а не в калитку. Счёт отказов — наш, не
+    /// движковый, и он не различает «чужое» и «нет»: оба дают одно слово и один счёт.
+    /// </summary>
+    public const int AttachmentBlockAfter = 10;
+
+    /// <summary>Пауза после перебора отказов — 5 минут (как окно попыток входа).</summary>
+    public static readonly TimeSpan AttachmentPause = TimeSpan.FromMinutes(5);
+
     /// <summary>Срок ответа D1/D3/D5: один вызов движка (10 с) и сборка (контракт §1.5).</summary>
     public static readonly TimeSpan TaskDoorTimeout = TimeSpan.FromSeconds(12);
 
-    /// <summary>Срок ответа D2: ДВА вызова движка (10 + 10) — поэтому не 15 с общей двери, а 22 (§1.5).</summary>
+    /// <summary>
+    /// Срок ответа D2: ДВА вызова движка (10 + 10) — поэтому не 12 с общей двери, а 22 (§1.5).
+    /// ⚠️ У отправки С ФОТО свой срок — <see cref="NewDoorImageTimeout"/> и <see cref="NewTaskImageLifetime"/>.
+    /// </summary>
     public static readonly TimeSpan NewDoorTimeout = TimeSpan.FromSeconds(22);
 
+    /// <summary>
+    /// СРОК ОТВЕТА D2 С ФОТО — <b>55 с</b> (t12 ADR-3), а не 22.
+    ///
+    /// Почему именно 55: 22 с — это создание (10) + задача (10) + сборка (2); фото добавляют работу
+    /// D1-с-фото (45 − 12 = 33 с). Порядок чисел назван и проверяется: **ответ 55 < защёлка 58**,
+    /// иначе вторая попытка начнётся, пока первая ещё пишет (N-1).
+    /// </summary>
+    public static readonly TimeSpan NewDoorImageTimeout = TimeSpan.FromSeconds(55);
+
+    /// <summary>
+    /// ЗАЩЁЛКА D2 С ФОТО — <b>58 с</b>: срок ответа с запасом 3 с (тот же приём, что 25 с у текстовой D2).
+    /// </summary>
+    public static readonly TimeSpan NewTaskImageLifetime = PhoneTaskLatch.PromptImageLifetime + TimeSpan.FromSeconds(10);
     /// <summary>Срок ответа D4: baseline ≤ 3 с и закрытие потока ДО ответа (контракт §5.4).</summary>
     public static readonly TimeSpan QueueDoorTimeout = TimeSpan.FromSeconds(3.5);
 
@@ -2002,11 +2494,101 @@ public sealed class PhoneGate : IDisposable
     /// <summary>Защёлка «одна отправка в полёте»: D1 — по сессии, D2 — по устройству (§7.2).</summary>
     private readonly PhoneTaskLatch _taskLatch = new();
 
+    /// <summary>
+    /// ВТОРАЯ ЗАЩЁЛКА — ОДНО ФОТО В ПОЛЁТЕ НА ВСЮ КАЛИТКУ (S3b, R-03/DEF-021, контракт t1 §4.5).
+    ///
+    /// **Зачем отдельная, если есть защёлка по сессии.** Защёлка по сессии держит ОДИН разговор;
+    /// а цена фото — не в разговоре, а в машине: 28 МБ тела + декод 20 МБ + нормализация sharp —
+    /// это десятки мегабайт и секунды CPU на запрос. Предела СОЕДИНЕНИЙ у калитки нет (R-03),
+    /// поэтому пять разных сессий с фото съели бы память одновременно. Ключ у второй защёлки
+    /// один на всю калитку (<see cref="PhotoLatchKey"/>): тело одно, и предел тоже один.
+    /// </summary>
+    private readonly PhoneTaskLatch _photoLatch = new();
+
+    /// <summary>
+    /// ТРЕТЬЯ ЗАЩЁЛКА — ОДНО ДЕЙСТВИЕ ОЧЕРЕДИ В ПОЛЁТЕ НА УСТРОЙСТВО (F-1 ревью t11).
+    ///
+    /// **Зачем.** Спека §3 требует у `steer`/`edit` лимиты, а модель §9 называла проверку без кода.
+    /// Дверь правки к тому же на каждый вызов открывает поток `session/control` и ждёт baseline
+    /// (до 3 с) — параллельные правки дают движку нагрузку, которой модель не разрешала. Ключ —
+    /// УСТРОЙСТВО, а не сессия: два телефона — два человека — не должны мешать друг другу, а один
+    /// телефон в двух вкладках — это одно действие.
+    /// </summary>
+    private readonly PhoneQueueActionLatch _queueActions = new();
+
+    /// <summary>Ключ предела одновременных фото — один на всю калитку: фото не про сессию, а про память.</summary>
+    public const string PhotoLatchKey = "prompt-photo";
+
+    /// <summary>
+    /// СКОЛЬКО ЖИВЁТ ЗНАНИЕ ПРЕДЕЛОВ КАРТИНКИ — <b>5 минут</b> (контракт t1 §5). Не «навсегда»:
+    /// пределы меняются настройкой движка, и после её правки дверь должна догнать без перезапуска.
+    /// Сбрасывается ещё и по факту отказа движка на фото (<see cref="ForgetImageLimits"/>).
+    /// </summary>
+    public static readonly TimeSpan ImageLimitsLifetime = TimeSpan.FromMinutes(5);
+
+    /// <summary>Пределы, взятые из проекции движка; <c>null</c> — ещё не спрашивали.</summary>
+    private PhoneImageLimits? _imageLimits;
+
+    /// <summary>Когда пределы взяты — от этих часов считается <see cref="ImageLimitsLifetime"/>.</summary>
+    private DateTimeOffset _imageLimitsAt = DateTimeOffset.MinValue;
+
+    /// <summary>Сказали ли в журнал про запасной набор (ОДНА строка, а не на каждый запрос).</summary>
+    private bool _imageLimitsFallbackLogged;
+
     /// <summary>Карта повторов D2: <c>requestId → sessionId</c> (§3.5).</summary>
     private readonly PhoneNewMap _newMap = new();
 
     /// <summary>Сколько чтений очереди идёт прямо сейчас. Счёт под <c>Interlocked</c>: двери идут из разных ниток.</summary>
     private int _queueReads;
+
+    /// КЭШ ПРОЧИТАННЫХ ВЛОЖЕНИЙ — СВОЙ У КАЖДОЙ КАЛИТКИ, а не общий на процесс.
+    ///
+    /// Почему не статический: ключ записи — сессия + id, а ПРАВО читать даёт пропуск этой калитки
+    /// и её движок. Общий кэш на две панели в одном процессе (такое бывает в прогоне проверки)
+    /// отдавал бы кадр одной панели по запросу другой — «в памяти» значит «у того, кто прочитал».
+    /// Пределы и срок названы числом там же (<see cref="PhoneAttachmentCache"/>).
+    /// </summary>
+    private readonly PhoneAttachmentCache _attachments = new();
+
+    /// <summary>Сколько чтений вложения идёт прямо сейчас — под <c>Interlocked</c>, как и у очереди.</summary>
+    private int _attachmentReads;
+
+    /// <summary>
+    /// НАБЛЮДЕНИЕ ЗА ПЕРЕБОРОМ — ПО УСТРОЙСТВУ И С ОКНОМ (F-2 ревью t10).
+    ///
+    /// **Что было не так.** Счётчик был ОДИН на калитку и без окна: девять отказов за неделю и десятый
+    /// сегодня включали паузу, а второе устройство (или человек, листающий свою старую ленту) упиралось
+    /// в отказ из-за чужого перебора. Модель §4 говорит другое: «больше 10 отказов за 5 мин С УСТРОЙСТВА —
+    /// пауза 5 мин».
+    ///
+    /// **Как теперь.** Отказы считаются ПО УСТРОЙСТВУ (его имя уже даёт `Authorized`) в скользящем окне
+    /// <see cref="AttachmentPause"/>: перед каждой записью протухшие отметки выбрасываются, поэтому
+    /// «10 отказов за 6 минут» паузы не включают. Десятый отказ В окне — пауза тому же устройству на
+    /// 5 минут; счёт обнуляется, чтобы после паузы человек начинал с чистого листа. Отвязка устройства
+    /// снимает и счёт, и паузу (<see cref="ForgetDevice"/>), «отвязать всё» — снимает у всех.
+    /// </summary>
+    private sealed class AttachmentWatch
+    {
+        public List<DateTimeOffset> Refusals { get; } = new();
+
+        public DateTimeOffset PausedAt { get; set; } = DateTimeOffset.MinValue;
+    }
+
+    /// <summary>
+    /// СКОЛЬКО УСТРОЙСТВ ПОМНИМ (число, а не «сколько получится»). Устройства заводятся только
+    /// сопряжением, то есть пропуском; но словарь не должен расти вечно, и предел назван.
+    /// </summary>
+    public const int MaxAttachmentWatches = 64;
+
+    private readonly Dictionary<string, AttachmentWatch> _attachmentWatch = new(StringComparer.Ordinal);
+    /// <summary>
+    /// КАРТА ВРЕМЕНИ ПУНКТОВ — СВОЯ У КАЖДОЙ КАЛИТКИ (в `inbox` времени нет, замер t2 §4).
+    ///
+    /// Наполняют её три пути, и все три — здесь: дверь prompt (свой `requestId`), живая лента
+    /// (`agent/inbox/spliced`) и одно чтение `session/page` при промахе. Подробно —
+    /// <see cref="PhoneQueueTimes"/>.
+    /// </summary>
+    private readonly PhoneQueueTimes _queueTimes = new();
 
     /// <summary>Сколько пунктов очереди отброшено в прошлый раз — по видам, чтобы журнал не повторялся (§9.3).</summary>
     private int _queueDroppedShape = -1;
@@ -2021,7 +2603,15 @@ public sealed class PhoneGate : IDisposable
         || string.Equals(path, NewPath, StringComparison.Ordinal)
         || string.Equals(path, StopPath, StringComparison.Ordinal)
         || string.Equals(path, QueuePath, StringComparison.Ordinal)
-        || string.Equals(path, QueueRemovePath, StringComparison.Ordinal);
+        || string.Equals(path, QueueRemovePath, StringComparison.Ordinal)
+        || string.Equals(path, QueueSteerPath, StringComparison.Ordinal)
+        || string.Equals(path, QueueEditPath, StringComparison.Ordinal)
+        // S6: двери переименований — свои адреса, и слова у них свои (S6 §12 проекта).
+        || string.Equals(path, SessionRenamePath, StringComparison.Ordinal)
+        || string.Equals(path, WorkspaceRenamePath, StringComparison.Ordinal)
+        // ВОЛНА 8 (6.1): двери архива — свои слова S3, как у переименований.
+        || string.Equals(path, SessionArchivePath, StringComparison.Ordinal)
+        || string.Equals(path, SessionUnarchivePath, StringComparison.Ordinal);
 
     /// <summary>
     /// СЛОВА ДВЕРИ S3 — НА ЯЗЫКЕ ТЕЛЕФОНА (<see cref="Loc.TIn"/>), А НЕ ПАНЕЛИ (контракт §0.10).
@@ -2052,9 +2642,13 @@ public sealed class PhoneGate : IDisposable
 
     /// <summary>
     /// РАЗБОР НЕ УДАЛСЯ — <c>400</c> СВОИМ СЛОВОМ ПО ВИДУ БЕДЫ (контракт §2.4, §6.4):
-    /// пустой текст, слишком длинный, плохая сессия, плохой пункт, неразобранное тело.
+    /// пустой текст, слишком длинный, плохая сессия, плохой пункт, неразобранное тело, а с S3b —
+    /// ещё и пять бед фото/режима (§2.5). Каждая — СВОИМ словом: «не тот формат» и «больше предела»
+    /// требуют от человека разных действий, и общая фраза «не принято» была бы ложью о причине.
     /// </summary>
-    private PhoneHttpResponse TaskBadBody(PhoneHttpRequest request, string problem, TimeSpan timeout)
+    private PhoneHttpResponse TaskBadBody(
+        PhoneHttpRequest request, string problem, TimeSpan timeout, PhoneImageLimits? limits = null,
+        long photoBytes = 0)
     {
         return problem switch
         {
@@ -2067,8 +2661,52 @@ public sealed class PhoneGate : IDisposable
             PhoneTaskBody.ProblemSession =>
                 S3Refuse(400, TaskWords(request, nameof(PanelStrings.PhoneTaskBadSession)), timeout),
 
+            // S6: НЕТ ПРОСТРАНСТВА — СВОЁ СЛОВО, и оно же значение строки композера (t2 §2, строка 23).
+            // Не «плохая сессия» и не «не принято»: человеку нужно знать, что выбрать.
+            PhoneTaskBody.ProblemWorkspace =>
+                S3Refuse(400, TaskWords(request, nameof(PanelStrings.PhoneTaskWorkspaceRequired)), timeout),
+
+            PhoneTaskBody.ProblemMode =>
+                S3Refuse(400, TaskWords(request, nameof(PanelStrings.PhoneTaskBadMode)), timeout),
+
+            // БАЙТЫ НЕ КАРТИНКА И НЕ ТОТ ФОРМАТ — ОДНО СЛОВО (ред. 3, ключ №16): человеку действие одно
+            // («выберите другое фото»), а различать «не разобрался base64» и «это HEIC» ему незачем.
+            PhoneTaskBody.ProblemImage or PhoneTaskBody.ProblemImageType =>
+                S3Refuse(400, TaskWords(request, nameof(PanelStrings.PhoneTaskImageBadType)), timeout),
+
+            // БОЛЬШЕ НАШЕГО ПРЕДЕЛА СЕРИИ — СВОЁ СЛОВО С ЧИСЛОМ: «за раз можно до 5 фото».
+            // Одно слово на два случая (6-е фото и массив в одиночном поле `image`): человеку
+            // действие одно — убрать лишние, и различать ему нечего.
+            PhoneTaskBody.ProblemImageCount or PhoneTaskBody.ProblemImageMany =>
+                S3Refuse(
+                    400,
+                    TaskWords(request, nameof(PanelStrings.PhoneTaskImageManyFormat), PhoneTaskBody.MaxImages),
+                    timeout),
+
+
+
+            // ПРЕДЕЛ — ГОТОВОЙ СТРОКОЙ РАЗМЕРА, а не числом: «Фото больше 20,0 МБ» (t2 §8.2).
+            PhoneTaskBody.ProblemImageBig =>
+                S3Refuse(
+                    400,
+                    TaskWords(
+                        request,
+                        nameof(PanelStrings.PhoneTaskImageTooBigFormat),
+                        photoBytes > 0 ? BackupFormat.Size(photoBytes) : (limits ?? PhoneImageLimits.Default).Size()),
+                    timeout),
+
             _ => S3Refuse(400, TaskWords(request, nameof(PanelStrings.PhoneTaskBadRequest)), timeout),
         };
+    }
+
+    /// <summary>Причина молчания движка — на языке ТЕЛЕФОНА (Accept-Language), а не панели (DEF-255 t3).</summary>
+    private static string EngineSilent(PhoneHttpRequest request, PhoneEngineAnswer answer)
+    {
+        var language = Language(request);
+        var body = string.Equals(answer.Body, PanelStrings.PhoneGateNoEngine, StringComparison.Ordinal)
+            ? Loc.TIn(language, nameof(PanelStrings.PhoneGateNoEngine))
+            : answer.Body;
+        return Loc.TIn(language, nameof(PanelStrings.PhoneGateEngineSilentFormat), body);
     }
 
     /// <summary>
@@ -2100,92 +2738,375 @@ public sealed class PhoneGate : IDisposable
     }
 
     /// <summary>
-    /// D1 — <c>POST /api/phone/prompt</c>: поставить задачу в СУЩЕСТВУЮЩУЮ сессию (контракт §2).
+    /// D1 — <c>POST /api/phone/prompt</c>: поставить задачу в СУЩЕСТВУЮЩУЮ сессию (контракт S3 §2,
+    /// расширено S3b — фото и вклинивание).
     ///
-    /// **Одно действие — один вызов движка.** Доводы собирает калитка и ровно те, что в §9.2;
+    /// **Одно действие — один вызов движка.** Доводы собирает калитка и ровно те, что в контракте t1 §6;
     /// <c>requestId</c> идёт в движок КАК ЕСТЬ — на нём держится повтор (движок идемпотентен
     /// по <c>requestId</c>), а лишнее из тела телефона не уходит вовсе.
+    ///
+    /// **Порядок — контракт t1 §2.5:** потолок тела (413, ДО чтения, в <see cref="ReadAsync"/>) →
+    /// чужая дверь (403) → метод (405) → вход (401) → разбор полей (400) → сигнатура/размер (400) →
+    /// защёлка сессии (403) → предел одновременных фото (429) → движок (502).
+    ///
+    /// **Чем дверь с фото отличается от текстовой, и ровно чем:**
+    /// * тело до 28 МиБ (<see cref="MaxPromptBodyBytes"/>) и читается 40 с (<see cref="PromptReadTimeout"/>);
+    /// * срок ответа 45 с (<see cref="PromptImageTimeout"/>) и защёлка 48 с
+    ///   (<see cref="PhoneTaskLatch.PromptImageLifetime"/>);
+    /// * режим <c>steer</c> — «вклиниться в ход», и он ДОХОДИТ до движка как <c>steer</c>;
+    /// * одно фото в полёте НА ВСЮ КАЛИТКУ — второе получает <c>429</c> словами (R-03, DEF-021).
+    /// Без фото всё остаётся прежним: 12 с, защёлка 25 с, предел тела 64 КиБ.
     /// </summary>
     private PhoneHttpResponse PromptDoor(PhoneHttpRequest request)
     {
         if (!Authorized(request, out _))
             return S3Refuse(401, TaskWords(request, nameof(PanelStrings.PhoneTaskUnauthorized)), TaskDoorTimeout);
 
-        var fields = PhoneTaskBody.Parse(request.Body, session: true, request: true, text: true, item: false);
+        // ШАГ 1 — ФОРМА ТЕЛА, БЕЗ ДЕКОДА КАРТИНКИ И БЕЗ ДВИЖКА. Тело, сессия, текст, режим, форма поля
+        // `image` — всё решается по самому телу, и именно поэтому «отказы до действия движок не зовут»
+        // (S3 §2.4) остаётся правдой и с фото: кривое тело не стоит ни одного вызова.
+        var shape = PhoneTaskBody.ParsePromptShape(request.BodyBytes);
 
-        if (!fields.Ok) return TaskBadBody(request, fields.Problem, TaskDoorTimeout);
+        var timeout = shape.HasImage ? PromptImageTimeout : TaskDoorTimeout;
 
+        if (!shape.Ok) return TaskBadBody(request, shape.Problem, timeout);
+
+        // ШАГ 2 — КАРТИНКА, И ТОЛЬКО ТЕПЕРЬ ПРЕДЕЛЫ ДВИЖКА (`session/list`, кэш 5 мин).
+        // Текстовый запрос и любой отказ шага 1 не зовут движок вовсе.
+        PhoneTaskBody.PromptFields fields;
+
+        if (shape.HasImage)
+        {
+            var limits = ImageLimits();
+
+            fields = PhoneTaskBody.ParsePromptImages(request.BodyBytes, shape, limits);
+
+            // ПРЕДЕЛ, КОТОРЫЙ НАЗОВЁТ ОТКАЗ: у серии он СТРОЖЕ движкового (3 МиБ — арифметика тела),
+            // ПРЕДЕЛ, КОТОРЫЙ НАЗОВЁТ ОТКАЗ: он у нас СТРОЖЕ движкового — у серии 3 МиБ
+            // (арифметика тела), у одиночного 4 МиБ (модель §4, F-2 ревью t11).
+            // Слово «фото больше 20,0 МБ» было бы ложью в обоих случаях.
+            var engineCeiling = limits.MaxImageBytes > 0
+                ? limits.MaxImageBytes
+                : PhoneImageLimits.Default.MaxImageBytes;
+
+            var photoCeiling = Math.Min(
+                engineCeiling,
+                shape.ImageCount > 1 ? PhoneTaskBody.SeriesImageBytes : PhoneTaskBody.SingleImageBytes);
+
+            // Отказы картинки (длина base64 / байты / сигнатура / список типов / размер) — здесь же,
+            // до защёлки и до движка: «фото больше» с готовой строкой размера.
+            if (!fields.Ok) return TaskBadBody(request, fields.Problem, timeout, limits, photoCeiling);
+        }
+        else
+        {
+            fields = shape.ToFields();
+        }
         // ЗАЩЁЛКА ПО СЕССИИ: два человека (или две вкладки) в одну сессию — вторая отправка ждёт.
         // Движок зовётся ТОЛЬКО после занятия места, иначе защёлка не значила бы ничего (DEF-072).
-        if (!_taskLatch.TryTake(fields.SessionId, _doors.Clock()))
+        // У двери с фото СВОЙ срок защёлки — 48 с: она сама вправе работать 45 (N-1).
+        var life = fields.HasImage ? PhoneTaskLatch.PromptImageLifetime : (TimeSpan?)null;
+
+        if (!_taskLatch.TryTake(fields.SessionId, _doors.Clock(), life))
         {
             _doors.Log(string.Format(
                 CultureInfo.CurrentCulture, PanelStrings.PhoneTaskLogFormat, "prompt-busy", fields.Text.Length, 0, "busy"));
 
-            return S3Refuse(403, TaskWords(request, nameof(PanelStrings.PhoneTaskBusy)), TaskDoorTimeout);
+            return S3Refuse(403, TaskWords(request, nameof(PanelStrings.PhoneTaskBusy)), timeout);
+        }
+
+        // ОДНО ФОТО В ПОЛЁТЕ НА ВСЮ КАЛИТКУ (R-03, DEF-021): 28 МБ тела + декод + нормализация — это
+        // десятки мегабайт и секунды CPU на запрос, а предела соединений у калитки нет. Второе фото
+        // получает 429 словами и НЕ зовёт движок. Текстовые двери этим не ограничены.
+        var photo = PhotoLatchKey;
+        var photoTaken = !fields.HasImage || _photoLatch.TryTake(photo, _doors.Clock(), PhoneTaskLatch.PromptImageLifetime);
+
+        if (!photoTaken)
+        {
+            _taskLatch.Release(fields.SessionId);
+
+            _doors.Log(string.Format(
+                CultureInfo.CurrentCulture, PanelStrings.PhoneTaskLogFormat, "prompt-photo-busy", fields.Text.Length, 0, "busy"));
+
+            return S3Refuse(429, TaskWords(request, nameof(PanelStrings.PhoneTaskImageBusy)), timeout);
         }
 
         try
         {
             var answer = _doors.Engine(
                 PhoneDecisions.SessionPromptEndpoint,
-                PhoneTaskArguments.Prompt(fields.SessionId, fields.RequestId, fields.Text));
+                PhoneTaskArguments.Prompt(
+                    fields.SessionId, fields.RequestId, fields.Text, fields.Mode, fields.Images));
 
             var outcome = PhoneEngineResult.Read(answer);
 
-            LogTask("prompt", fields.Text.Length, answer, outcome);
+            // ЖУРНАЛ: у фото — свой ключ с числом байт, типом и режимом; значения (base64, имя файла,
+            // тексты, идентификаторы) не пишутся НИКОГДА (контракт t1 §7).
+            if (fields.HasImage)
+                LogImageTask("prompt-image", fields, answer, outcome);
+            else
+                LogTask("prompt", fields.Text.Length, answer, outcome);
 
             if (outcome.SubagentBound)
-                return S3Refuse(403, TaskWords(request, nameof(PanelStrings.PhoneWebSubagentRefused)), TaskDoorTimeout);
+                return S3Refuse(403, TaskWords(request, nameof(PanelStrings.PhoneWebSubagentRefused)), timeout);
 
             if (outcome.SessionGone)
-                return S3Refuse(403, TaskWords(request, nameof(PanelStrings.PhoneTaskSessionGone)), TaskDoorTimeout);
+                return S3Refuse(403, TaskWords(request, nameof(PanelStrings.PhoneTaskSessionGone)), timeout);
 
             if (!outcome.Ok || !outcome.Accepted)
+            {
+                // ДВИЖОК ОТКАЗАЛ ПО ФОТО — предел мог смениться на машине: сбрасываем кэш,
+                // чтобы следующий запрос взял свежие числа (контракт t1 §5).
+                if (fields.HasImage) ForgetImageLimits();
+
+                // МОДЕЛЬ НЕ УМЕЕТ СМОТРЕТЬ КАРТИНКИ — это ОТДЕЛЬНОЕ слово (контракт t1 §0.1): общее
+                // «задача не принята» здесь лгало бы, человеку нужно выбрать другую модель.
+                if (fields.HasImage
+                    && string.Equals(outcome.Reason, PhoneModelNoImagesReason, StringComparison.Ordinal))
+                    return S3Refuse(502, TaskWords(request, nameof(PanelStrings.PhoneTaskModelNoImages)), timeout);
+
+                // ПРИЧИНЫ ПРИЁМА КАРТИНКИ (IMAGE_TOO_LARGE, INVALID_IMAGE, пиксели, сторона) — ОДНО слово
+                // без машинной причины в лицо: человеку делать всё равно одно — другое фото (t2 §2.3 п.18).
+                if (fields.HasImage && outcome.Reason.StartsWith("IMAGE_", StringComparison.Ordinal))
+                    return S3Refuse(502, TaskWords(request, nameof(PanelStrings.PhoneTaskImageNotAccepted)), timeout);
+
                 return S3Refuse(
                     502,
                     TaskWords(request, nameof(PanelStrings.PhoneTaskNotTakenFormat), TaskReason(request, answer)),
-                    TaskDoorTimeout);
+                    timeout);
+            }
 
+            // СВОЁ ВРЕМЯ ПУНКТА: requestId → сейчас. Пункт придёт в очередь с `source.rpcId`,
+            // и только по нему D4 найдёт время (замер t2 §4: id пункта с requestId не связан).
+            _queueTimes.PutRequest(
+                fields.SessionId,
+                fields.RequestId,
+                _doors.Clock().ToUnixTimeMilliseconds(),
+                _doors.Clock());
+
+            // РЕЖИМ ВОЗВРАЩАЕТСЯ ЭХОМ: экран должен знать, вклинились или поставили в очередь (t1 §2.4).
             return S3Json(
                 200,
                 "{\"ok\":true,\"accepted\":true,\"sessionId\":" + Quote(fields.SessionId)
                 + ",\"requestId\":" + Quote(fields.RequestId)
-                + ",\"message\":" + Quote(TaskWords(request, nameof(PanelStrings.PhoneTaskAccepted))) + "}",
-                TaskDoorTimeout);
+                + ",\"mode\":\"" + fields.Mode + "\""
+                // DEF-274 (остаток): человеческое слово «Задача принята.» из ответа убрано — веб его
+                // не показывает, а машине достаточно accepted/sessionId/requestId/mode.
+                + ",\"message\":\"\"}",
+                timeout);
         }
         finally
         {
             _taskLatch.Release(fields.SessionId);
+
+            if (photoTaken && fields.HasImage) _photoLatch.Release(photo);
+        }
+    }
+
+    /// <summary>Причина движка «модель не умеет смотреть картинки» (замер t1 §0.1) — ОДНА строка здесь.</summary>
+    public const string PhoneModelNoImagesReason = "MODEL_DOES_NOT_SUPPORT_IMAGES";
+
+    /// <summary>ЖУРНАЛ ФОТО: длина текста, байты картинки, ТИП по сигнатуре, режим, ответ, исход — БЕЗ ЗНАЧЕНИЙ.</summary>
+    private void LogImageTask(
+        string door, PhoneTaskBody.PromptFields fields, PhoneEngineAnswer answer, PhoneEngineOutcome outcome)
+    {
+        var result = outcome.Code.Length > 0
+            ? outcome.Code
+            : outcome.Ok
+                ? (outcome.Accepted ? "accepted" : "not-accepted")
+                : answer.Status == 0 ? "silent" : "shape";
+
+        _doors.Log(string.Format(
+            CultureInfo.CurrentCulture,
+            PanelStrings.PhoneTaskImageLogFormat,
+            door,
+            fields.Text.Length,
+            fields.ImageBytes,
+            PhoneImageType.Short(fields.ImageType),
+            fields.Mode,
+            answer.Status,
+            result));
+    }
+
+    /// <summary>
+    /// ПРЕДЕЛЫ КАРТИНКИ — ИЗ ДВИЖКА, А НЕ ИЗ ЛИТЕРАЛА (S3b, контракт t1 §5).
+    ///
+    /// **Порядок.** Кэш (5 минут, <see cref="ImageLimitsLifetime"/>) → тот же белый вызов `session/list`,
+    /// которым живёт список разговоров → разбор проекции (<see cref="PhoneImageLimits.Parse"/>);
+    /// проекции нет — запасной набор, равный умолчаниям движка, и ОДНА строка в журнал.
+    ///
+    /// **Почему своим вызовом, а не только из двери списка.** Телефон может отправить фото,
+    /// не открывая список (возврат на экран, перезагрузка) — и дверь не имеет права остаться без пределов.
+    /// Когда список всё-таки читался (`/api/phone/sessions`), пределы обновляются БЕЗПЛАТНО из того же
+    /// ответа (<see cref="RememberImageLimits"/>). Ложный «нет проекции» тоже не беда: запасной набор
+    /// равен умолчаниям движка (замер t1 §5).
+    ///
+    /// ⚠️ Замок держится ТОЛЬКО вокруг полей, а вызов движка идёт БЕЗ него: держать замок на время
+    /// сети значило бы запереть вторую дверь на время первого запроса.
+    /// </summary>
+    public PhoneImageLimits ImageLimits()
+    {
+        var now = _doors.Clock();
+
+        lock (_gate)
+            if (_imageLimits is { } known && now - _imageLimitsAt <= ImageLimitsLifetime)
+                return known;
+
+        var answer = _doors.Engine(PhoneDecisions.SessionListEndpoint, ListArguments);
+        var parsed = answer.Status != 0 ? PhoneImageLimits.Parse(answer.Body) : null;
+
+        if (parsed is null) return FallbackImageLimits();
+
+        Remember(parsed, now);
+
+        return parsed;
+    }
+
+    /// <summary>
+    /// ОБНОВИТЬ ЗНАНИЕ ИЗ УЖЕ ПРОЧИТАННОГО ОТВЕТА СПИСКА — бесплатно, без второго вызова.
+    /// Ответ не той формы — молча ничего: разбирать должен тот, кто вызвал эту дверь, а не помощник.
+    /// </summary>
+    public void RememberImageLimits(string? body)
+    {
+        if (PhoneImageLimits.Parse(body) is { } parsed) Remember(parsed, _doors.Clock());
+    }
+
+    /// <summary>
+    /// ЗАБЫТЬ ПРЕДЕЛЫ — после отказа движка на фото. Следующий запрос возьмёт свежие числа:
+    /// предел могли уменьшить на машине, и тогда дверь обязана отказывать ПО НОВОМУ числу, а не по старому.
+    /// </summary>
+    public void ForgetImageLimits()
+    {
+        lock (_gate)
+        {
+            _imageLimits = null;
+            _imageLimitsAt = DateTimeOffset.MinValue;
+        }
+    }
+
+    /// <summary>Запасной набор — умолчания движка + ОДНА строка в журнал (без значений: только число байт).</summary>
+    private PhoneImageLimits FallbackImageLimits()
+    {
+        var fallback = PhoneImageLimits.Default;
+        var say = false;
+
+        lock (_gate)
+        {
+            if (!_imageLimitsFallbackLogged)
+            {
+                _imageLimitsFallbackLogged = true;
+                say = true;
+            }
+
+            _imageLimits = fallback;
+            _imageLimitsAt = _doors.Clock();
+        }
+
+        if (say)
+            _doors.Log(string.Format(
+                CultureInfo.CurrentCulture,
+                PanelStrings.PhoneImageLimitsFallbackLogFormat,
+                fallback.MaxImageBytes));
+
+        return fallback;
+    }
+
+    private void Remember(PhoneImageLimits limits, DateTimeOffset now)
+    {
+        lock (_gate)
+        {
+            _imageLimits = limits;
+            _imageLimitsAt = now;
+
+            // Движок снова сказал числа — в следующий раз о запасном наборе сказать уже можно:
+            // журнал рассказывает про КАЖДЫЙ переход «нет проекции → запасной», а не один раз за жизнь.
+            if (limits.FromEngine) _imageLimitsFallbackLogged = false;
         }
     }
 
     /// <summary>
-    /// D2 — <c>POST /api/phone/new</c>: создать разговор и поставить в него задачу (контракт §3).
+    /// D2 — <c>POST /api/phone/new</c>: создать разговор и поставить в него задачу (контракт §3;
+    /// S6 — только в выбранном пространстве; t12 — с фото).
     ///
-    /// **ДВА вызова движка** (<c>session/create</c> и <c>session/prompt</c>) — отсюда свой срок 22 с.
-    /// **Папка не выбирается и телефону не показывается:** в доводах создания — пустой <c>request</c>,
-    /// и рабочую папку берёт движок по умолчанию.
+    /// **ДВА вызова движка** (<c>session/create</c> и <c>session/prompt</c>): создание тянет свой срок
+    /// 22 с, а с фото — 55 с (тело до 28 МиБ и работа D1-с-фото).
+    ///
+    /// **Фото идут ТЕМ ЖЕ путём, что в сессии** (t12 ADR-1): тело D2 принимает `images[]` (или старое
+    /// `image`), разбор и пределы — те же функции, что у D1 (<see cref="PhoneTaskBody.ParsePromptImages"/>,
+    /// <see cref="PhoneImageLimits"/>), и снимки уезжают в ТОТ ЖЕ второй вызов <c>session/prompt</c>.
+    /// Второго приёма фото и вторых чисел здесь нет нарочно (K3).
     /// </summary>
     private PhoneHttpResponse NewDoor(PhoneHttpRequest request)
     {
         if (!Authorized(request, out var deviceId))
             return S3Refuse(401, TaskWords(request, nameof(PanelStrings.PhoneTaskUnauthorized)), NewDoorTimeout);
 
-        var fields = PhoneTaskBody.Parse(request.Body, session: false, request: true, text: true, item: false);
+        // ШАГ 1 — ФОРМА ТЕЛА БЕЗ ДЕКОДА. Здесь же — ОБЯЗАТЕЛЬНОЕ ПРОСТРАНСТВО (S6, ADR-5): без него
+        // `400` СЛОВАМИ до движка, и это лекарство от «Без группы»; и текст можно не писать при фото.
+        var shape = PhoneTaskBody.ParseNewShape(request.BodyBytes);
 
-        if (!fields.Ok) return TaskBadBody(request, fields.Problem, NewDoorTimeout);
+        var timeout = shape.HasImage ? NewDoorImageTimeout : NewDoorTimeout;
+
+        if (!shape.Ok) return TaskBadBody(request, shape.Problem, timeout);
+
+        // ШАГ 2 — ФОТО С ПРЕДЕЛАМИ ДВИЖКА. Те же пределы и те же слова, что у D1: своя таблица чисел
+        // для создания разошлась бы с сессией молча.
+        PhoneTaskBody.PromptFields fields;
+
+        if (shape.HasImage)
+        {
+            var limits = ImageLimits();
+
+            fields = PhoneTaskBody.ParsePromptImages(request.BodyBytes, shape, limits);
+
+            var engineCeiling = limits.MaxImageBytes > 0
+                ? limits.MaxImageBytes
+                : PhoneImageLimits.Default.MaxImageBytes;
+
+            var photoCeiling = Math.Min(
+                engineCeiling,
+                shape.ImageCount > 1 ? PhoneTaskBody.SeriesImageBytes : PhoneTaskBody.SingleImageBytes);
+
+            if (!fields.Ok) return TaskBadBody(request, fields.Problem, timeout, limits, photoCeiling);
+        }
+        else
+        {
+            fields = shape.ToFields();
+        }
+
+        // АДРЕС ПРОСТРАНСТВА — отдельным чтением: `PromptShape` — форма ОБЩАЯ с D1, и адреса
+        // пространства в ней нет (у сессии его не бывает).
+        var workspaceId = PhoneTaskBody.NewWorkspace(request.BodyBytes);
+
+        if (workspaceId.Length == 0) return TaskBadBody(request, PhoneTaskBody.ProblemWorkspace, timeout);
 
         // ЗАЩЁЛКА ПО УСТРОЙСТВУ: разговора ещё нет, а два разных `requestId` от двойного нажатия
-        // родили бы ДВА разговора (§3.4, §7.2).
+        // родили бы ДВА разговора (§3.4, §7.2). У отправки с фото СВОЙ срок 58 с — ответ 55 < 58,
+        // иначе вторая попытка началась бы, пока первая ещё пишет (N-1).
         var latch = "phone:" + deviceId;
+        var life = fields.HasImage ? NewTaskImageLifetime : (TimeSpan?)null;
 
-        if (!_taskLatch.TryTake(latch, _doors.Clock()))
+        if (!_taskLatch.TryTake(latch, _doors.Clock(), life))
         {
             _doors.Log(string.Format(
                 CultureInfo.CurrentCulture, PanelStrings.PhoneTaskLogFormat, "new-busy", fields.Text.Length, 0, "busy"));
 
-            return S3Refuse(403, TaskWords(request, nameof(PanelStrings.PhoneTaskBusy)), NewDoorTimeout);
+            return S3Refuse(403, TaskWords(request, nameof(PanelStrings.PhoneTaskBusy)), timeout);
+        }
+
+        // ОДНО ФОТО В ПОЛЁТЕ НА ВСЮ КАЛИТКУ — тот же замок и тот же ключ, что у D1: 28 МиБ тела
+        // и декод — это память машины, а не сессия. Второе получает `429` словами без движка.
+        var photo = PhotoLatchKey;
+        var photoTaken =
+            !fields.HasImage || _photoLatch.TryTake(photo, _doors.Clock(), PhoneTaskLatch.PromptImageLifetime);
+
+        if (!photoTaken)
+        {
+            _taskLatch.Release(latch);
+
+            _doors.Log(string.Format(
+                CultureInfo.CurrentCulture, PanelStrings.PhoneTaskLogFormat, "new-photo-busy", fields.Text.Length, 0, "busy"));
+
+            return S3Refuse(429, TaskWords(request, nameof(PanelStrings.PhoneTaskImageBusy)), timeout);
         }
 
         try
@@ -2194,56 +3115,378 @@ public sealed class PhoneGate : IDisposable
 
             if (!repeated)
             {
-                var created = _doors.Engine(PhoneDecisions.SessionCreateEndpoint, PhoneTaskArguments.Create());
+                var created = _doors.Engine(
+                    PhoneDecisions.SessionCreateEndpoint, PhoneTaskArguments.Create(workspaceId));
                 var createdOutcome = PhoneEngineResult.Read(created);
 
                 LogTask("new-create", 0, created, createdOutcome);
+
+                // ОТКАЗЫ ДВИЖКА НА СОЗДАНИИ — СЛОВАМИ И С ЧЕСТНОЙ СЕРЕДИНОЙ (ADR-5 п. 5).
+                // `workspace/not-found` — пространство исчезло, пока человек выбирал: обнови список.
+                if (string.Equals(createdOutcome.Code, "workspace/not-found", StringComparison.Ordinal))
+                    return S3Refuse(409, TaskWords(request, nameof(PanelStrings.PhoneTaskWorkspaceGone)), timeout);
+
+                // `session/workspace-attach-failed` — РАЗГОВОР ЕСТЬ, а в пространство он не попал.
+                // Сказать «не удалось» значило бы посоветовать создать второй — и человек создал бы.
+                if (string.Equals(createdOutcome.Code, "session/workspace-attach-failed", StringComparison.Ordinal))
+                    return S3Refuse(502, TaskWords(request, nameof(PanelStrings.PhoneTaskAttachFailed)), timeout);
 
                 if (!createdOutcome.Ok || !PhoneTaskBody.ValidId(createdOutcome.SessionId))
                     return S3Refuse(
                         502,
                         TaskWords(request, nameof(PanelStrings.PhoneTaskNewFailedFormat), TaskReason(request, created)),
-                        NewDoorTimeout);
-
+                        timeout);
                 sessionId = createdOutcome.SessionId;
+
+                // ЧЛЕНСТВО ИЗМЕНИЛОСЬ — ЗНАНИЕ ПРОСТРАНСТВ СБРАСЫВАЕТСЯ ЗДЕСЬ ЖЕ (ADR-2): иначе новая
+                // сессия до 30 с не появилась бы в своей группе (K5).
+                ForgetWorkspace();
 
                 // ЗАПИСЬ СРАЗУ ПОСЛЕ СОЗДАНИЯ, ДО ЗАДАЧИ: если задача не принялась, повтор обязан
                 // уйти в ЭТОТ разговор, а не создать второй (§3.4).
                 _newMap.Put(fields.RequestId, sessionId, _doors.Clock());
             }
 
+            // СНИМКИ УХОДЯТ ТЕМ ЖЕ ПУТЁМ, ЧТО В СЕССИИ (t12): та же функция доводов, тот же порядок
+            // «текст, затем фото по порядку». Без фото строка доводов БАЙТ В БАЙТ прежняя.
             var answer = _doors.Engine(
                 PhoneDecisions.SessionPromptEndpoint,
-                PhoneTaskArguments.Prompt(sessionId, fields.RequestId, fields.Text));
+                PhoneTaskArguments.Prompt(
+                    sessionId, fields.RequestId, fields.Text, PhoneTaskBody.QueueMode, fields.Images));
 
             var outcome = PhoneEngineResult.Read(answer);
 
-            LogTask("new-prompt", fields.Text.Length, answer, outcome);
+            // ЖУРНАЛ: у фото — свой ключ с числом байт и типом; значения (base64, имя файла, тексты,
+            // идентификаторы) не пишутся НИКОГДА (t1 §7).
+            if (fields.HasImage)
+                LogImageTask("new-prompt-image", fields, answer, outcome);
+            else
+                LogTask("new-prompt", fields.Text.Length, answer, outcome);
 
             if (outcome.SubagentBound)
-                return S3Refuse(403, TaskWords(request, nameof(PanelStrings.PhoneWebSubagentRefused)), NewDoorTimeout);
+                return S3Refuse(403, TaskWords(request, nameof(PanelStrings.PhoneWebSubagentRefused)), timeout);
 
             if (outcome.SessionGone)
-                return S3Refuse(403, TaskWords(request, nameof(PanelStrings.PhoneTaskSessionGone)), NewDoorTimeout);
+                return S3Refuse(403, TaskWords(request, nameof(PanelStrings.PhoneTaskSessionGone)), timeout);
 
             if (!outcome.Ok || !outcome.Accepted)
+            {
+                // ДВИЖОК ОТКАЗАЛ ПО ФОТО — предел мог смениться на машине: сбрасываем кэш,
+                // чтобы следующий запрос взял свежие числа (то же правило, что у D1).
+                if (fields.HasImage) ForgetImageLimits();
+
+                // МОДЕЛЬ НЕ УМЕЕТ СМОТРЕТЬ КАРТИНКИ — ОТДЕЛЬНОЕ слово (t12 §6).
+                if (fields.HasImage
+                    && string.Equals(outcome.Reason, PhoneModelNoImagesReason, StringComparison.Ordinal))
+                    return S3Refuse(502, TaskWords(request, nameof(PanelStrings.PhoneTaskModelNoImages)), timeout);
+
+                // ПРИЧИНЫ ПРИЁМА КАРТИНКИ (IMAGE_*) — ОДНО слово «фото не принято».
+                if (fields.HasImage && outcome.Reason.StartsWith("IMAGE_", StringComparison.Ordinal))
+                    return S3Refuse(502, TaskWords(request, nameof(PanelStrings.PhoneTaskImageNotAccepted)), timeout);
+
+                // РАЗГОВОР УЖЕ СОЗДАН, А ЗАДАЧА НЕ ПРИНЯТА — СВОЁ СЛОВО (t12, K4): «не удалось создать»
+                // здесь значило бы «создайте ещё раз», и человек создал бы второй разговор.
+                if (!repeated)
+                    return S3Refuse(
+                        502,
+                        TaskWords(request, nameof(PanelStrings.PhoneTaskNewNotTakenFormat), TaskReason(request, answer)),
+                        timeout);
+
                 return S3Refuse(
                     502,
                     TaskWords(request, nameof(PanelStrings.PhoneTaskNotTakenFormat), TaskReason(request, answer)),
-                    NewDoorTimeout);
-
+                    timeout);
+            }
             return S3Json(
                 200,
                 "{\"ok\":true,\"accepted\":true,\"sessionId\":" + Quote(sessionId)
                 + ",\"requestId\":" + Quote(fields.RequestId)
                 + ",\"repeated\":" + (repeated ? "true" : "false")
                 + ",\"message\":" + Quote(TaskWords(request, nameof(PanelStrings.PhoneTaskNewAccepted))) + "}",
-                NewDoorTimeout);
+                timeout);
+        }
+        finally
+        {
+            _taskLatch.Release(latch);
+
+            if (photoTaken && fields.HasImage) _photoLatch.Release(photo);
+        }
+    }
+
+    /// <summary>
+    /// S6 — <c>POST /api/phone/session/rename</c>: переименовать сессию (карандаш в шапке).
+    ///
+    /// **Одно действие — одно поведение (K3).** Имя движка `session/rename` в белом списке НЕТ:
+    /// дверь сама разбирает два поля, сама нормализует имя, сама говорит СЛОВАМИ вместо кодов
+    /// движка и сама пишет в журнал длину и исход.
+    ///
+    /// **Отказы — до движка:** 400 (тело/адрес/пустое/длиннее 40), 401 (нет входа), 403
+    /// (подчинённая — её ведёт родитель, и телефон их не показывает), 405 (метод — в `Route`),
+    /// 429 (второе действие того же устройства в полёте).
+    /// </summary>
+    private PhoneHttpResponse SessionRenameDoor(PhoneHttpRequest request)
+    {
+        if (!Authorized(request, out var deviceId))
+            return S3Refuse(401, TaskWords(request, nameof(PanelStrings.PhoneTaskUnauthorized)), RenameDoorTimeout);
+
+        var fields = PhoneRename.Read(request.Body, PhoneTaskBody.SessionField, PhoneRename.MaxSessionTitle);
+
+        if (!fields.Ok)
+            return RenameBadBody(request, fields.Problem, PhoneRename.MaxSessionTitle, nameof(PanelStrings.PhoneTaskBadSession));
+
+        // ЗАЩЁЛКА ПО УСТРОЙСТВУ: `session/rename` дописывает событие в журнал сессии, и двойное
+        // нажатие оставило бы там два (ADR-1). Второе действие — 429 словами, движок не зван.
+        var latch = "rename:" + deviceId;
+
+        if (!_taskLatch.TryTake(latch, _doors.Clock()))
+        {
+            LogRename("session", fields.Title.Length, 0, "busy");
+
+            return S3Refuse(429, TaskWords(request, nameof(PanelStrings.PhoneRenameBusy)), RenameDoorTimeout);
+        }
+
+        try
+        {
+            // ПОДЧИНЁННАЯ — 403 СЛОВАМИ: её имя живёт в родителе, и телефон её не показывает.
+            // Источник истины — индекс последнего `session/list`; нет индекса или сессии в нём —
+            // отказа нет (это вежливость, а не защита — F-12 безопасности).
+            if (Sessions().TryRoot(fields.Id, out _, out var subagent) && subagent)
+                return S3Refuse(403, TaskWords(request, nameof(PanelStrings.PhoneRenameSubagent)), RenameDoorTimeout);
+
+            var answer = _doors.Engine(
+                PhoneDecisions.SessionRenameEndpoint,
+                PhoneTaskArguments.Rename(PhoneTaskBody.SessionField, fields.Id, fields.Title));
+
+            return RenameAnswer(request, "session", answer, PhoneRenameOutcome.Read(answer), fields.Title, string.Empty);
         }
         finally
         {
             _taskLatch.Release(latch);
         }
+    }
+
+    /// <summary>
+    /// S6 — <c>POST /api/phone/workspace/rename</c>: переименовать рабочее пространство
+    /// («⋮» → «Переименовать»).
+    ///
+    /// **Нормализация — наша, и это единственная защита вида:** движок для `workspace/rename` делает
+    /// только `trim()` (а для имён сессий — нормализует сам). Перечень семейств — в
+    /// <see cref="PhoneRename.Normalize"/>.
+    ///
+    /// **Успех СБРАСЫВАЕТ знание пространств:** иначе телефон до 30 с показывал бы старое имя (K5).
+    /// </summary>
+    private PhoneHttpResponse WorkspaceRenameDoor(PhoneHttpRequest request)
+    {
+        if (!Authorized(request, out var deviceId))
+            return S3Refuse(401, TaskWords(request, nameof(PanelStrings.PhoneTaskUnauthorized)), RenameDoorTimeout);
+
+        var fields = PhoneRename.Read(request.Body, PhoneTaskBody.WorkspaceField, PhoneRename.MaxWorkspaceTitle);
+
+        if (!fields.Ok)
+            return RenameBadBody(request, fields.Problem, PhoneRename.MaxWorkspaceTitle, nameof(PanelStrings.PhoneTaskBadRequest));
+
+        var latch = "wrename:" + deviceId;
+
+        if (!_taskLatch.TryTake(latch, _doors.Clock()))
+        {
+            LogRename("workspace", fields.Title.Length, 0, "busy");
+
+            return S3Refuse(429, TaskWords(request, nameof(PanelStrings.PhoneRenameBusy)), RenameDoorTimeout);
+        }
+
+        try
+        {
+            var answer = _doors.Engine(
+                PhoneDecisions.WorkspaceRenameEndpoint,
+                PhoneTaskArguments.Rename(PhoneTaskBody.WorkspaceField, fields.Id, fields.Title));
+
+            var outcome = PhoneRenameOutcome.Read(answer);
+
+            if (outcome.Ok) ForgetWorkspace();
+
+            return RenameAnswer(request, "workspace", answer, outcome, fields.Title, fields.Id);
+        }
+        finally
+        {
+            _taskLatch.Release(latch);
+        }
+    }
+
+    /// <summary>
+    /// РАЗБОР ИМЕНИ НЕ УДАЛСЯ — 400 СВОИМ СЛОВОМ ПО ВИДУ БЕДЫ (и до движка).
+    ///
+    /// Пустое имя и слишком длинное просят РАЗНОГО, и общее «не принято» было бы ложью о причине
+    /// (§12 проекта; DEF-071: молчаливая обрезка не наша привычка).
+    /// </summary>
+    private PhoneHttpResponse RenameBadBody(PhoneHttpRequest request, string problem, int limit, string badIdKey)
+    {
+        return problem switch
+        {
+            PhoneRename.ProblemEmpty =>
+                S3Refuse(400, TaskWords(request, nameof(PanelStrings.PhoneRenameEmpty)), RenameDoorTimeout),
+
+            PhoneRename.ProblemLong =>
+                S3Refuse(400, TaskWords(request, nameof(PanelStrings.PhoneRenameTooLongFormat), limit), RenameDoorTimeout),
+
+            PhoneRename.ProblemId =>
+                S3Refuse(400, TaskWords(request, badIdKey), RenameDoorTimeout),
+
+            _ => S3Refuse(400, TaskWords(request, nameof(PanelStrings.PhoneTaskBadRequest)), RenameDoorTimeout),
+        };
+    }
+
+    /// <summary>
+    /// ОТВЕТ ДВУХ ДВЕРЕЙ ПЕРЕИМЕНОВАНИЯ — ОДНИМ МЕСТОМ: журнал без значений, слова вместо кодов.
+    ///
+    /// **`cut` СЧИТАЕТСЯ ДО МАСКИ (F-05):** маска меняет `~` и `***`, а не длину у движка; считай её
+    /// после маски — и любое имя со своим каталогом сказало бы «движок укоротил», чего не было.
+    /// </summary>
+    private PhoneHttpResponse RenameAnswer(
+        PhoneHttpRequest request,
+        string door,
+        PhoneEngineAnswer answer,
+        PhoneRenameOutcome outcome,
+        string normalized,
+        string workspaceId)
+    {
+        LogRename(
+            door,
+            normalized.Length,
+            answer.Status,
+            outcome.Ok ? "ok" : (outcome.Code.Length > 0 ? outcome.Code : "unreadable"));
+
+        if (!outcome.Ok)
+        {
+            if (outcome.TitleInvalid || outcome.BadName)
+                return S3Refuse(400, TaskWords(request, nameof(PanelStrings.PhoneRenameEmpty)), RenameDoorTimeout);
+
+            if (outcome.SessionGone)
+                return S3Refuse(404, TaskWords(request, nameof(PanelStrings.PhoneRenameSessionGone)), RenameDoorTimeout);
+
+            if (outcome.WorkspaceGone)
+                return S3Refuse(404, TaskWords(request, nameof(PanelStrings.PhoneRenameWorkspaceGone)), RenameDoorTimeout);
+
+            if (outcome.NameConflict)
+                return S3Refuse(409, TaskWords(request, nameof(PanelStrings.PhoneRenameTaken)), RenameDoorTimeout);
+
+            return S3Refuse(
+                502,
+                TaskWords(request, nameof(PanelStrings.PhoneRenameFailedFormat), TaskReason(request, answer)),
+                RenameDoorTimeout);
+        }
+
+        // ПРИНЯТОЕ ИМЯ — И ОНО ЖЕ ПОД МАСКОЙ НА ПОКАЗ: имя приходит от человека и может содержать его
+        // каталог; `cut` при этом уже посчитан по СЫРОМУ принятому имени.
+        var cut = !string.Equals(outcome.Title, normalized, StringComparison.Ordinal);
+
+        var body = "{\"ok\":true,\"title\":" + Quote(PhoneMasks.Mask(outcome.Title))
+            + (workspaceId.Length > 0 ? ",\"workspaceId\":" + Quote(workspaceId) : string.Empty)
+            + ",\"cut\":" + (cut ? "true" : "false") + "}";
+
+        return S3Json(200, body, RenameDoorTimeout);
+    }
+
+    /// <summary>
+    /// ЖУРНАЛ ПЕРЕИМЕНОВАНИЯ — ДЛИНА, ОТВЕТ И ИСХОД; НИ ИМЕНИ, НИ АДРЕСА (S6 §13 проекта).
+    ///
+    /// Проверяется тестом, который ПАДАЕТ, если в строке появится имя: журнал читают люди,
+    /// а имя — данные владельца (и единственное, что в этой двери вообще есть от него).
+    /// </summary>
+    private void LogRename(string door, int length, int status, string result)
+    {
+        _doors.Log(string.Format(
+            CultureInfo.CurrentCulture, PanelStrings.PhoneRenameLogFormat, door, length, status, result));
+    }
+
+    /// <summary>
+    /// ВОЛНА 8 (6.1) — <c>POST /api/phone/session/archive</c> и <c>/api/phone/session/unarchive</c>:
+    /// строка списка в архив и возврат из него (undo тоста «Вернуть»).
+    ///
+    /// **Одно действие — одно поведение (K3).** Имена движка `workspace/archiveSession|unarchiveSession`
+    /// в белом списке НЕ стоят: их открывают ТОЛЬКО двери (правило F-03, как у переименований). Свой
+    /// адрес, своя форма (`sessionId`), слова вместо кодов движка, журнал без id и без названия, и успех
+    /// СБРАСЫВАЕТ знание пространств — иначе список до 30 с показывал бы архивную строку.
+    ///
+    /// **Ход не останавливается молча:** `stopActivity` не ставится. Идущая сессия получает
+    /// `workspace/session-active` — 409 словами; сначала человек останавливает работу, потом архивирует.
+    /// **Отказы до движка:** 400 (тело/адрес), 401 (нет входа), 403 (подчинённая), 405 (метод — в Route),
+    /// 429 (второе действие того же устройства в полёте).
+    /// </summary>
+    private PhoneHttpResponse SessionArchiveDoor(PhoneHttpRequest request, bool archive)
+    {
+        if (!Authorized(request, out var deviceId))
+            return S3Refuse(401, TaskWords(request, nameof(PanelStrings.PhoneTaskUnauthorized)), RenameDoorTimeout);
+
+        var fields = PhoneArchiveBody.Read(request.Body);
+
+        if (!fields.Ok)
+            return S3Refuse(400, TaskWords(request, nameof(PanelStrings.PhoneTaskBadSession)), RenameDoorTimeout);
+
+        // ЗАЩЁЛКА ПО УСТРОЙСТВУ: одно действие устройства в полёте (как у переименований). Архив и возврат
+        // делят одну защёлку: иначе возврат мог бы обогнать архив и оставить человека с неверным списком.
+        var latch = "archive:" + deviceId;
+
+        if (!_taskLatch.TryTake(latch, _doors.Clock()))
+        {
+            LogArchive(archive, 0, "busy");
+
+            return S3Refuse(429, TaskWords(request, nameof(PanelStrings.PhoneArchiveBusy)), RenameDoorTimeout);
+        }
+
+        try
+        {
+            // ПОДЧИНЁННАЯ — 403 СЛОВАМИ (как у переименования): её ведёт родитель, телефон её не показывает.
+            if (archive && Sessions().TryRoot(fields.Id, out _, out var subagent) && subagent)
+                return S3Refuse(403, TaskWords(request, nameof(PanelStrings.PhoneRenameSubagent)), RenameDoorTimeout);
+
+            var answer = _doors.Engine(
+                archive ? PhoneDecisions.SessionArchiveEndpoint : PhoneDecisions.SessionUnarchiveEndpoint,
+                PhoneTaskArguments.Archive(fields.Id));
+            var outcome = PhoneArchiveOutcome.Read(answer);
+
+            LogArchive(archive, answer.Status, outcome.Ok ? "ok" : (outcome.Code.Length > 0 ? outcome.Code : "unreadable"));
+
+            if (!outcome.Ok)
+            {
+                var goneKey = archive
+                    ? nameof(PanelStrings.PhoneArchiveSessionGone)
+                    : nameof(PanelStrings.PhoneUnarchiveSessionGone);
+                var failedKey = archive
+                    ? nameof(PanelStrings.PhoneArchiveFailedFormat)
+                    : nameof(PanelStrings.PhoneUnarchiveFailedFormat);
+
+                if (outcome.SessionGone)
+                    return S3Refuse(404, TaskWords(request, goneKey), RenameDoorTimeout);
+
+                if (outcome.Active)
+                    return S3Refuse(409, TaskWords(request, nameof(PanelStrings.PhoneArchiveActive)), RenameDoorTimeout);
+
+                return S3Refuse(
+                    502, TaskWords(request, failedKey, TaskReason(request, answer)), RenameDoorTimeout);
+            }
+
+            // УСПЕХ СБРАСЫВАЕТ ЗНАНИЕ ПРОСТРАНСТВ: следующий список перечитает архивный набор движка.
+            ForgetWorkspace();
+
+            return S3Json(200, "{\"ok\":true}", RenameDoorTimeout);
+        }
+        finally
+        {
+            _taskLatch.Release(latch);
+        }
+    }
+
+    /// <summary>
+    /// ЖУРНАЛ АРХИВА — ДЕЙСТВИЕ, ОТВЕТ И ИСХОД; НИ АДРЕСА, НИ НАЗВАНИЯ (S6 §13 проекта; как у переименований).
+    /// </summary>
+    private void LogArchive(bool archive, int status, string result)
+    {
+        _doors.Log(string.Format(
+            CultureInfo.CurrentCulture,
+            PanelStrings.PhoneArchiveLogFormat,
+            archive ? "archive" : "unarchive",
+            status,
+            result));
     }
 
     /// <summary>
@@ -2414,7 +3657,39 @@ public sealed class PhoneGate : IDisposable
             return S3Json(502, Words(language, nameof(PanelStrings.PhoneQueueUnreadable), 502), QueueDoorTimeout);
         }
 
-        var view = PhoneQueue.Read(baseline, sessionId, Loc.TIn(language, nameof(PanelStrings.PhoneQueueNoLive)));
+        // ВРЕМЯ ПУНКТОВ: карта калитки → одно чтение `session/page` при промахе (замер t2 §4).
+        var queueClock = QueueClock(sessionId);
+        var noLive = Loc.TIn(language, nameof(PanelStrings.PhoneQueueNoLive));
+
+        var view = PhoneQueue.Read(baseline, sessionId, noLive, PhoneQueue.MaxBytes, queueClock);
+
+        if (view.Ok && view.Unknown.Count > 0 && view.AsOfSeq > 0
+            && _queueTimes.TryTakePage(sessionId, _doors.Clock()))
+        {
+            var page = _doors.Engine(
+                PhoneDecisions.SessionPageEndpoint, PhoneQueue.PageArguments(sessionId, view.AsOfSeq));
+
+            var moments = PhoneQueue.PageTimes(page.Ok ? page.Body : null);
+
+            if (moments.Count > 0)
+            {
+                foreach (var moment in moments)
+                    _queueTimes.PutItems(sessionId, new[] { moment.Id }, moment.At, _doors.Clock());
+
+                // ПЕРЕСОБРАТЬ: ТО ЖЕ baseline, другой ответ — второго похода в движок нет.
+                view = PhoneQueue.Read(baseline, sessionId, noLive, PhoneQueue.MaxBytes, queueClock);
+            }
+        }
+
+        // НЕ НАШЛИ — НАЗЫВАЕМ ЧИСЛОМ, А НЕ ВЫДУМЫВАЕМ ВРЕМЯ.
+        if (view.Ok && view.Unknown.Count > 0)
+        {
+            _doors.Log(string.Format(
+                CultureInfo.CurrentCulture,
+                PanelStrings.PhoneQueueTimeLogFormat,
+                view.Unknown.Count,
+                view.Total));
+        }
 
         if (!view.Ok)
         {
@@ -2515,6 +3790,773 @@ public sealed class PhoneGate : IDisposable
     }
 
     /// <summary>
+    /// D6 — <c>POST /api/phone/queue/steer</c>: вклинить пункт в ИДУЩИЙ ход (S3b-UI, контракт t2 §2).
+    ///
+    /// **Одно действие — один вызов движка**, доводы как у D5 (<c>sessionId</c>, <c>itemId</c>,
+    /// <c>action.kind=steer</c>). Пункт ПЕРЕЕЗЖАЕТ из next-turn в next-step с тем же id (замер t2 §2):
+    /// телефон увидит это, перечитав очередь (2 → 1).
+    ///
+    /// **Три исхода, и все три — словами:**
+    /// * принято — <code>200 state:"steered"</code> без человеческого слова (`message` пустой:
+    ///   DEF-274, остаток; веб его не показывает, состояние читается по `state`);
+    /// * <c>session/steer-unavailable</c> — <b>409</b> словами `PhoneTaskNotTakenFormat`: ход уже не
+    ///   принимает вклинивание (так отвечает и спящий ход, и повтор — замер t2 §2). Это НЕ 502:
+    ///   движок ответил, и ответ осмысленный — повторять бессмысленно, надо дождаться хода;
+    /// * <c>session/queue-item-not-found</c> — <c>200 gone</c>, как у D5: пункта уже нет, а человек
+    ///   хотел, чтобы он ушёл в работу, — самое близкое честное «сделано».
+    /// </summary>
+    private PhoneHttpResponse QueueSteerDoor(PhoneHttpRequest request)
+    {
+        if (!Authorized(request, out var deviceId))
+            return S3Refuse(401, TaskWords(request, nameof(PanelStrings.PhoneTaskUnauthorized)), TaskDoorTimeout);
+
+        var fields = PhoneTaskBody.Parse(request.Body, session: true, request: false, text: false, item: true);
+
+        if (!fields.Ok) return TaskBadBody(request, fields.Problem, TaskDoorTimeout);
+
+        return QueueAction(request, deviceId, "steer", () =>
+        {
+            var answer = _doors.Engine(
+                PhoneDecisions.SessionQueueEndpoint, PhoneTaskArguments.SteerAction(fields.SessionId, fields.ItemId));
+
+            var outcome = PhoneEngineResult.Read(answer);
+
+            LogTask("steer", 0, answer, outcome);
+
+            if (outcome.ItemGone)
+                return S3Json(
+                    200,
+                    "{\"ok\":true,\"state\":\"gone\",\"message\":"
+                    + Quote(TaskWords(request, nameof(PanelStrings.PhoneQueueAlreadyGone))) + "}",
+                    TaskDoorTimeout);
+
+            if (outcome.SubagentBound)
+                return S3Refuse(
+                    403, TaskWords(request, nameof(PanelStrings.PhoneWebSubagentRefused)), TaskDoorTimeout);
+
+            // СЕССИИ БОЛЬШЕ НЕТ — 403 СЛОВОМ D1/D2 (N-1 ревью t11), а не «не принято»: повторять нечего.
+            if (outcome.SessionGone)
+                return S3Refuse(
+                    403, TaskWords(request, nameof(PanelStrings.PhoneTaskSessionGone)), TaskDoorTimeout);
+
+            if (outcome.Ok && outcome.Accepted)
+                return S3Json(
+                    200,
+                    // DEF-274 (остаток): слово из ответа убрано; состояние — машиночитаемое `state`.
+                    "{\"ok\":true,\"state\":\"steered\",\"message\":\"\"}",
+                    TaskDoorTimeout);
+
+            // ДВИЖОК ОТВЕТИЛ ОТКАЗОМ (steer-unavailable и подобное) — 409 СЛОВАМИ.
+            if (outcome.Code.Length > 0)
+                return S3Refuse(
+                    409,
+                    TaskWords(
+                        request, nameof(PanelStrings.PhoneTaskNotTakenFormat), TaskReason(request, answer)),
+                    TaskDoorTimeout);
+
+            return S3Refuse(
+                502,
+                TaskWords(request, nameof(PanelStrings.PhoneTaskNotTakenFormat), TaskReason(request, answer)),
+                TaskDoorTimeout);
+        });
+    }
+
+    /// <summary>
+    /// ОДНО ДЕЙСТВИЕ ОЧЕРЕДИ В ПОЛЁТЕ НА УСТРОЙСТВО (F-1 ревью t11): защёлка берётся здесь, снимается
+    /// в `finally` — она не переживает дверь, чем бы та ни кончилась (исключение, отказ, успех).
+    ///
+    /// Второе действие того же устройства получает <c>429</c> СУЩЕСТВУЮЩИМ словом
+    /// `PhoneQueueBusy` («слишком часто, подождите»): своих слов ремонт не заводит. В журнал идёт
+    /// `<дверь>-busy` с нулевой длиной — как у прежних защёлок D1/D2.
+    /// </summary>
+    private PhoneHttpResponse QueueAction(
+        PhoneHttpRequest request, string deviceId, string door, Func<PhoneHttpResponse> action)
+    {
+        if (!_queueActions.TryTake(deviceId, _doors.Clock()))
+        {
+            _doors.Log(string.Format(
+                CultureInfo.CurrentCulture, PanelStrings.PhoneTaskLogFormat, door + "-busy", 0, 0, "busy"));
+
+            return S3Refuse(429, TaskWords(request, nameof(PanelStrings.PhoneQueueBusy)), TaskDoorTimeout);
+        }
+
+        try
+        {
+            return action();
+        }
+        finally
+        {
+            _queueActions.Release(deviceId);
+        }
+    }
+
+    /// <summary>
+    /// D7 — <c>POST /api/phone/queue/edit</c>: ПРАВКА ПУНКТА ОЧЕРЕДИ (S3b-UI, вариант B).
+    ///
+    /// **Текстовый пункт — как было:** <c>session/updateQueue action.kind=edit</c> одним текстовым
+    /// блоком; id и время пункта не меняются.
+    ///
+    /// **ФОТО-ПУНКТ ПЕРЕСОЗДАЁТСЯ, и это решение владельца (вариант B).** Замер t2 §2: `edit`
+    /// принимает ТОЛЬКО текст и ЗАМЕНЯЕТ содержимое целиком — 6 блоков (5 фото) стали 1 текст и 0 фото.
+    /// Поэтому порядок здесь — часть честности:
+    ///   1. читаем ПОЛНЫЕ кадры пункта дверью <c>session/attachment</c> (той же, что отдаёт их телефону);
+    ///   2. один <c>session/prompt</c> с новым текстом и ТЕМИ ЖЕ фото в режиме <c>queue</c> — движок
+    ///      ставит новый пункт со своим id и своим временем (<see cref="PhoneQueueTimes.PutRequest"/>);
+    ///   3. только ПОСЛЕ успеха убираем старый пункт (<c>updateQueue remove</c>).
+    ///
+    /// Отказ prompt — старый пункт ОСТАЁТСЯ, уборки нет, ответ называет причину словами t2
+    /// (<see cref="PanelStrings.PhoneQueueEditPhotoFailedFormat"/>). Не прочитался кадр — тоже без
+    /// prompt и без уборки, слово <see cref="PanelStrings.PhoneQueueEditPhotoUnreadable"/>. Новый пункт
+    /// встал, а старый убрать не удалось — честный частичный исход
+    /// (<see cref="PanelStrings.PhoneQueueEditPhotoTwoItems"/>).
+    ///
+    /// **Пределы и сроки не расширены:** тело двери — те же 64 КиБ (сюда фото не приходят), срок —
+    /// <see cref="TaskDoorTimeout"/>; в движок уходит серия по действующему правилу (≤5 фото, каждое
+    /// ≤3 МиБ в серии / ≤4 МиБ одиночное — <see cref="PhoneTaskBody.SeriesImageBytes"/>), а кадр
+    /// сверх правила УЖИМАЕТСЯ (<see cref="PhoneAttachment.FitForSend"/>), а не теряется.
+    /// </summary>
+    private PhoneHttpResponse QueueEditDoor(PhoneHttpRequest request)
+    {
+        if (!Authorized(request, out var deviceId))
+            return S3Refuse(401, TaskWords(request, nameof(PanelStrings.PhoneTaskUnauthorized)), TaskDoorTimeout);
+
+        // ТЕКСТ ОБЯЗАТЕЛЕН: правка пустым текстом не правит ничего, а движок отверг бы её
+        // своим `gateway/bad-request` — свой отказ с готовыми словами лучше.
+        var fields = PhoneTaskBody.Parse(request.Body, session: true, request: false, text: true, item: true);
+
+        if (!fields.Ok) return TaskBadBody(request, fields.Problem, TaskDoorTimeout);
+
+        return QueueAction(request, deviceId, "edit", () =>
+        {
+            var baseline = QueueBaselineNow(fields.SessionId);
+
+            if (baseline is null)
+            {
+                _doors.Log(string.Format(
+                    CultureInfo.CurrentCulture, PanelStrings.PhoneListFailedLogFormat, "queue-baseline"));
+
+                return S3Refuse(
+                    502, TaskWords(request, nameof(PanelStrings.PhoneQueueUnreadable)), TaskDoorTimeout);
+            }
+
+            // ПУНКТА НЕТ — «уже нет» тем же успехом, что у D5 (сохранять нечего).
+            if (!PhoneQueue.ItemPhotos(baseline, fields.SessionId, fields.ItemId, out var photos))
+                return S3Json(
+                    200,
+                    "{\"ok\":true,\"state\":\"gone\",\"message\":"
+                    + Quote(TaskWords(request, nameof(PanelStrings.PhoneQueueAlreadyGone))) + "}",
+                    TaskDoorTimeout);
+
+            // ФОТО-ПУНКТ — СВОЙ ПУТЬ (вариант B): updateQueue edit стёр бы фотографии.
+            if (photos.Count > 0)
+                return PhotoEditDoor(request, fields, photos, _doors.Clock());
+
+            var answer = _doors.Engine(
+                PhoneDecisions.SessionQueueEndpoint,
+                PhoneTaskArguments.Edit(fields.SessionId, fields.ItemId, fields.Text));
+
+            var outcome = PhoneEngineResult.Read(answer);
+
+            LogTask("edit", fields.Text.Length, answer, outcome);
+
+            if (outcome.ItemGone)
+                return S3Json(
+                    200,
+                    "{\"ok\":true,\"state\":\"gone\",\"message\":"
+                    + Quote(TaskWords(request, nameof(PanelStrings.PhoneQueueAlreadyGone))) + "}",
+                    TaskDoorTimeout);
+
+            if (outcome.SubagentBound)
+                return S3Refuse(
+                    403, TaskWords(request, nameof(PanelStrings.PhoneWebSubagentRefused)), TaskDoorTimeout);
+
+            // СЕССИИ БОЛЬШЕ НЕТ — 403 СЛОВОМ D1/D2 (N-1 ревью t11).
+            if (outcome.SessionGone)
+                return S3Refuse(
+                    403, TaskWords(request, nameof(PanelStrings.PhoneTaskSessionGone)), TaskDoorTimeout);
+
+            if (outcome.Ok && outcome.Accepted)
+                return S3Json(
+                    200,
+                    "{\"ok\":true,\"state\":\"saved\",\"message\":"
+                    + Quote(TaskWords(request, nameof(PanelStrings.PhoneQueueSaved))) + "}",
+                    TaskDoorTimeout);
+
+            return S3Refuse(
+                502,
+                TaskWords(request, nameof(PanelStrings.PhoneQueueEditFailedFormat), TaskReason(request, answer)),
+                TaskDoorTimeout);
+        });
+    }
+
+    /// <summary>
+    /// ПЕРЕСОЗДАНИЕ ФОТО-ПУНКТА (вариант B): КАДРЫ → PROMPT → УБРАТЬ СТАРЫЙ.
+    ///
+    /// Вызывается только из <see cref="QueueEditDoor"/>, внутри защёлки устройства: одна правка в полёте.
+    /// </summary>
+    private PhoneHttpResponse PhotoEditDoor(
+        PhoneHttpRequest request,
+        PhoneTaskBody.Fields fields,
+        IReadOnlyList<PhoneQueueAttachment> photos,
+        DateTimeOffset now)
+    {
+        // БОЛЬШЕ НАШЕГО ПРЕДЕЛА СЕРИИ — ОТКАЗ ДО ЧТЕНИЯ КАДРОВ (слова — существующие, t2 новых не давал).
+        if (photos.Count > PhoneTaskBody.MaxImages)
+        {
+            _doors.Log(string.Format(
+                CultureInfo.CurrentCulture, PanelStrings.PhoneTaskLogFormat, "edit-photo", fields.Text.Length, 0, "too-many"));
+
+            return S3Refuse(
+                409, TaskWords(request, nameof(PanelStrings.PhoneTaskImageManyFormat), PhoneTaskBody.MaxImages), TaskDoorTimeout);
+        }
+
+        var limits = ImageLimits();
+        var engineCeiling = limits.MaxImageBytes > 0 ? limits.MaxImageBytes : PhoneImageLimits.Default.MaxImageBytes;
+
+        // ДЕЙСТВУЮЩЕЕ ПРАВИЛО СЕРИИ: >1 — 3 МиБ на фото, одиночное — 4 МиБ, и никогда выше предела движка.
+        var ceiling = photos.Count > 1
+            ? (int)Math.Min(engineCeiling, PhoneTaskBody.SeriesImageBytes)
+            : (int)Math.Min(engineCeiling, PhoneTaskBody.SingleImageBytes);
+
+        var parts = new List<PhoneTaskBody.PhoneImagePart>(photos.Count);
+        var bytes = 0;
+
+        foreach (var photo in photos)
+        {
+            if (!ReadFrame(fields.SessionId, photo.Id, now, out var frame) || frame.Bytes.Length == 0)
+            {
+                LogPhotoEdit(fields.Text.Length, 0, string.Empty, PhoneEngineAnswer.Failed(string.Empty), PhoneEngineOutcome.Unreadable);
+
+                return S3Refuse(
+                    502, TaskWords(request, nameof(PanelStrings.PhoneQueueEditPhotoUnreadable)), TaskDoorTimeout);
+            }
+
+            var type = PhoneImageType.Detect(frame.Bytes);
+
+            if (type.Length == 0)
+            {
+                LogPhotoEdit(fields.Text.Length, 0, string.Empty, PhoneEngineAnswer.Failed(string.Empty), PhoneEngineOutcome.Unreadable);
+
+                return S3Refuse(
+                    502, TaskWords(request, nameof(PanelStrings.PhoneQueueEditPhotoUnreadable)), TaskDoorTimeout);
+            }
+
+            var frameBytes = frame.Bytes;
+
+            // КАДР СВЕРХ ПРАВИЛА УЖИМАЕТСЯ, А НЕ ТЕРЯЕТСЯ (фото остаётся тем же по содержанию).
+            if (frameBytes.LongLength > ceiling)
+            {
+                var fitted = PhoneAttachment.FitForSend(frameBytes, ceiling);
+
+                if (fitted is { Length: > 0 } && fitted.LongLength <= ceiling)
+                {
+                    frameBytes = fitted;
+                    type = PhoneImageType.Jpeg;
+                }
+            }
+
+            bytes += frameBytes.Length;
+
+            parts.Add(new PhoneTaskBody.PhoneImagePart(Convert.ToBase64String(frameBytes), type, frameBytes.Length));
+        }
+
+        // НОВЫЙ ПУНКТ — ЭТО НОВЫЙ ЗАПРОС: свой requestId даёт времени пункта быть СВОИМ (V3, t2 §4).
+        var requestId = "phone-edit-" + Guid.NewGuid().ToString("N");
+
+        var answer = _doors.Engine(
+            PhoneDecisions.SessionPromptEndpoint,
+            PhoneTaskArguments.Prompt(fields.SessionId, requestId, fields.Text, PhoneTaskArguments.Mode, parts));
+
+        var outcome = PhoneEngineResult.Read(answer);
+
+        LogPhotoEdit(fields.Text.Length, bytes, TypeName(parts), answer, outcome);
+
+        if (outcome.SubagentBound)
+            return S3Refuse(
+                403, TaskWords(request, nameof(PanelStrings.PhoneWebSubagentRefused)), TaskDoorTimeout);
+
+        if (outcome.SessionGone)
+            return S3Refuse(
+                403, TaskWords(request, nameof(PanelStrings.PhoneTaskSessionGone)), TaskDoorTimeout);
+
+        if (!outcome.Ok || !outcome.Accepted)
+        {
+            // Предел мог смениться на машине — следующий заход возьмёт свежие числа (как у двери prompt).
+            ForgetImageLimits();
+
+            return S3Refuse(
+                502,
+                TaskWords(
+                    request,
+                    nameof(PanelStrings.PhoneQueueEditPhotoFailedFormat),
+                    PhotoEditReason(request, answer, outcome)),
+                TaskDoorTimeout);
+        }
+
+        // СВОЁ ВРЕМЯ НОВОГО ПУНКТА: по этому requestId движок отдаст `source.rpcId`, и D4 найдёт время.
+        _queueTimes.PutRequest(fields.SessionId, requestId, now.ToUnixTimeMilliseconds(), now);
+
+        // УБОРКА СТАРОГО — ТОЛЬКО ПОСЛЕ УСПЕХА PROMPT. Ниже её нет ни в одной ветке выше — намеренно.
+        var removal = _doors.Engine(
+            PhoneDecisions.SessionQueueEndpoint, PhoneTaskArguments.Remove(fields.SessionId, fields.ItemId));
+
+        var removed = PhoneEngineResult.Read(removal);
+
+        LogTask("edit-photo-remove", 0, removal, removed);
+
+        // «Убрано» и «уже нет» одинаково успешны (как у D5): человеку нужен один пункт — и он один.
+        if (removed.ItemGone || (removed.Ok && removed.Accepted))
+            return S3Json(
+                200,
+                "{\"ok\":true,\"state\":\"saved\",\"message\":"
+                + Quote(TaskWords(request, nameof(PanelStrings.PhoneQueueEditPhotoSaved))) + "}",
+                TaskDoorTimeout);
+
+        // НОВЫЙ ВСТАЛ, СТАРЫЙ ОСТАЛСЯ — честный ЧАСТИЧНЫЙ исход, а не «сохранено» (t2 §2.2 п.3).
+        return S3Json(
+            200,
+            "{\"ok\":true,\"state\":\"two-items\",\"message\":"
+            + Quote(TaskWords(request, nameof(PanelStrings.PhoneQueueEditPhotoTwoItems))) + "}",
+            TaskDoorTimeout);
+    }
+
+    /// <summary>
+    /// ПОЧЕМУ PROMPT НЕ ПРИНЯТ — СЛОВАМИ, И БЕЗ КОДОВ ДВИЖКА В ЛИЦО (t2 §6.2).
+    /// Причина `IMAGE_…` и «модель не смотрит картинки» переводится СУЩЕСТВУЮЩИМ словом, а не кодом:
+    /// в <c>{0}</c> строки t2 не может стоять машинное имя.
+    /// </summary>
+    private static string PhotoEditReason(
+        PhoneHttpRequest request, PhoneEngineAnswer answer, PhoneEngineOutcome outcome)
+    {
+        if (string.Equals(outcome.Reason, PhoneModelNoImagesReason, StringComparison.Ordinal))
+            return TaskWords(request, nameof(PanelStrings.PhoneTaskModelNoImages));
+
+        if (outcome.Reason.StartsWith("IMAGE_", StringComparison.Ordinal))
+            return TaskWords(request, nameof(PanelStrings.PhoneTaskImageNotAccepted));
+
+        return TaskReason(request, answer);
+    }
+
+    /// <summary>
+    /// ПОЛНЫЙ КАДР ПУНКТА — ДВЕРЬЮ ЧТЕНИЯ ВЛОЖЕНИЯ (<c>session/attachment</c>): кэш → движок → разбор.
+    /// Тот же путь и те же пределы, что у телефона: второго способа читать кадры в калитке нет.
+    /// </summary>
+    private bool ReadFrame(string sessionId, string attachmentId, DateTimeOffset now, out PhoneAttachmentRead read)
+    {
+        var key = PhoneAttachmentCache.Key(sessionId, attachmentId);
+
+        if (_attachments.TryGet(key, now, out var cached))
+        {
+            read = new PhoneAttachmentRead(PhoneAttachmentState.Ok, string.Empty, cached.ContentType, 0, 0, cached.Full);
+
+            return true;
+        }
+
+        var answer = _doors.Engine(PhoneAttachment.Endpoint, PhoneAttachment.Arguments(sessionId, attachmentId));
+
+        read = PhoneAttachment.Parse(answer, attachmentId);
+
+        if (!read.Ok) return false;
+
+        // ТОЛЬКО ПОЛНЫЙ КАДР: миниатюры здесь нет — её сделает дверь вложения, когда кадр попросят.
+        _attachments.Put(key, new PhoneAttachmentCache.Entry(
+            read.ContentType, read.Bytes, null, false, string.Empty, now));
+
+        return true;
+    }
+
+    /// <summary>ТИП ДЛЯ ЖУРНАЛА: один — <c>jpeg</c>, серия — <c>jpeg×2</c> (как у двери prompt).</summary>
+    private static string TypeName(IReadOnlyList<PhoneTaskBody.PhoneImagePart> parts) =>
+        parts.Count == 0
+            ? string.Empty
+            : parts.Count == 1
+                ? PhoneImageType.Short(parts[0].Type)
+                : PhoneImageType.Short(parts[0].Type) + "×" + parts.Count.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>ЖУРНАЛ ПЕРЕСОЗДАНИЯ: дверь, длина текста, байты, тип, режим, ответ, исход — БЕЗ ЗНАЧЕНИЙ.</summary>
+    private void LogPhotoEdit(
+        int textLength, int bytes, string type, PhoneEngineAnswer answer, PhoneEngineOutcome outcome)
+    {
+        var result = outcome.Code.Length > 0
+            ? outcome.Code
+            : outcome.Ok
+                ? (outcome.Accepted ? "accepted" : "not-accepted")
+                : answer.Status == 0 ? "silent" : "shape";
+
+        _doors.Log(string.Format(
+            CultureInfo.CurrentCulture,
+            PanelStrings.PhoneTaskImageLogFormat,
+            "edit-photo",
+            textLength,
+            bytes,
+            type,
+            PhoneTaskArguments.Mode,
+            answer.Status,
+            result));
+    }
+
+    /// <summary>
+    /// ПРОЧИТАТЬ BASELINE ОЧЕРЕДИ СИНХРОННО — для двери правки, которой нужно знать, ЕСТЬ ЛИ ФОТО.
+    ///
+    /// **Почему синхронно, а не потоком (`Late`).** Дверь D4 отвечает потоком, потому что её ответ —
+    /// САМА очередь; здесь очередь — только проверка, и ждать её три секунды в обычном счёте двери
+    /// проще, чем вести сложный асинхронный ответ (контракт §5.4 держится и так: поток закрывается
+    /// ДО сборки ответа). Поток закрывается в `finally` — он не переживает дверь.
+    /// <c>null</c> — двери нет, открыть не удалось или baseline не пришёл.
+    /// </summary>
+    private string? QueueBaselineNow(string sessionId)
+    {
+        var control = ControlDoors;
+
+        if (!control.Present) return null;
+
+        var baseline = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var link = control.Open(frame =>
+        {
+            if (PhoneQueue.IsBaseline(frame)) baseline.TrySetResult(frame);
+        });
+
+        if (link is null) return null;
+
+        try
+        {
+            return baseline.Task.Wait(QueueBaselineWait) ? baseline.Task.Result : null;
+        }
+        finally
+        {
+            link.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// ЧАСЫ ПУНКТА ДЛЯ ЭТОЙ СЕССИИ: сначала время ПУНКТА (живая лента, страница журнала), потом —
+    /// время СВОЕГО запроса по <c>source.rpcId</c> (замер t2 §4: id пункта с <c>requestId</c>
+    /// не связан ничем, кроме этого поля). Не знаем ни того, ни другого — <c>null</c>, и это видно
+    /// в <see cref="PhoneQueueView.Unknown"/>.
+    /// </summary>
+    private PhoneQueueClock QueueClock(string sessionId) => (itemId, requestId) =>
+    {
+        var now = _doors.Clock();
+
+        if (_queueTimes.TryItem(sessionId, itemId, now, out var at)) return at;
+
+        return _queueTimes.TryRequest(sessionId, requestId, now, out var asked) ? asked : null;
+    };
+
+    // ---- дверь чтения вложения (S3b-UI, контракт t2 §1) ---------------------------------------
+    //
+    // ⚠️ ПАУЗА ПОСЛЕ ПЕРЕБОРА — ПО УСТРОЙСТВУ (F-2): счёт в `_attachmentWatch`, окно 5 минут,
+    // снимается отвязкой. Подробно — у самого класса `AttachmentWatch`.
+
+    /// <summary>
+    /// ДВЕРЬ ЧТЕНИЯ ВЛОЖЕНИЯ — <c>GET /api/phone/attachment?session=…&amp;id=…[&amp;size=preview|full]</c>.
+    ///
+    /// **Порядок проверок — от дешёвого к дорогому, и он же порядок ответов:** вход (401) → форма адреса
+    /// сессии (400) → форма id (404 без вызова движка) → вид кадра (400) → подчинённая (403) → архивная
+    /// (404) → пауза после перебора (429) → место чтения (429) → кэш → движок → разбор → миниатюра →
+    /// байты. Отказы ДО движка не стоят ни одного вызова — это и есть смысл формы.
+    ///
+    /// **Почему сессия разрешается тем же порядком, что у ленты, и чего в этом порядке нет:**
+    /// подчинённая сессия — <c>403</c> (<see cref="PhoneWebSubagentRefused"/>), архивная — <c>404</c>
+    /// тем же словом, что «нет» (решение капитана §6: «любой кадр ВИДИМОЙ телефону сессии»).
+    /// Фильтра «это фото прислал телефон» НЕТ: движок проверяет «кадр упомянут в ленте этой сессии»
+    /// (замер t2 §1), а кто его туда положил — телефону не видно и сузить этим нельзя (t3 §8, R-01).
+    ///
+    /// ⚠️ **Тело ответа — БАЙТЫ КАРТИНКИ, а не base64 и не JSON.** Телефону незачем второй раз
+    /// разбирать то, что калитка уже разобрала: 30 КБ миниатюры вместо 40 КБ base64 в 50 КБ конверте.
+    /// </summary>
+    private PhoneHttpResponse AttachmentDoor(PhoneHttpRequest request)
+    {
+        // ИМЯ УСТРОЙСТВА НУЖНО НЕ ТОЛЬКО ДЛЯ ВХОДА (F-2): по нему считаются отказы перебора.
+        if (!Authorized(request, out var deviceId))
+            return S3Refuse(401, TaskWords(request, nameof(PanelStrings.PhoneTaskUnauthorized)), AttachmentDoorTimeout);
+
+        var sessionId = QueryValue(request.Query, PhoneAttachment.QuerySession);
+
+        if (!PhoneLiveFrames.ValidSession(sessionId))
+            return S3Refuse(400, TaskWords(request, nameof(PanelStrings.PhoneTaskBadSession)), AttachmentDoorTimeout);
+
+        var attachmentId = QueryValue(request.Query, PhoneAttachment.QueryId);
+
+        // ПОДДЕЛЬНЫЙ id — 404 ТЕМ ЖЕ СЛОВОМ, ЧТО «НЕТ», И БЕЗ ВЫЗОВА ДВИЖКА.
+        // Разное слово на «подделка» и «нет» было бы оракулом для перебирающего (t3 §5), а вызов
+        // ради ответа «форма не та» стоил бы движку лишней работы при каждом тычке.
+        if (!PhoneAttachment.ValidId(attachmentId))
+            return RefuseAttachment(request, deviceId, preview: false, "shape");
+
+        var size = QueryValue(request.Query, PhoneAttachment.QuerySize);
+
+        if (!PhoneAttachment.ValidSize(size))
+            return S3Refuse(400, TaskWords(request, nameof(PanelStrings.PhoneTaskBadRequest)), AttachmentDoorTimeout);
+
+        var preview = PhoneAttachment.WantsPreview(size);
+
+        // ПОДЧИНЁННАЯ СЕССИЯ — 403: её переписку показывают только на компьютере (как у ленты и очереди).
+        if (Sessions().TryRoot(sessionId, out _, out var subagent) && subagent)
+            return S3Refuse(403, TaskWords(request, nameof(PanelStrings.PhoneWebSubagentRefused)), AttachmentDoorTimeout);
+
+        // АРХИВНАЯ СЕССИЯ — НЕ ЧИТАЕТСЯ (решение капитана §6: видимость — как у ленты).
+        // Набор — из `workspace/follow` с кэшем 30 с (R1 §3.2); `null` — не прочитался, и тогда
+        // поведение прежнее: не отфильтровать лучше, чем отказать на угаданном архиве.
+        var archived = Workspace()?.Archived;
+
+        if (archived is not null && archived.Contains(sessionId))
+            return RefuseAttachment(request, deviceId, preview, "archived");
+
+        var now = _doors.Clock();
+
+        // ПАУЗА ПОСЛЕ ПЕРЕБОРА (модель угроз §4: 10 отказов → 5 минут). Слово — существующее
+        // «слишком часто, подождите»: своего слова t4 не давал, а выдумывать экранное слово
+        // инженеру не дано (слова — контент-дизайнера).
+        if (AttachmentPaused(deviceId, now))
+            return S3Refuse(429, TaskWords(request, nameof(PanelStrings.PhoneQueueBusy)), AttachmentDoorTimeout);
+
+        // МЕСТО ЧТЕНИЯ ЗАНИМАЕТСЯ ЗДЕСЬ И ВОЗВРАЩАЕТСЯ ВСЕГДА: иначе третье чтение отняло бы место у себя же.
+        if (Interlocked.Increment(ref _attachmentReads) > MaxAttachmentReads)
+        {
+            Interlocked.Decrement(ref _attachmentReads);
+
+            return S3Refuse(429, TaskWords(request, nameof(PanelStrings.PhoneQueueBusy)), AttachmentDoorTimeout);
+        }
+
+        try
+        {
+            return AttachmentRead(request, deviceId, sessionId, attachmentId, preview, now);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _attachmentReads);
+        }
+    }
+
+    /// <summary>
+    /// САМО ЧТЕНИЕ: кэш → движок → разбор → миниатюра → запись в кэш → байты.
+    ///
+    /// **Кэш стоит ДО движка и это не оптимизация «на всякий случай»:** лента с пятью фото просит
+    /// пять миниатюр при каждом открытии, а просмотр — тот же кадр полным. Без кэша это шесть вызовов
+    /// по 2,5 МБ на одно открытие экрана (замер t2 §1: 91 мс каждый).
+    /// </summary>
+    private PhoneHttpResponse AttachmentRead(
+        PhoneHttpRequest request, string deviceId, string sessionId, string attachmentId, bool preview, DateTimeOffset now)
+    {
+        var key = PhoneAttachmentCache.Key(sessionId, attachmentId);
+
+        if (_attachments.TryGet(key, now, out var cached))
+        {
+            if (!preview)
+            {
+                LogAttachment(cached.Full.Length, cached.ContentType, PhoneAttachment.SizeFull, 200, "cache");
+
+                return AttachmentPicture(cached.ContentType, cached.Full);
+            }
+
+            // Миниатюру могли ещё не делать (просмотр был раньше ленты) — делаем из ТОГО ЖЕ кадра,
+            // в движок не ходим: полный кадр уже здесь.
+            var thumb = cached.Preview is { } ready
+                ? new PhoneThumbnail(ready, 0, 0, cached.PreviewInRange, cached.PreviewNote)
+                : PhoneAttachment.Thumbnail(cached.Full);
+
+            if (thumb is null)
+            {
+                LogAttachment(cached.Full.Length, cached.ContentType, PhoneAttachment.SizePreview, 200, "thumbnail");
+
+                return S3Refuse(502, TaskWords(request, nameof(PanelStrings.PhoneTaskAttachmentUnreadable)), AttachmentDoorTimeout);
+            }
+
+            if (cached.Preview is null)
+            {
+                _attachments.Put(key, cached with
+                {
+                    Preview = thumb.Bytes,
+                    PreviewInRange = thumb.InRange,
+                    PreviewNote = thumb.Note,
+                    At = now,
+                });
+            }
+
+            LogAttachment(thumb.Bytes.Length, PhoneImageType.Jpeg, PhoneAttachment.SizePreview, 200, "cache");
+
+            return AttachmentPicture(PhoneImageType.Jpeg, thumb.Bytes);
+        }
+
+        // СВОЙ ПУТЬ ВЫЗОВА ДВИЖКА — не через общую ветку `/api/&lt;имя&gt;` (её здесь нет вовсе).
+        var answer = _doors.Engine(
+            PhoneAttachment.Endpoint, PhoneAttachment.Arguments(sessionId, attachmentId));
+
+        var read = PhoneAttachment.Parse(answer, attachmentId);
+
+        if (read.Gone)
+            return RefuseAttachment(request, deviceId, preview, read.Problem);
+
+        if (!read.Ok)
+        {
+            LogAttachment(0, string.Empty, Kind(preview), answer.Status, read.Problem);
+
+            return S3Refuse(502, TaskWords(request, nameof(PanelStrings.PhoneTaskAttachmentUnreadable)), AttachmentDoorTimeout);
+        }
+
+        var thumbnail = preview ? PhoneAttachment.Thumbnail(read.Bytes) : null;
+
+        if (preview && thumbnail is null)
+        {
+            LogAttachment(read.Bytes.Length, read.ContentType, PhoneAttachment.SizePreview, answer.Status, "thumbnail");
+
+            return S3Refuse(502, TaskWords(request, nameof(PanelStrings.PhoneTaskAttachmentUnreadable)), AttachmentDoorTimeout);
+        }
+
+        _attachments.Put(key, new PhoneAttachmentCache.Entry(
+            read.ContentType,
+            read.Bytes,
+            thumbnail?.Bytes,
+            thumbnail?.InRange ?? false,
+            thumbnail?.Note ?? string.Empty,
+            now));
+
+        var bytes = thumbnail?.Bytes ?? read.Bytes;
+        var type = thumbnail is null ? read.ContentType : PhoneImageType.Jpeg;
+
+        LogAttachment(bytes.Length, type, Kind(preview), answer.Status, "ok");
+
+        return AttachmentPicture(type, bytes);
+    }
+
+    /// <summary>Вид кадра словом для журнала — одно место, чтобы строки не разошлись.</summary>
+    private static string Kind(bool preview) => preview ? PhoneAttachment.SizePreview : PhoneAttachment.SizeFull;
+
+    /// <summary>
+    /// ОТКАЗ «ВЛОЖЕНИЯ НЕТ»: одно слово, счёт перебора и строка журнала — ОДНО МЕСТО.
+    /// Счёт ведётся только на отказы (успех его не тратит): иначе человек, листающий свою же ленту,
+    /// упирался бы в паузу на своём телефоне. Три повода (форма, архив, слово движка) дают
+    /// ОДИН ответ и ОДНО слово — разное слово было бы оракулом (t3 §5).
+    /// </summary>
+    private PhoneHttpResponse RefuseAttachment(
+        PhoneHttpRequest request, string deviceId, bool preview, string why)
+    {
+        // СЧЁТ — ПО УСТРОЙСТВУ (F-2): чужой перебор не блокирует второе устройство.
+        NoteAttachmentRefusal(deviceId, _doors.Clock());
+
+        LogAttachment(0, string.Empty, Kind(preview), 404, why);
+
+        return S3Refuse(
+            404, TaskWords(request, nameof(PanelStrings.PhoneTaskAttachmentGone)), AttachmentDoorTimeout);
+    }
+
+    /// <summary>
+    /// ОТВЕТ С КАРТИНКОЙ: <c>200</c>, тип ПО СИГНАТУРЕ и СВОЙ заголовок кэша.
+    ///
+    /// ⚠️ <c>no-store</c> у всех ответов калитки остаётся, но здесь важно ещё и <c>private</c>
+    /// (<see cref="PhoneAttachment.CacheControl"/>): фотография — данные человека, и промежуточный
+    /// кэш в чужой сети не должен сохранить её себе.
+    /// </summary>
+    private static PhoneHttpResponse AttachmentPicture(string contentType, byte[] bytes) =>
+        new(
+            200,
+            contentType,
+            string.Empty,
+            null,
+            Headers: new[] { ("Cache-Control", PhoneAttachment.CacheControl) },
+            OwnTimeout: AttachmentDoorTimeout,
+            BodyBytes: bytes);
+
+    /// <summary>ЖУРНАЛ ДВЕРИ ВЛОЖЕНИЯ: байты, тип, вид кадра, код и исход — БЕЗ ЗНАЧЕНИЙ (ни id, ни сессии).</summary>
+    private void LogAttachment(int bytes, string mediaType, string kind, int status, string outcome)
+    {
+        _doors.Log(string.Format(
+            CultureInfo.CurrentCulture,
+            PanelStrings.PhoneAttachmentLogFormat,
+            bytes,
+            PhoneImageType.Short(mediaType),
+            kind,
+            status,
+            outcome));
+    }
+
+    /// <summary>
+    /// СЧЁТ ОТКАЗОВ ПО УСТРОЙСТВУ: десятый В ОКНЕ 5 МИНУТ включает паузу ему же.
+    /// Счёт и пауза меняются вместе, под одним замком; протухшие отметки выбрасываются перед записью.
+    /// </summary>
+    private void NoteAttachmentRefusal(string deviceId, DateTimeOffset now)
+    {
+        lock (_gate)
+        {
+            // ГРАНИЦА ПАМЯТИ НАЗВАНА: устройства приходят только из пропуска, но словарь не должен
+            // расти вечно. Сначала выбрасываем ТО, О ЧЁМ УЖЕ НЕЧЕГО СКАЗАТЬ (нет ни отказов в окне,
+            // ни живой паузы); если и это не помогло — самое старое по последней записи.
+            if (!_attachmentWatch.ContainsKey(deviceId) && _attachmentWatch.Count >= MaxAttachmentWatches)
+            {
+                var hopeless = new List<string>();
+
+                foreach (var pair in _attachmentWatch)
+                {
+                    pair.Value.Refusals.RemoveAll(at => now - at >= AttachmentPause);
+
+                    if (pair.Value.Refusals.Count == 0 && pair.Value.PausedAt + AttachmentPause <= now)
+                        hopeless.Add(pair.Key);
+                }
+
+                if (hopeless.Count == 0)
+                {
+                    var oldest = string.Empty;
+                    var seen = DateTimeOffset.MaxValue;
+
+                    foreach (var pair in _attachmentWatch)
+                    {
+                        var last = pair.Value.Refusals.Count > 0 ? pair.Value.Refusals[^1] : pair.Value.PausedAt;
+
+                        if (last >= seen) continue;
+
+                        seen = last;
+                        oldest = pair.Key;
+                    }
+
+                    if (oldest.Length > 0) hopeless.Add(oldest);
+                }
+
+                foreach (var gone in hopeless) _attachmentWatch.Remove(gone);
+            }
+
+            if (!_attachmentWatch.TryGetValue(deviceId, out var watch))
+            {
+                watch = new AttachmentWatch();
+                _attachmentWatch[deviceId] = watch;
+            }
+
+            watch.Refusals.RemoveAll(at => now - at >= AttachmentPause);
+            watch.Refusals.Add(now);
+
+            if (watch.Refusals.Count < AttachmentBlockAfter) return;
+
+            watch.Refusals.Clear();
+            watch.PausedAt = now;
+        }
+    }
+
+    /// <summary>ИДЁТ ЛИ ПАУЗА У ЭТОГО УСТРОЙСТВА — вопрос к часам калитки, а не к календарю.</summary>
+    private bool AttachmentPaused(string deviceId, DateTimeOffset now)
+    {
+        lock (_gate)
+        {
+            return _attachmentWatch.TryGetValue(deviceId, out var watch) && watch.PausedAt + AttachmentPause > now;
+        }
+    }
+
+    /// <summary>
+    /// ОТВЯЗКА СНИМАЕТ И СЧЁТ, И ПАУЗУ (F-2): заново сопряжённый телефон не должен получить отказ
+    /// за то, что было ДО отвязки — пропуск новый, и старое устройство к нему отношения не имеет.
+    /// </summary>
+    private void ForgetAttachmentWatch(string deviceId)
+    {
+        lock (_gate) _attachmentWatch.Remove(deviceId);
+    }
+
+    /// <summary>«Отвязать всё» снимает наблюдение у всех устройств: пропуска больше нет ни у кого.</summary>
+    private void ClearAttachmentWatch()
+    {
+        lock (_gate) _attachmentWatch.Clear();
+    }
+
+    /// <summary>
     /// КОРЕНЬ КАЛИТКИ — И ЭТО СТРАНИЦА (этап F2).
     ///
     /// ⚠️ **Без cookie — прежняя страница ВХОДА, с cookie — СТРАНИЦА ТЕЛЕФОНА.** Это не две двери,
@@ -2541,6 +4583,77 @@ public sealed class PhoneGate : IDisposable
     /// **Вход — дверью, как раньше:** кто не сопряжён, получает `authed:false` и экран входа;
     /// сервер ничего не решает за React, кроме правды о входе.
     /// </summary>
+    /// <summary>Страница /setup: инструкция, отпечаток и ссылка на ПУБЛИЧНЫЙ ca.crt.</summary>
+    private PhoneHttpResponse SetupPage(PhoneHttpRequest request)
+    {
+        var tls = _tls;
+        if (tls is null)
+            return PhoneHttpResponse.Words(503, false, "сертификат ещё не готов — перезапустите панель");
+
+        var own = OwnDoorNow();
+        var address = own?.Address.ToString() ?? request.Address;
+        var html = PhoneSetup.Html(tls, address, _doors.Port, request.Secure);
+        const string csp =
+            "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+        return new PhoneHttpResponse(
+            200, "text/html; charset=utf-8", html, null,
+            Headers: new[] { ("Content-Security-Policy", csp) });
+    }
+
+    /// <summary>Публичный CA: только сертификат, без ключа и без входа.</summary>
+    private PhoneHttpResponse SetupCa(PhoneHttpRequest request)
+    {
+        var tls = _tls;
+        if (tls is null)
+            return PhoneHttpResponse.Words(503, false, "сертификат ещё не готов — перезапустите панель");
+
+        var bytes = Encoding.UTF8.GetBytes(tls.CaCertificatePem);
+        var headers = new List<(string Name, string Value)>
+        {
+            ("Cache-Control", "no-store"),
+            ("Content-Disposition", "attachment; filename=\"dsh-panel-ca.crt\""),
+        };
+
+        var origin = CorsOrigin(request);
+        if (origin is not null) headers.Add(("Access-Control-Allow-Origin", origin));
+
+        return new PhoneHttpResponse(
+            200, "application/x-x509-ca-cert", string.Empty, null,
+            Headers: headers, BodyBytes: bytes);
+    }
+
+    /// <summary>Сторож доверия: 204 без авторизации и без данных, только по HTTPS.</summary>
+    private PhoneHttpResponse SetupPing(PhoneHttpRequest request)
+    {
+        if (!request.Secure || _tls is null) return PhoneHttpResponse.Words(404, false, "не найдено");
+
+        var headers = new List<(string Name, string Value)>
+        {
+            ("Cache-Control", "no-store"),
+            ("Content-Security-Policy", "default-src 'none'"),
+            ("Access-Control-Allow-Methods", "GET, OPTIONS"),
+            ("Vary", "Origin"),
+        };
+
+        var origin = CorsOrigin(request);
+        if (origin is not null) headers.Add(("Access-Control-Allow-Origin", origin));
+
+        return new PhoneHttpResponse(204, "text/plain; charset=utf-8", string.Empty, null, Headers: headers);
+    }
+
+    /// <summary>Origin для CORS — только своя дверь (та же проверка, что Host/Origin).</summary>
+    private string? CorsOrigin(PhoneHttpRequest request)
+    {
+        var own = OwnDoorNow();
+        if (own is null) return null;
+        var origin = (request.Origin ?? string.Empty).Trim();
+        if (origin.Length == 0) return null;
+        var ours = OwnOrigin(origin, own.Address, _doors.Port, secure: true)
+            || OwnOrigin(origin, own.Address, _doors.Port, secure: false);
+        return ours ? origin : null;
+    }
+
     private PhoneHttpResponse Shell(PhoneHttpRequest request)
     {
         var language = Language(request);
@@ -2560,7 +4673,12 @@ public sealed class PhoneGate : IDisposable
         // соединения — только свои (fetch/EventSource), внешних ресурсов ноль.
         return new PhoneHttpResponse(
             200, "text/html; charset=utf-8", html, null, null,
-            Headers: new[] { ("Content-Security-Policy", PhoneWeb.Csp) });
+            Headers: new[]
+            {
+                ("Content-Security-Policy", PhoneWeb.Csp),
+                // DEF-283: оболочка — no-cache: после обновления панели старый документ не живёт.
+                ("Cache-Control", PhoneWeb.DocumentCache),
+            });
     }
 
     /// <summary>ИМЯ УСТРОЙСТВА ДЛЯ ПУЛЬТА: из записи пропуска по cookie, а не из доводов запроса.</summary>
@@ -2580,7 +4698,7 @@ public sealed class PhoneGate : IDisposable
     /// </summary>
     private PhoneHttpResponse AssetFile(string name)
     {
-        var body = PhoneWeb.Asset(name, out var contentType);
+        var body = PhoneWeb.AssetBytes(name, out var contentType);
 
         if (body is null)
         {
@@ -2591,10 +4709,31 @@ public sealed class PhoneGate : IDisposable
         }
 
         return new PhoneHttpResponse(
-            200, contentType, body, null, null,
+            200, contentType, string.Empty, null, null,
             Headers: new[]
             {
-                ("Cache-Control", PhoneWeb.AssetCache),
+                ("Cache-Control", PhoneWeb.CacheControlForAsset(name)),
+                ("Content-Security-Policy", PhoneWeb.Csp),
+            },
+            BodyBytes: body);
+    }
+
+    /// <summary>
+    /// SERVICE WORKER — с корня, без immutable: `/sw.js` обновляется вместе с оболочкой,
+    /// и браузер обязан перечитывать его при каждом запуске (иначе новый кэш не встанет).
+    /// </summary>
+    private static PhoneHttpResponse ServiceWorkerFile()
+    {
+        var body = PhoneWeb.ServiceWorker();
+        if (body is null)
+            return PhoneHttpResponse.Words(404, false, "service worker не вложен в сборку");
+
+        return new PhoneHttpResponse(
+            200, "text/javascript; charset=utf-8", body, null,
+            Headers: new[]
+            {
+                ("Cache-Control", "no-cache"),
+                ("Service-Worker-Allowed", "/"),
                 ("Content-Security-Policy", PhoneWeb.Csp),
             });
     }
@@ -2770,11 +4909,21 @@ public sealed class PhoneGate : IDisposable
         var now = _doors.Clock();
         var address = PhoneDecisions.AddressOf(request.Address);
 
+        // DEF-271 (вариант 1): DISPLAY-ONLY приметы из ТОГО ЖЕ тела /pair (новых дверей нет).
+        // Модель/браузер — только подпись для группировки «телефон → сеансы»; в auth/cookie/лимитах
+        // не участвуют. Форма (HTML) их не несёт — тогда честно пусто/UA-имя.
+        var hintModel = form ? null : DisplayHintOf(request.Body, "model");
+        var hintBrowser = form ? null : DisplayHintOf(request.Body, "browser");
+        // DEF-282: клиент без client hint (Яндекс in-app) не присылает model — берём из User-Agent;
+        // display-only и sanitize тот же, auth/HMAC/cookie/лимиты/подпись не участвуют.
+        var deviceModel = PhoneDecisions.ModelForPass(hintModel, request.UserAgent);
+        var deviceBrowser = PhoneDecisions.SanitizeDisplay(hintBrowser);
+        var deviceDescription = PhoneDecisions.DescribePhone(deviceModel.Length > 0 ? deviceModel : null, request.UserAgent);
         // (1) ЛИМИТЫ. Спрашиваются ДО разбора кода: перебор обязан упираться в паузу, а не
         //     получать «ещё одну попытку угадать».
         var verdict = PhoneDecisions.DecideAttempt(_attempts, address, now);
 
-        if (!verdict.Allowed) return Say(429, false, verdict.Text());
+        if (!verdict.Allowed) return Say(429, false, verdict.Text(language));
 
         // Поле формы `code` — тем же разбором, что и поля ответа: значение раскодируется, а «не та
         // форма» (не шесть цифр) остаётся ОТДЕЛЬНЫМ отказом от «не тот код».
@@ -2785,7 +4934,7 @@ public sealed class PhoneGate : IDisposable
         if (code is null)
         {
             Remember(address, now);
-            return Say(403, false, Loc.T(PanelStrings.PhoneGateCodeWrongShape));
+            return Say(403, false, Loc.TIn(language, nameof(PanelStrings.PhoneGateCodeWrongShape)));
         }
 
         Pairing? pairing;
@@ -2795,19 +4944,19 @@ public sealed class PhoneGate : IDisposable
         if (pairing is null)
         {
             Remember(address, now);
-            return Say(403, false, Loc.T(PanelStrings.PhoneGateNoCode));
+            return Say(403, false, Loc.TIn(language, nameof(PanelStrings.PhoneGateNoCode)));
         }
 
         if (!PhoneDecisions.CodeAlive(now, pairing.ExpiresAt))
         {
             Remember(address, now);
-            return Say(403, false, Loc.T(PanelStrings.PhoneGateCodeExpired));
+            return Say(403, false, Loc.TIn(language, nameof(PanelStrings.PhoneGateCodeExpired)));
         }
 
         if (!PhoneDecisions.CodeMatches(code, pairing.Code))
         {
             Remember(address, now);
-            return Say(403, false, Loc.T(PanelStrings.PhoneGateBadCode));
+            return Say(403, false, Loc.TIn(language, nameof(PanelStrings.PhoneGateBadCode)));
         }
 
         // (2) УСПЕХ. КОД УМИРАЕТ ПЕРВЫМ ДЕЛОМ — до записи пропуска: не запишись файл, человек
@@ -2829,8 +4978,8 @@ public sealed class PhoneGate : IDisposable
             // Иначе каждое сопряжение стирало бы прежние устройства, и «список подключённых» всегда
             // состоял бы из одного — человек увидел бы, что второй телефон отвязал первый.
             pass = PhonePass.Load(_doors.Pass).WithNewDevice(
-                device, address, PricingDecisions.Stamp(now), PhoneDecisions.DeviceName(request.UserAgent));
-
+                device, address, PricingDecisions.Stamp(now), PhoneDecisions.DeviceName(request.UserAgent),
+                deviceModel, deviceBrowser, deviceDescription);
             if (!pass.Save(_doors.Pass))
             {
                 // Пропуск в памяти никому не нужен: он не переживёт перезапуск панели, и телефон
@@ -2850,13 +4999,30 @@ public sealed class PhoneGate : IDisposable
         _doors.Log(string.Format(
             CultureInfo.CurrentCulture, PanelStrings.PhoneGatePairedLogFormat, device, address));
 
-        var cookie = SetCookie(CookieValue(device, signature));
+        var cookie = SetCookie(CookieValue(device, signature), request.Secure);
 
         // ФОРМЕ — ПЕРЕНАПРАВЛЕНИЕ НА КОРЕНЬ: cookie уже стоит, и человек попадает на страницу
         // телефона (F5 не повторит отправку кода). Машинному пути — слова и cookie, как было.
         return form
             ? PhoneHttpResponse.Redirect(PhoneGateRoot) with { Cookie = cookie }
             : PhoneHttpResponse.Words(200, true, Loc.T(PanelStrings.PhoneGatePaired)) with { Cookie = cookie };
+    }
+
+    /// <summary>DEF-271: display-only поле тела сопряжения (model/browser). null — нет/не строка.</summary>
+    private static string? DisplayHintOf(string body, string field)
+    {
+        if (string.IsNullOrWhiteSpace(body)) return null;
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            if (document.RootElement.ValueKind != JsonValueKind.Object) return null;
+            if (!document.RootElement.TryGetProperty(field, out var value)) return null;
+            return value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Код из тела <c>{"code":"123456"}</c>. <c>null</c> — тела нет, оно не JSON или поле
@@ -3217,7 +5383,7 @@ public sealed class PhoneGate : IDisposable
 
             return Say(
                 502, false,
-                string.Format(CultureInfo.CurrentCulture, PanelStrings.PhoneGateEngineSilentFormat, answer.Body),
+                EngineSilent(request, answer),
                 "движок молчит");
         }
 
@@ -3230,7 +5396,7 @@ public sealed class PhoneGate : IDisposable
 
             return Say(
                 502, false,
-                string.Format(CultureInfo.CurrentCulture, PanelStrings.PhoneGateEngineRefusedFormat, answer.Status),
+                Loc.TIn(Language(request), nameof(PanelStrings.PhoneGateEngineRefusedFormat), answer.Status),
                 "движок отказал");
         }
 
@@ -3688,14 +5854,14 @@ public sealed class PhoneGate : IDisposable
         {
             return PhoneHttpResponse.Words(
                 502, false,
-                string.Format(CultureInfo.CurrentCulture, PanelStrings.PhoneGateEngineSilentFormat, engine.Body));
+                EngineSilent(request, engine));
         }
 
         if (engine.RefusedOurLogin)
         {
             return PhoneHttpResponse.Words(
                 502, false,
-                string.Format(CultureInfo.CurrentCulture, PanelStrings.PhoneGateEngineRefusedFormat, engine.Status));
+                Loc.TIn(Language(request), nameof(PanelStrings.PhoneGateEngineRefusedFormat), engine.Status));
         }
 
         // ДВА ОТВЕТА, КОТОРЫЕ КАЛИТКА ПЕРЕСОБИРАЕТ (поправки §0.4 и §0.5 контракта): список —
@@ -3731,17 +5897,36 @@ public sealed class PhoneGate : IDisposable
 
         var asked = PendingQuestionRoot(index);
 
-        // АРХИВ — ДО СБОРКИ: набор из workspace/follow (кэш 30 с), и только адреса. `null` — не
-        // прочитался, и тогда поведение прежнее байт в байт (R1 §3.2). Набор — из калитки, а не
-        // из строк движка: телефон не должен знать имён архивных сессий вовсе.
-        var archived = Archived();
+        // ПРОСТРАНСТВА — ДО СБОРКИ: архив, названия и членство из ОДНОГО чтения workspace/follow
+        // (кэш 30 с, S6). `null` — не прочиталось, и тогда список плоский, как до S6 (R1 §3.2, K4).
+        var workspace = Workspace();
 
+        var archived = workspace?.Archived;
+
+        // Пределы ответа читаются ДО сборки: сверх них группировки нет вовсе, а не «покажем 64
+        // и смолчим про остальные» (K4). Отказ по форме уже назван причиной в журнале.
         var list = PhoneList.Build(
             engine.Body,
             id => asked.Length > 0 && string.Equals(id, asked, StringComparison.Ordinal),
             archived is null ? null : id => archived.Contains(id),
-            stale);
+            stale,
+            spaces: workspace?.Spaces,
+            membership: workspace?.Membership);
 
+        // СКОЛЬКО ГРУПП — ЧИСЛАМИ В ЖУРНАЛ, и только когда число изменилось: открытие списка
+        // не должно топить журнал одной и той же строкой (то же правило, что у архива).
+        var groups = workspace is null ? -1 : workspace.Spaces.Count;
+
+        if (groups >= 0 && groups != _groupsLogged)
+        {
+            _groupsLogged = groups;
+
+            _doors.Log(string.Format(
+                CultureInfo.CurrentCulture,
+                PanelStrings.PhoneSessionsGroupsLogFormat,
+                groups,
+                workspace!.Membership.Count));
+        }
         if (list.Hidden > 0 && list.Hidden != _subordinateSessions)
         {
             _subordinateSessions = list.Hidden;
@@ -3913,15 +6098,28 @@ public sealed class PhoneGate : IDisposable
     /// </summary>
     public static readonly TimeSpan ArchiveLifetime = TimeSpan.FromSeconds(30);
 
-    /// <summary>Сколько ждём первый кадр архива. Как у чтения очереди, только это ОДИН кадр.</summary>
+    /// <summary>Сколько ждём первый кадр базового среза (архив + реестр). Как у чтения очереди — ОДИН кадр.</summary>
     public static readonly TimeSpan ArchiveBaselineWait = TimeSpan.FromSeconds(3);
 
-    private IReadOnlySet<string>? _archived;
-    private DateTimeOffset _archivedAt = DateTimeOffset.MinValue;
-    private bool _archivedLoaded;
+    /// <summary>
+    /// ЗНАНИЕ ПРОСТРАНСТВ, ПРОЧИТАННОЕ ОДНИМ РАЗБОРОМ (S6).
+    ///
+    /// **Почему одна пара «данные + время», а не три кэша.** Архив, названия и членство приходят из
+    /// ОДНОГО первого кадра `workspace/follow`; заведи им разные сроки — однажды разошлись бы, и
+    /// строка оказалась бы в группе, которой нет, или наоборот.
+    /// </summary>
+    private PhoneWorkspaceView? _workspace;
+    private DateTimeOffset _workspaceAt = DateTimeOffset.MinValue;
+    private bool _workspaceLoaded;
 
-    /// <summary>ПОСЛЕДНЯЯ НАЗВАННАЯ ПРИЧИНА «архив не прочитан» — журнал не повторяет одно и то же.</summary>
-    private string _archiveProblem = string.Empty;
+    /// <summary>ПОСЛЕДНЯЯ НАЗВАННАЯ ПРИЧИНА «пространства не прочитаны» — журнал не повторяет одно и то же.</summary>
+    private string _workspaceProblem = string.Empty;
+
+    /// <summary>
+    /// СКОЛЬКО ГРУПП БЫЛО В ПРОШЛЫЙ РАЗ (число пространств + строки «Без группы») — журнал не повторяется.
+    /// <c>-1</c> — ещё ни разу; сбрасывается и сменой знания, чтобы смена чисел не потерялась.
+    /// </summary>
+    private int _groupsLogged = -1;
 
     /// <summary>
     /// «СПИСОК МОГ ИЗМЕНИТЬСЯ» — ОДИН БИТ от <c>api-session/status</c> в уже открытом <c>$events</c>
@@ -4011,29 +6209,30 @@ public sealed class PhoneGate : IDisposable
     private PhoneWorkspaceDoors WorkspaceDoors => _doors.Workspace ?? PhoneWorkspaceDoors.None;
 
     /// <summary>
-    /// НАБОР АРХИВНЫХ СЕССИЙ — ИЗ <c>workspace/follow</c>, С КЭШЕМ НА 30 СЕКУНД (слово владельца
-    /// 11.11.2026, R1 §3.2).
+    /// ЗНАНИЕ ПРОСТРАНСТВ — ИЗ <c>workspace/follow</c>, С КЭШЕМ НА 30 СЕКУНД (S6, ADR-2 проекта).
     ///
-    /// **Что читается:** РОВНО <c>archivedSessionIds</c>. <c>items[].path/title/sessionIds</c> и
+    /// **Что читается:** <c>archivedSessionIds</c> (фильтр архива) и
+    /// <c>items[].{workspaceId,title,sessionIds,createdAt}</c> — заголовки групп, членство и `createdAt`
+    /// для правила «по умолчанию» DSH. <c>items[].path</c>, <c>items[].updatedAt</c> и
     /// <c>pinnedSessionIds</c> не читаются вовсе — значит не могут уехать ни телефону, ни в журнал (R1 §1.2).
     ///
-    /// **Не прочиталось — НЕ фильтруем:** <c>null</c>, список отдаётся КАК ЕСТЬ, а причина названа
-    /// в журнале (один раз на причину). Отфильтровать наугад хуже, чем не отфильтровать: человек
-    /// остался бы без списка из-за архива (R1 §3.2, третье правило фазы).
+    /// **Не прочиталось — НЕ фильтруем и НЕ группируем:** <c>null</c>, список отдаётся КАК ЕСТЬ
+    /// и без заголовков (`grouping:"unread"`), а причина называется в журнале (один раз на причину).
+    /// Действовать наугад хуже, чем не действовать: человек остался бы без списка из-за архива (R1 §3.2).
     ///
     /// **Поток закрывается здесь же:** одно чтение — один <c>WS</c>, как у D4; поток никогда не
     /// переживает выдачу списка (R1 §1.4).
     /// </summary>
-    private IReadOnlySet<string>? Archived()
+    private PhoneWorkspaceView? Workspace()
     {
         lock (_gate)
         {
-            if (_archivedLoaded && _doors.Clock() - _archivedAt < ArchiveLifetime) return _archived;
+            if (_workspaceLoaded && _doors.Clock() - _workspaceAt < ArchiveLifetime) return _workspace;
         }
 
         var doors = WorkspaceDoors;
 
-        if (!doors.Present) return ArchiveProblem("no-door");
+        if (!doors.Present) return WorkspaceProblem("no-door");
 
         // ЖДЁМ ПЕРВЫЙ КАДР ЧЕРЕЗ ЗАДАЧУ, А НЕ ЧЕРЕЗ КАНАЛ: читать `Channel` СИНХРОННО нельзя —
         // его `ValueTask` при асинхронном завершении бросает «операция не завершена» (найдено
@@ -4045,7 +6244,7 @@ public sealed class PhoneGate : IDisposable
             if (PhoneArchive.IsBaseline(frame)) baseline.TrySetResult(frame);
         });
 
-        if (link is null) return ArchiveProblem("open");
+        if (link is null) return WorkspaceProblem("open");
 
         try
         {
@@ -4057,35 +6256,53 @@ public sealed class PhoneGate : IDisposable
             link.Dispose();
         }
 
-        if (!baseline.Task.IsCompletedSuccessfully) return ArchiveProblem("baseline");
+        if (!baseline.Task.IsCompletedSuccessfully) return WorkspaceProblem("baseline");
 
-        var archive = PhoneArchive.Read(baseline.Task.Result);
+        var view = PhoneArchive.Read(baseline.Task.Result);
 
-        if (!archive.Ok) return ArchiveProblem("shape(" + archive.Error + ")");
+        if (!view.Ok) return WorkspaceProblem("shape(" + view.Error + ")");
 
         lock (_gate)
         {
-            _archived = archive.Archived;
-            _archivedAt = _doors.Clock();
-            _archivedLoaded = true;
-            _archiveProblem = string.Empty;
+            _workspace = view;
+            _workspaceAt = _doors.Clock();
+            _workspaceLoaded = true;
+            _workspaceProblem = string.Empty;
         }
 
-        return archive.Archived;
+        return view;
     }
 
-    /// <summary>Запомнить причину «архив не прочитан» — В ЖУРНАЛ ТОЛЬКО ПРИ СМЕНЕ ПРИЧИНЫ.</summary>
-    private IReadOnlySet<string>? ArchiveProblem(string reason)
+    /// <summary>
+    /// ЗАБЫТЬ ЗНАНИЕ ПРОСТРАНСТВ — ПОСЛЕ ПЕРЕИМЕНОВАНИЯ И СОЗДАНИЯ (ADR-2).
+    ///
+    /// **Зачем.** Знание живёт 30 с. После своего успешного переименования телефон до этого срока
+    /// видел бы СТАРОЕ имя, а после создания — не видел бы новой сессии в группе; это K5 «числа не лгут».
+    /// Пометки «загружено» нет — следующее чтение списка откроет поток заново.
+    /// </summary>
+    private void ForgetWorkspace()
     {
         lock (_gate)
         {
-            _archived = null;
-            _archivedAt = _doors.Clock();
-            _archivedLoaded = true;
+            _workspace = null;
+            _workspaceAt = DateTimeOffset.MinValue;
+            _workspaceLoaded = false;
+            _groupsLogged = -1;
+        }
+    }
 
-            if (string.Equals(_archiveProblem, reason, StringComparison.Ordinal)) return null;
+    /// <summary>Запомнить причину «пространства не прочитаны» — В ЖУРНАЛ ТОЛЬКО ПРИ СМЕНЕ ПРИЧИНЫ.</summary>
+    private PhoneWorkspaceView? WorkspaceProblem(string reason)
+    {
+        lock (_gate)
+        {
+            _workspace = null;
+            _workspaceAt = _doors.Clock();
+            _workspaceLoaded = true;
 
-            _archiveProblem = reason;
+            if (string.Equals(_workspaceProblem, reason, StringComparison.Ordinal)) return null;
+
+            _workspaceProblem = reason;
         }
 
         _doors.Log(string.Format(CultureInfo.CurrentCulture, PanelStrings.PhoneWorkspaceFailedLogFormat, reason));
@@ -4140,15 +6357,19 @@ public sealed class PhoneGate : IDisposable
         {
             return PhoneHttpResponse.Words(
                 502, false,
-                string.Format(CultureInfo.CurrentCulture, PanelStrings.PhoneGateEngineSilentFormat, engine.Body));
+                EngineSilent(request, engine));
         }
 
         if (engine.RefusedOurLogin)
         {
             return PhoneHttpResponse.Words(
                 502, false,
-                string.Format(CultureInfo.CurrentCulture, PanelStrings.PhoneGateEngineRefusedFormat, engine.Status));
+                Loc.TIn(Language(request), nameof(PanelStrings.PhoneGateEngineRefusedFormat), engine.Status));
         }
+
+        // ПРЕДЕЛЫ КАРТИНКИ — ИЗ ЭТОГО ЖЕ ОТВЕТА, БЕЗПЛАТНО (S3b, контракт t1 §5): список читается для
+        // экрана, а `projections.values.imageLimits` лежит в тех же строках. Своего вызова двери не нужно.
+        RememberImageLimits(engine.Body);
 
         // ПРИЗНАК «СПИСОК МОГ ИЗМЕНИТЬСЯ» — СНИМАЕТСЯ ЗДЕСЬ ЖЕ: один кадр api-session/status —
         // одно перечитывание телефоном, а не вечное «stale: true» на каждой выдаче (R1 §5.2).
@@ -4262,7 +6483,7 @@ public sealed class PhoneGate : IDisposable
     /// (следующий кадр или `ping`): тогда поток движка закрывается сразу, а не держится до предела.
     /// </summary>
     private async Task RunLiveAsync(
-        NetworkStream stream,
+        Stream stream,
         CancellationToken token,
         string sessionId,
         string language,
@@ -4304,7 +6525,15 @@ public sealed class PhoneGate : IDisposable
         var end = _doors.Clock() + LiveLifetime;
         var ping = _doors.Clock() + LivePing;
 
-        var link = follow.Open(sessionId, frame => frames.Writer.TryWrite(LivePiece.Transcript(frame)));
+        // ЛЮБОЙ КАДР ПОТОКА — И ВРЕМЯ ПУНКТОВ ИЗ НЕГО: `agent/inbox/spliced` несёт `time` и `inserted[]`
+        // (замер t2 §4). Ленте это событие не показывается, а карте времени даёт ответ без страницы.
+        var link = follow.Open(sessionId, frame =>
+        {
+            if (PhoneLiveFrames.Splice(frame, out var splicedAt, out var splicedIds))
+                _queueTimes.PutItems(sessionId, splicedIds, splicedAt, _doors.Clock());
+
+            frames.Writer.TryWrite(LivePiece.Transcript(frame));
+        });
 
         if (link is null)
         {
@@ -4335,7 +6564,8 @@ public sealed class PhoneGate : IDisposable
             {
                 // 64 КиБ — ПОТОЛОК ОДНОГО СОБЫТИЯ (DEF-071), и он относится и к очереди:
                 // запас под `data: ` и разделитель, чтобы уложиться в потолок ЦЕЛИКОМ.
-                var live = PhoneQueue.Live(frame, sessionId, noLiveWords, PhoneLiveFrames.MaxEventBytes - 1024);
+                var live = PhoneQueue.Live(
+                    frame, sessionId, noLiveWords, PhoneLiveFrames.MaxEventBytes - 1024, QueueClock(sessionId));
 
                 if (live.View is null)
                 {
@@ -4411,28 +6641,40 @@ public sealed class PhoneGate : IDisposable
                     continue;
                 }
 
-                var translated = PhoneLiveFrames.Translate(piece.Json);
+                // DEF-279: одно событие журнала может дать ДВЕ записи (слово агента и размышление шага) —
+                // телефону это два кадра `event` того же потока. Всё остальное — по одному.
+                var stop = false;
 
-                if (translated.Kind == PhoneLiveKind.Ignored)
+                foreach (var translated in PhoneLiveFrames.TranslateAll(piece.Json))
                 {
-                    dropped += Math.Max(1, translated.Dropped);
-                    continue;
+                    if (translated.Kind == PhoneLiveKind.Ignored)
+                    {
+                        dropped += Math.Max(1, translated.Dropped);
+                        continue;
+                    }
+
+                    if (translated.Kind is PhoneLiveKind.Failed or PhoneLiveKind.Ended)
+                    {
+                        await WriteSseAsync(
+                            stream, "error",
+                            PhoneSse.Error("lost", Loc.T(PanelStrings.PhoneWebLiveLost)), token).ConfigureAwait(false);
+
+                        stop = true;
+                        break;
+                    }
+
+                    if (!await WriteSseAsync(stream, translated.Name, translated.Json, token).ConfigureAwait(false))
+                    {
+                        stop = true;
+                        break;
+                    }
+
+                    shown++;
+                    dropped += translated.Dropped;
+                    trimmed += translated.Trimmed;
                 }
 
-                if (translated.Kind is PhoneLiveKind.Failed or PhoneLiveKind.Ended)
-                {
-                    await WriteSseAsync(
-                        stream, "error",
-                        PhoneSse.Error("lost", Loc.T(PanelStrings.PhoneWebLiveLost)), token).ConfigureAwait(false);
-
-                    break;
-                }
-
-                if (!await WriteSseAsync(stream, translated.Name, translated.Json, token).ConfigureAwait(false)) break;
-
-                shown++;
-                dropped += translated.Dropped;
-                trimmed += translated.Trimmed;
+                if (stop) break;
 
                 // ПОТОК ДВИЖКА КОНЧИЛСЯ БЕЗ КАДРА: телефону говорится «связь оборвалась»,
                 // и он переподключится сам — новый `snapshot` и есть догон.
@@ -4498,7 +6740,7 @@ public sealed class PhoneGate : IDisposable
     /// закрывается сразу — в `finally` и ДО последнего чанка.
     /// </summary>
     private async Task RunListLiveAsync(
-        NetworkStream stream,
+        Stream stream,
         CancellationToken token,
         PhoneEventDoors events)
     {
@@ -4647,7 +6889,7 @@ public sealed class PhoneGate : IDisposable
 
     /// <summary>ЗАПИСАТЬ ОДНО СОБЫТИЕ. <c>false</c> — клиент ушёл (или сокет отказал): поток кончается.</summary>
     private static async Task<bool> WriteSseAsync(
-        NetworkStream stream, string name, string json, CancellationToken token)
+        Stream stream, string name, string json, CancellationToken token)
     {
         try
         {
@@ -4663,14 +6905,14 @@ public sealed class PhoneGate : IDisposable
     }
 
     /// <summary>Голова живого потока: без `Content-Length`, с чанками и теми же запретами, что у всех ответов.</summary>
-    private static async Task WriteSseHeadAsync(NetworkStream stream, CancellationToken token)
+    private static async Task WriteSseHeadAsync(Stream stream, CancellationToken token)
     {
         await stream.WriteAsync(Encoding.ASCII.GetBytes(PhoneSse.Head), token).ConfigureAwait(false);
         await stream.FlushAsync(token).ConfigureAwait(false);
     }
 
     /// <summary>КОНЕЦ CHUNKED-ПОТОКА: <c>0\r\n\r\n</c>. Не бросает: клиент мог уже уйти.</summary>
-    private static async Task FinishSseAsync(NetworkStream stream)
+    private static async Task FinishSseAsync(Stream stream)
     {
         try
         {
@@ -4738,15 +6980,7 @@ public sealed class PhoneGate : IDisposable
     {
         deviceId = string.Empty;
 
-        var cookie = CookieValueOf(request.Cookie);
-
-        if (cookie.Length == 0) return false;
-
-        var dot = cookie.IndexOf('.');
-        if (dot <= 0 || dot == cookie.Length - 1) return false;
-
-        var device = cookie[..dot];
-        var signature = cookie[(dot + 1)..];
+        if (!SplitCookie(request.Cookie, out var device, out var signature)) return false;
 
         if (!PhonePass.Load(_doors.Pass).VerifyDevice(device, signature)) return false;
 
@@ -4754,6 +6988,43 @@ public sealed class PhoneGate : IDisposable
 
         return true;
     }
+
+    /// <summary>
+    /// РАЗОБРАТЬ НАШУ COOKIE НА УСТРОЙСТВО И ПОДПИСЬ — ОДНО МЕСТО НА ДВЕ ПРОВЕРКИ (t18).
+    ///
+    /// Нужно потому, что теперь cookie проверяется ДВАЖДЫ: до чтения тела (чтобы не читать 28 МиБ
+    /// у незваного) и в двери перед действием. Два разбора одной строки — это два места, где можно
+    /// разойтись, а расхождение здесь — дыра.
+    /// </summary>
+    private static bool SplitCookie(string? cookieHeader, out string device, out string signature)
+    {
+        device = string.Empty;
+        signature = string.Empty;
+
+        var cookie = CookieValueOf(cookieHeader);
+
+        if (cookie.Length == 0) return false;
+
+        var dot = cookie.IndexOf('.');
+        if (dot <= 0 || dot == cookie.Length - 1) return false;
+
+        device = cookie[..dot];
+        signature = cookie[(dot + 1)..];
+
+        return true;
+    }
+
+    /// <summary>
+    /// ПОДЛИННОСТЬ ПРОПУСКА ДО ЧТЕНИЯ ТЕЛА — БЕЗ СЕТИ И БЕЗ ДЕЙСТВИЯ (t18, R-08).
+    ///
+    /// ⚠️ **Проверяется ПОДПИСЬ, а не наличие cookie.** Первая редакция раннего отказа смотрела
+    /// только «есть ли `dsh-phone`» — и запрос `Cookie: dsh-phone=x` с `Content-Length: 29 360 128`
+    /// снова заставлял калитку читать (и выделять) 28 МиБ до отказа. Дешёвая проверка обязана
+    /// быть такой же строгой, как `Authorized`, иначе она — способ обойти `Authorized`.
+    /// </summary>
+    private bool OwnCookie(string? cookieHeader) =>
+        SplitCookie(cookieHeader, out var device, out var signature)
+        && PhonePass.Load(_doors.Pass).VerifyDevice(device, signature);
 
     /// <summary>Значение НАШЕЙ cookie из заголовка `Cookie`. Чужие cookie не трогаются вовсе.</summary>
     public static string CookieValueOf(string? cookieHeader)
@@ -4805,9 +7076,11 @@ public sealed class PhoneGate : IDisposable
     /// top-level переход GET'ом из другого приложения cookie получает — ровно случай QR.
     /// `HttpOnly` и срок жизни сохранены без изменений.
     /// </summary>
-    public static string SetCookie(string value) =>
+    public static string SetCookie(string value, bool secure = false) =>
         CookieName + "=" + value
-        + "; Path=/; HttpOnly; SameSite=Lax; Max-Age="
+        + "; Path=/; HttpOnly; SameSite=Lax"
+        + (secure ? "; Secure" : string.Empty)
+        + "; Max-Age="
         + (int)CookieLifetime.TotalSeconds;
 
     // ---- попытки ----------------------------------------------------------------------------
@@ -4837,11 +7110,12 @@ public sealed class PhoneGate : IDisposable
     /// Предел дочитывания назван: клиент, который шлёт бесконечно, держит соединение не дольше
     /// общего срока запроса (<see cref="RequestTimeout"/>) и не больше полумегабайта.
     /// </summary>
-    private static async Task LingerAsync(NetworkStream stream, CancellationToken token)
+    private static async Task LingerAsync(TcpClient client, Stream stream, CancellationToken token)
     {
         try
         {
-            stream.Socket.Shutdown(SocketShutdown.Send);
+            if (stream is SslStream ssl) await ssl.ShutdownAsync().ConfigureAwait(false);
+            client.Client.Shutdown(SocketShutdown.Send);
 
             var scrap = new byte[4096];
             var left = 512 * 1024;
@@ -4860,8 +7134,10 @@ public sealed class PhoneGate : IDisposable
         }
     }
 
-    private static async Task WriteAsync(NetworkStream stream, PhoneHttpResponse response, CancellationToken token)    {
-        var body = Encoding.UTF8.GetBytes(response.Body);
+    private static async Task WriteAsync(Stream stream, PhoneHttpResponse response, CancellationToken token)    {
+        // ТЕЛО — БАЙТЫ, ЕСЛИ ОНИ ЕСТЬ (картинка), ИНАЧЕ UTF-8 от строки. Это ОДНО место на все ответы:
+        // второй двери в сокет у калитки нет, поэтому и «двоичное тело забыли на одном пути» не бывает.
+        var body = response.BodyBytes ?? Encoding.UTF8.GetBytes(response.Body);
 
         var head = new StringBuilder()
             .Append("HTTP/1.1 ").Append(response.Status).Append(' ').Append(Reason(response.Status)).Append("\r\n")
@@ -4943,6 +7219,12 @@ public sealed class PhoneGate : IDisposable
     /// <see cref="Sse"/> — ЖИВОЙ ПОТОК, А НЕ ГОТОВЫЙ ОТВЕТ: у такого ответа НЕТ <c>Content-Length</c>,
     /// голову пишет <see cref="WriteSseHeadAsync"/>, а события — та же дверь (одна на поток).
     /// <see cref="Lease"/> — место живого экрана: возвращается, когда ответ (включая поток) кончился.
+    ///
+    /// <see cref="BodyBytes"/> — ДВОЙНОЕ ТЕЛО, И ЭТО НЕ ДУБЛЬ НА ПАМЯТЬ: у всех прежних дверей тело —
+    /// ТЕКСТ (JSON, страница, слова), а у двери чтения вложения тело — КАРТИНКА (до 8 МиБ двоичных
+    /// байт). Хранить её строкой значит либо соврать про <c>Content-Length</c> (UTF-8 съест байты
+    /// выше 0x7F), либо гонять кадр через base64 и обратно. Поэтому у ответа ДВА поля, и в сокет
+    /// уходит ровно одно: <see cref="BodyBytes"/>, а если его нет — байты <see cref="Body"/>.
     /// </summary>
     private sealed record PhoneHttpResponse(
         int Status,
@@ -4950,11 +7232,12 @@ public sealed class PhoneGate : IDisposable
         string Body,
         string? Cookie,
         string? Location = null,
-        Func<NetworkStream, CancellationToken, Task>? Sse = null,
+        Func<Stream, CancellationToken, Task>? Sse = null,
         IDisposable? Lease = null,
         IReadOnlyList<(string Name, string Value)>? Headers = null,
         TimeSpan? OwnTimeout = null,
-        Func<CancellationToken, Task<PhoneHttpResponse>>? Late = null)
+        Func<CancellationToken, Task<PhoneHttpResponse>>? Late = null,
+        byte[]? BodyBytes = null)
     {
         public static PhoneHttpResponse Json(int status, string body) =>
             new(status, "application/json; charset=utf-8", body, null);
@@ -4985,13 +7268,7 @@ public sealed class PhoneGate : IDisposable
 
     /// <summary>Доводы в JSON одной строкой — тем же кодировщиком, что и слова человеку.</summary>
     private static string Quote(string text) => JsonSerializer.Serialize(text ?? string.Empty, Readable);
+
+
+
 }
-
-
-
-
-
-
-
-
-

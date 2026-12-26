@@ -62,7 +62,8 @@ public static class EngineInstallSelfTest
 
         // ЗАМОК ЧИТАЕТСЯ ПЕРВЫМ: из него берётся ПОРОГ версии Node (решение владельца `7265d9d`),
         // и решать «годится ли Node» без замка нельзя — тогда осталась бы только нижняя граница 20.
-        var lockFile = EngineTreeLock.Load();
+        var locks = EngineTreeLocks.Load();
+        var lockFile = locks.For(EngineRpcSurface.CurrentOnVersion);
 
         // NODE: на чистой машине его может не быть вовсе, а может стоять старый — и тогда панель
         // добывает СВОЙ (скачанный с официального источника и сверенный). Это и есть первый шаг
@@ -129,6 +130,8 @@ public static class EngineInstallSelfTest
             report.Add($"подложенная беда: папка {bedaDir}, npm заведомо отказывает");
 
             var beda = EngineInstaller.Install(
+                // ⚠️ Версия названа ЯВНО: подсказки из сети могут ещё не знать новую линию, а проба
+                // проверяет установку по замку, а не файл подсказок.
                 lockFile, hints, bedaDir, systemNode, null,
                 // ⚠️ Подставная дверь отвечает про КОНКРЕТНЫЙ путь: пустой путь — «версии не знаю»,
                 // и установщик тогда идёт за своим Node. Первая редакция пробы отвечала «годится»
@@ -138,7 +141,7 @@ public static class EngineInstallSelfTest
                     path => string.Equals(path, node.NodePath, StringComparison.OrdinalIgnoreCase) ? node.Version : string.Empty,
                     (_, _, _, _) => new EngineNpmRun(1, "подложенная беда: отказ npm", false),
                     installDir => EngineTreeDisk.From(installDir)),
-                steps.Add, () => node, context.Paths.EngineStateFile);
+                steps.Add, () => node, context.Paths.EngineStateFile, locks, lockFile.EngineVersion);
 
             foreach (var step in steps) report.Add("ход| " + step);
             steps.Clear();
@@ -154,8 +157,8 @@ public static class EngineInstallSelfTest
             // И главное: рабочая установка и запись о ней ЦЕЛЫ.
             var afterBeda = EngineInstallRecord.Read(context.Paths.EngineStateFile);
 
-            Check("запись «что стоит сейчас» не тронута откатом", afterBeda.EngineVersion == EngineRpcSurface.MeasuredOnVersion);
-            Check("прежняя (рабочая) папка движка цела", Directory.Exists(OwnEngine.VersionDir(engineDir, EngineRpcSurface.MeasuredOnVersion)));
+            Check("запись «что стоит сейчас» не тронута откатом", afterBeda.EngineVersion == lockFile.EngineVersion);
+            Check("прежняя (рабочая) папка движка цела", Directory.Exists(OwnEngine.VersionDir(engineDir, lockFile.EngineVersion)));
 
             // Живую пробу сервера на подложенной беде не гоняем: движка там уже нет.
             Print(report);
@@ -175,7 +178,7 @@ public static class EngineInstallSelfTest
         // РЕШЕНИЕ установщика, а не обходит его.
         var result = EngineInstaller.Install(
             lockFile, hints, engineDir, systemNode, null, EngineInstallDoors.Real, steps.Add, () => node,
-            context.Paths.EngineStateFile);
+            context.Paths.EngineStateFile, locks, lockFile.EngineVersion);
 
         startedAt.Stop();
 
@@ -218,7 +221,7 @@ public static class EngineInstallSelfTest
                 Environment.SetEnvironmentVariable(DshEngine.NodeOverrideVariable, previousNode);
             }
 
-            Check("проба на поставленном движке прошла (нужные имена 77, 8 умений)", probe == 0);
+            Check("проба на поставленном движке прошла (нужные имена и 8 умений)", probe == 0);
         }
 
         Print(report);

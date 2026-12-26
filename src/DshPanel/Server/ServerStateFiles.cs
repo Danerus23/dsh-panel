@@ -44,6 +44,16 @@ public sealed record ServerStateFiles(
     /// </summary>
     public Func<string> DescribeOwnServer { get; init; } = () => string.Empty;
 
+    /// <summary>
+    /// КАТАЛОГ СОСТОЯНИЯ ПАНЕЛИ (<c>state\</c>) — тот же, где лежат файлы этого типа. Из него
+    /// контроллер сервера берёт место для ФАЙЛА ВЫВОДА ДВИЖКА (<c>state\engine-&lt;pid&gt;.log</c>,
+    /// DEF-186): второе место, где вычисляются пути панели, заводить нельзя.
+    ///
+    /// Пусто — прогон без права на данные панели (<see cref="None"/>): файла вывода движка не будет
+    /// вовсе, и это то же правило, что «файлов состояния нет»: чужой каталог проверка не трогает.
+    /// </summary>
+    public Func<string> StateDirectory { get; init; } = () => string.Empty;
+
 
     /// <summary>
     /// Права на файлы нет — например, прогон проверки. **Пусто и молча**, и это осознанно:
@@ -87,6 +97,7 @@ public sealed record ServerStateFiles(
             ClearOwnServer: () => Delete(paths.OwnServerFile))
         {
             DescribeOwnServer = () => paths.OwnServerFile,
+            StateDirectory = () => paths.StateDir,
         };
     }
 

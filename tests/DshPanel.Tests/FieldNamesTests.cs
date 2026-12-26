@@ -73,8 +73,10 @@ public class FieldNamesTests
                 }
 
                 // СЧЁТ ИЗ РАЗМЕТКИ: сколько полей объявлено — столько обязано найтись в окне.
+                // ⚠️ У главного окна единственное поле (список агента) собирается КОДОМ, поэтому
+                // число названо здесь: см. `AssertNamed`.
                 var counted =
-                    AssertNamed(main, "MainWindow.axaml") +
+                    AssertNamed(main, "MainWindow.axaml", fieldsInCode: 1) +
                     AssertNamed(settings, "SettingsWindow.axaml") +
                     AssertNamed(backups, "BackupWindow.axaml") +
                     AssertNamed(issue, "IssueWindow.axaml");
@@ -141,23 +143,32 @@ public class FieldNamesTests
     /// ОДНО УТВЕРЖДЕНИЕ НА ОКНО: каждое найденное поле названо, имя равно подписи, а число найденных
     /// полей равно числу, объявленному в разметке этого окна. Возвращает число полей.
     /// </summary>
-    private static int AssertNamed(Window window, string markup)
+    private static int AssertNamed(Window window, string markup, int? fieldsInCode = null)
     {
         // ЛОГИЧЕСКОЕ ДЕРЕВО, А НЕ ВИЗУАЛЬНОЕ: в шаблоне `NumericUpDown` и `ComboBox` есть СВОИ
         // внутренние TextBox/TextBlock, и визуальный перебор нашёл бы их тоже — они не поля
-        // разметки, имени им не назначить, а счёт разошёлся бы с markup'ом (проверено прогоном:
-        // «в окне 2, в разметке 1»). Поля разметки — логические дети окна.
+        // разметки, имени им не назначить, а счёт разошёлся бы с markup'ом.
+        //
+        // ⚠️ `Distinct()` — из-за ВКЛАДОК (t7): окно копий стало `TabControl`, а он ОТДАЁТ
+        // СОДЕРЖИМОЕ ВЫБРАННОЙ ВКЛАДКИ СРАЗУ ПО ДВУМ ПУТЯМ (сам `TabItem` и его presenter).
+        // Замер: в окне «нашлось 5 полей, а в разметке 3» — те же ОБЪЕКТЫ приходили дважды
+        // (сверено по хеш-кодам), то есть полей не больше, а путей к ним больше. Два разных
+        // объекта с одним именем это не скроет: они останутся двумя.
         var fields = window.GetLogicalDescendants().OfType<Control>()
             .Where(control => control is TextBox or ComboBox or NumericUpDown)
+            .Distinct()
             .ToList();
 
-        var declared = DeclaredFields(markup);
+        // СКОЛЬКО ПОЛЕЙ ЖДАТЬ. Обычно — столько же, сколько объявлено в разметке: так «все
+        // названы» не может остаться правдой при недоперебранном дереве. У ГЛАВНОГО ОКНА
+        // в разметке полей больше нет (C2-b, t45: строки собираются кодом), и число приходит
+        // ЗДЕСЬ же — иначе проверка мерила бы пустоту и зеленела.
+        var declared = fieldsInCode ?? DeclaredFields(markup);
 
         Assert.True(
             fields.Count == declared,
-            $"{markup}: в окне нашлось полей {fields.Count}, а в разметке объявлено {declared} — "
+            $"{markup}: в окне нашлось полей {fields.Count}, а ожидалось {declared} — "
             + "перебор идёт не по всем полям, и «все названы» было бы неправдой");
-
         foreach (var field in fields)
         {
             var where = $"{markup}, поле «{field.Name}»";

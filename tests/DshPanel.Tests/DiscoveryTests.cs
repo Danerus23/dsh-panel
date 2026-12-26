@@ -871,4 +871,166 @@ public class DiscoveryTests
         Assert.False(state.IsRunning);
         Assert.Empty(writes);
     }
+
+    // ---- отпечаток по HTTP: оба маркера и предел по времени ---------------------------------
+
+    /// <summary>
+    /// ОТПЕЧАТОК ПО СЕТИ: 401 с новым маркером 0.3.0 («Connect to this Host») признаётся так же, как
+    /// старый (0.1.5/0.2.1), а иное тело/иной код — нет. Сервер здесь НАСТОЯЩИЙ TCP на петле.
+    /// </summary>
+    [Fact]
+    public void Отпечаток_по_HTTP_принимает_оба_маркера_и_только_их()
+    {
+        using var old = new RawFingerprintServer(401, "dsh web authentication required; reopen the URL printed by dsh web.");
+        using var fresh = new RawFingerprintServer(401, "<html><head><title>Connect to this Host</title></head><body>Connect to this Host</body></html>");
+        using var stranger = new RawFingerprintServer(401, "authentication required");
+        using var ok = new RawFingerprintServer(200, "dsh web authentication required");
+
+        Assert.True(ServerDiscovery.AnswersFingerprint(old.Port, TimeSpan.FromSeconds(1)));
+        Assert.True(ServerDiscovery.AnswersFingerprint(fresh.Port, TimeSpan.FromSeconds(1)));
+        Assert.False(ServerDiscovery.AnswersFingerprint(stranger.Port, TimeSpan.FromSeconds(1)));
+        Assert.False(ServerDiscovery.AnswersFingerprint(ok.Port, TimeSpan.FromSeconds(1)));
+    }
+
+    /// <summary>
+    /// ПРОБА ОТПЕЧАТКА ОГРАНИЧЕНА ПО ВРЕМЕНИ: порт принимает соединение и МОЛЧИТ — ответ «не DSH»
+    /// приходит за собственный предел пробы, а не висит. Это половина урока разведки 19.12.2026:
+    /// вторая половина — новый маркер 0.3.0, без которого selftest ждал 480 с.
+    /// </summary>
+    [Fact]
+    public void Проба_отпечатка_не_висит_на_молчащем_порту()
+    {
+        using var silent = new SilentSocket();
+
+        var clock = new System.Diagnostics.Stopwatch();
+        clock.Start();
+        var answered = ServerDiscovery.AnswersFingerprint(silent.Port, TimeSpan.FromMilliseconds(200));
+        clock.Stop();
+
+        Assert.False(answered);
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), $"проба отпечатка шла {clock.Elapsed.TotalSeconds:F1} с — предела нет");
+    }
+
+    /// <summary>Срок больше предела не удлиняет пробу: предел — часть ответа, а не пожелание.</summary>
+    [Fact]
+    public void Срок_больше_предела_не_удлиняет_пробу()
+    {
+        // Сам предел — короткий (две секунды, не больше пяти): иначе молчащий порт держал бы пробу вечно.
+        Assert.InRange(ServerDiscovery.FingerprintTimeout, TimeSpan.FromMilliseconds(100), TimeSpan.FromSeconds(5));
+
+        using var silent = new SilentSocket();
+
+        var clock = new System.Diagnostics.Stopwatch();
+        clock.Start();
+        var answered = ServerDiscovery.AnswersFingerprint(silent.Port, TimeSpan.FromSeconds(5));
+        clock.Stop();
+
+        Assert.False(answered);
+
+        // Без ограничения срока вызов ждал бы все пять секунд; с ним — только свой предел (2 с).
+        Assert.True(
+            clock.Elapsed < TimeSpan.FromSeconds(4),
+            $"проба отпечатка шла {clock.Elapsed.TotalSeconds:F1} с — жёсткий предел {ServerDiscovery.FingerprintTimeout.TotalSeconds:F0} с не работает");
+    }
+
+    /// <summary>Настоящий HTTP-ответ на петле: заданный код и тело, один запрос за соединение.</summary>
+    private sealed class RawFingerprintServer : IDisposable
+    {
+        private readonly System.Net.Sockets.TcpListener _listener;
+        private readonly int _status;
+        private readonly string _body;
+
+        public RawFingerprintServer(int status, string body)
+        {
+            _status = status;
+            _body = body;
+            _listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            _listener.Start();
+            Port = ((System.Net.IPEndPoint)_listener.LocalEndpoint).Port;
+            new System.Threading.Thread(Serve) { IsBackground = true }.Start();
+        }
+
+        public int Port { get; }
+
+        private void Serve()
+        {
+            while (true)
+            {
+                try
+                {
+                    using var client = _listener.AcceptTcpClient();
+                    using var stream = client.GetStream();
+                    var buffer = new byte[8192];
+                    var request = new System.Text.StringBuilder();
+
+                    // Дочитываем заголовки запроса ЦЕЛИКОМ: закрыть сокет с непрочитанными
+                    // байтами — RST, и клиент может не увидеть наш ответ (на этом тест и попался).
+                    while (!request.ToString().Contains("\r\n\r\n", StringComparison.Ordinal))
+                    {
+                        var read = stream.ReadAtLeast(buffer, 1, throwOnEndOfStream: false);
+                        if (read <= 0) return;
+                        request.Append(System.Text.Encoding.ASCII.GetString(buffer, 0, read));
+                    }
+
+                    var payload = System.Text.Encoding.UTF8.GetBytes(_body);
+                    var head = $"HTTP/1.1 {_status} {(_status == 200 ? "OK" : "ERR")}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {payload.Length}\r\nConnection: close\r\n\r\n";
+                    var headBytes = System.Text.Encoding.ASCII.GetBytes(head);
+                    stream.Write(headBytes, 0, headBytes.Length);
+                    stream.Write(payload, 0, payload.Length);
+                    stream.Flush();
+                }
+                catch (System.Net.Sockets.SocketException) { return; }
+                catch (ObjectDisposedException) { return; }
+            }
+        }
+
+        public void Dispose()
+        {
+            try { _listener.Stop(); } catch { }
+        }
+    }
+
+    /// <summary>Порт, который принимает соединение и молчит: проверка предела ожидания.</summary>
+    private sealed class SilentSocket : IDisposable
+    {
+        private readonly System.Net.Sockets.TcpListener _listener;
+        private readonly List<System.Net.Sockets.TcpClient> _held = new();
+        private volatile bool _stop;
+
+        public SilentSocket()
+        {
+            _listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            _listener.Start();
+            Port = ((System.Net.IPEndPoint)_listener.LocalEndpoint).Port;
+            new System.Threading.Thread(AcceptLoop) { IsBackground = true }.Start();
+        }
+
+        public int Port { get; }
+
+        private void AcceptLoop()
+        {
+            while (!_stop)
+            {
+                try
+                {
+                    var client = _listener.AcceptTcpClient();
+
+                    // Нарочно не читаем и не отвечаем: соединение висит, пока клиент не сдастся.
+                    lock (_held) _held.Add(client);
+                }
+                catch (System.Net.Sockets.SocketException) { return; }
+                catch (ObjectDisposedException) { return; }
+            }
+        }
+
+        public void Dispose()
+        {
+            _stop = true;
+            try { _listener.Stop(); } catch { }
+            lock (_held)
+            {
+                foreach (var client in _held) { try { client.Dispose(); } catch { } }
+            }
+        }
+    }
 }

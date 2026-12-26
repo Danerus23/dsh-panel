@@ -64,8 +64,9 @@ public static class UpdateScript
 
         header.AppendLine("update started " + now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture));
         header.AppendLine("version: " + version);
-        header.AppendLine("target: " + target);
-        header.AppendLine("staged: " + staged);
+        // ПУТИ — МАСКОЙ (t9, DEF-247): журнал лежит на диске, имя пользователя в нём лишнее.
+        header.AppendLine("target: " + LogMask.PathIn(target));
+        header.AppendLine("staged: " + LogMask.PathIn(staged));
         header.AppendLine("start: " + (startArgument.Length > 0 ? startArgument : "plain"));
 
         return header.ToString();

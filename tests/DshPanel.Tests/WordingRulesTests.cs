@@ -47,6 +47,8 @@ public class WordingRulesTests
     {
         "DSH", "PID", "SSH", "NTFS", "FAT", "KB", "MB", "GB", "КБ", "МБ", "ГБ", "ИД",
         "QR", "DHCP", "TCP", "MIT", "PATH", "APPDATA", "SSH", "HTTP", "HTTPS", "CPU", "GPU", "USB", "JSON", "ID",
+        // DEF-266: бренды-аббревиатуры китайских браузеров — это имя, а не крик (список — для того же).
+        "QQ", "UC",
     };
 
     /// <summary>

@@ -29,11 +29,13 @@ export type BottomStackProps = {
    * а в стеке с W10 живёт форма вопроса. `false`/`undefined` — стек живой (обычное состояние).
    */
   inert?: boolean;
+  /** Дополнительный класс поверхности (сессия — своя полоса композера). */
+  className?: string;
 };
 
-export function BottomStack({ children, inert = false }: BottomStackProps) {
+export function BottomStack({ children, inert = false, className }: BottomStackProps) {
   return createPortal(
-    <div className="dp-bottom" inert={inert}>
+    <div className={"dp-bottom" + (className === undefined ? "" : ` ${className}`)} inert={inert}>
       {children}
     </div>,
     document.body,

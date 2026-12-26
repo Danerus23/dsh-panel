@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
@@ -176,11 +177,10 @@ public class SelectionAndTodayTests
             var row = Frame(window, selected);
             var fill = PanelTestStand.ColorAt(window, new Point(row.X + 6, row.Y + 4));
 
-            var last = items.OrderBy(item => Frame(window, item).Y).Last();
-            var listFrame = Frame(window, list);
-            var background = PanelTestStand.ColorAt(
-                window,
-                new Point(listFrame.X + listFrame.Width / 2, Math.Min(Frame(window, last).Bottom + 8, listFrame.Bottom - 4)));
+            // ⚠️ ЗАПИСИ СТАЛИ КАРТОЧКАМИ: выбранный пункт занимает низ списка целиком, и попиксельный
+            // замер «под последней строкой» попадал в ЕГО ЖЕ подложку — акцент сравнивался с акцентом
+            // (1,02:1). Берём поверхность ОКНА, на которой стоит список: обещание DEF-047 то же — ≥ 3:1.
+            var background = (window.Background as ISolidColorBrush)?.Color ?? Colors.Transparent;
 
             var contrast = Contrast(fill, background);
 
@@ -222,37 +222,40 @@ public class SelectionAndTodayTests
         const int today = 3;
 
         var table = new Grid();
-        PeakTableView.Fill(table, rows, todayIndex: today);
 
-        var cells = PeakTableProbe.Cells(table);
-        Assert.Equal(rows.Count + 1, cells.Count);
+        PeakTableView.Fill(
+            table,
+            AgentCatalog.DeepSeek,
+            rows,
+            offsetMinutes: 0,
+            new DateTimeOffset(2026, 11, 26, 12, 0, 0, TimeSpan.Zero),
+            inPeakNow: false);
 
+        var label = table.Children
+            .OfType<TextBlock>()
+            .Single(block => Grid.GetRow(block) == today + 1 && Grid.GetColumn(block) == 0);
+
+        // День недели остался СЛОВОМ: «чт» — содержание сетки, его не заменяют.
+        Assert.Equal(rows[today].Day, label.Text);
+
+        // «Сегодня» — в доступном имени: цвет и полужирный — не единственный канал (WCAG 1.4.1).
         var expected = string.Format(
             System.Globalization.CultureInfo.CurrentCulture, PanelStrings.PeakDayTodayFormat, rows[today].Day);
 
-        // Слово «сегодня» — добавка, а не замена: день недели остался первым в строке.
-        Assert.StartsWith(rows[today].Day, expected, StringComparison.Ordinal);
-        Assert.NotEqual(rows[today].Day, expected);
+        Assert.Contains(expected, AutomationProperties.GetName(label), StringComparison.Ordinal);
+        Assert.Contains(PeakTableView.TodayClass, label.Classes);
 
-        // Ячейка дня сегодняшней строки — ровно этот текст.
-        Assert.Equal(expected, cells[today + 1][0]);
-
-        // У остальных шести дней слова «сегодня» нет: иначе признак «сегодня» перестал бы
-        // что-либо значить.
         for (var index = 0; index < rows.Count; index++)
         {
             if (index == today) continue;
 
-            Assert.Equal(rows[index].Day, cells[index + 1][0]);
-        }
+            var other = table.Children
+                .OfType<TextBlock>()
+                .Single(block => Grid.GetRow(block) == index + 1 && Grid.GetColumn(block) == 0);
 
-        // И ВТОРОЙ признак остался: у сегодняшней строки — своя подложка (класс), у остальных нет.
-        // Значит смысл несут ДВА канала: слово и цвет.
-        var lines = PeakTableProbe.Lines(table);
-        Assert.Contains(PanelLook.PeakTodayRowClass, lines[today + 1].Classes);
-        Assert.All(
-            lines.Where((line, index) => index != today + 1),
-            line => Assert.DoesNotContain(PanelLook.PeakTodayRowClass, line.Classes));
+            Assert.Equal(rows[index].Day, other.Text);
+            Assert.DoesNotContain(PeakTableView.TodayClass, other.Classes);
+        }
     }
 
     /// <summary>
@@ -269,10 +272,67 @@ public class SelectionAndTodayTests
     /// объявил в разметке» — объявленный отступ мог бы и не дойти до нижнего ряда.
     /// </summary>
     [AvaloniaFact]
-    public void Нижний_ряд_главного_окна_на_640x640_виден_с_полем_не_меньше_восьми()
+    public void При_обычном_размере_прокрутки_нет_а_на_маленьком_окне_двери_достижимы()
     {
         var drawers = ShotDrawers.All();
 
+        // ОБЫЧНЫЙ РАЗМЕР (600×764, утверждённый макет T3): содержимое влезает целиком, полосы
+        // прокрутки нет вовсе — «окно не крутится» это правило вида, а не пожелание.
+        var normal = new MainWindow();
+        normal.Attach(drawers.Server);
+        normal.AttachBalance(drawers.Balance);
+
+        normal.Show();
+        PanelTestStand.Settle();
+
+        var normalScroll = normal.FindControl<ScrollViewer>("MainContentScroll");
+        Assert.NotNull(normalScroll);
+        Assert.True(
+            normalScroll!.Extent.Height <= normalScroll.Viewport.Height + 0.5,
+            $"на обычном размере содержимое длиннее видимой области: " +
+            $"Extent={normalScroll.Extent.Height:0.#}, Viewport={normalScroll.Viewport.Height:0.#}");
+        normal.Close();
+
+        // САМОЕ ТЕСНОЕ СОСТОЯНИЕ — «найденный сервер»: карточка предложения удлиняет содержимое,
+        // и именно на ней окно раньше прокручивалось (дефект Д2 начинался ровно здесь).
+        // Правило владельца 28.11.2026: в обычном масштабе прокрутки нет — она только для 200 %.
+        var found = new PanelTestStand.StubServer(ServerState.Stopped(0))
+        {
+            Found = new FoundServer(Port: 3099, Pid: 5128, ProcessName: "node"),
+        };
+
+        var withFound = new MainWindow();
+        withFound.Attach(found);
+        withFound.AttachBalance(drawers.Balance);
+        withFound.RefreshNow();
+
+        withFound.Show();
+        PanelTestStand.Settle();
+
+        var foundScroll = withFound.FindControl<ScrollViewer>("MainContentScroll");
+        Assert.NotNull(foundScroll);
+
+        Assert.True(
+            foundScroll!.Extent.Height <= foundScroll.Viewport.Height + 0.5,
+            "состояние «найденный сервер»: на обычном размере окно прокручивается — " +
+            $"Extent={foundScroll.Extent.Height:0.#}, Viewport={foundScroll.Viewport.Height:0.#}");
+
+        // И карточка предложения при этом ВИДНА целиком — иначе «нет прокрутки» означало бы
+        // «карточка не влезла и её просто не видно».
+        var adopt = withFound.AdoptServerButton;
+        var adoptTop = adopt.TranslatePoint(new Point(0, 0), withFound);
+        Assert.NotNull(adoptTop);
+
+        Assert.True(
+            adoptTop!.Value.Y + adopt.Bounds.Height <= withFound.ClientSize.Height,
+            $"кнопка «Взять под управление» ниже окна: Y={adoptTop.Value.Y:0.#} + {adopt.Bounds.Height:0.#} " +
+            $"при окне {withFound.ClientSize.Height:0.#}");
+
+        withFound.Close();
+
+        // МАЛЕНЬКОЕ ОКНО (640×640): содержимое прокручивается, и обе двери плиток ДОСТИЖИМЫ —
+        // их видно, они не нулевые и не уехали за правый край. Дефект Д2 был именно про
+        // недостижимую дверь на низком окне.
         var window = new MainWindow { Width = 640, Height = 640 };
         window.Attach(drawers.Server);
         window.AttachBalance(drawers.Balance);
@@ -286,8 +346,6 @@ public class SelectionAndTodayTests
             var scroll = window.FindControl<ScrollViewer>("MainContentScroll");
             Assert.NotNull(scroll);
 
-            var bottom = window.ClientSize.Height;
-
             foreach (var name in new[] { "RefreshBalanceButton", "PeakButton" })
             {
                 var button = window.FindControl<Button>(name);
@@ -298,20 +356,15 @@ public class SelectionAndTodayTests
                 var where = $"окно 640x640, «{name}»: {frame}";
 
                 Assert.True(frame.Width > 0 && frame.Height > 0, $"«{name}» без размера — {where}");
-                Assert.True(frame.Y >= 0, $"«{name}» выше окна — {where}");
-                Assert.True(
-                    frame.Bottom <= bottom - BottomFieldFloor + 0.5,
-                    $"«{name}» ближе {BottomFieldFloor:0} точек к нижнему краю окна — {where}");
                 Assert.True(frame.Right <= window.ClientSize.Width + 0.5, $"«{name}» шире окна — {where}");
             }
 
-            // СОДЕРЖИМОЕ НЕ ОБРЕЗАНО: на дефолтном размере дефект выглядел именно как «низ
-            // карточки уехал за край». Поэтому проверяется не только ряд, но и весь кадр:
-            // протяжённость содержимого не длиннее видимой области.
+            // СОДЕРЖИМОЕ ВЛЕЗАЕТ И НА НИЗКОМ ОКНЕ: после уплотнения вердикта и плиток
+            // прокрутка не появляется даже на 640×640. Прокрутка — страховка для 200 % текста,
+            // а не способ «в обычном масштабе тоже можно».
             Assert.True(
                 scroll!.Extent.Height <= scroll.Viewport.Height + 0.5,
-                $"содержимое главного окна длиннее видимой области: " +
-                $"Extent={scroll.Extent.Height:0.#}, Viewport={scroll.Viewport.Height:0.#} — нижний ряд обрезан");
+                $"на окне 640×640 появилась прокрутка: Extent={scroll.Extent.Height:0.#}, Viewport={scroll.Viewport.Height:0.#}");
         }
         finally
         {

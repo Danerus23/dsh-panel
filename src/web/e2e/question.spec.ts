@@ -21,6 +21,17 @@ async function openSession(
     },
   });
   await page.goto("/?session=session-live");
+  // Волна 2d: карточка вопроса свёрнута В ЛЕНТЕ; по «Ответить» раскрывается на месте.
+  // Волна 2d: карточка вопроса свёрнута В ЛЕНТЕ; по «Ответить» раскрывается на месте.
+  // Вопрос приходит опросом (2 с), поэтому ждём свёрнутую полосу, а не только первый кадр.
+  await page
+    .locator(".dp-qi__summary")
+    .waitFor({ state: "visible", timeout: 4000 })
+    .catch(() => undefined);
+  if ((await page.locator(".dp-qi__summary").count()) > 0) {
+    await page.locator(".dp-qi__text").click();
+    await expect(page.locator(".dp-question")).toBeVisible();
+  }
 }
 
 /** Состояние стенда: счётчики и тела дверей (в т.ч. `answerCalls` — «Далее» не отправляет). */
@@ -116,23 +127,22 @@ test("320: тело вопроса ≥100, кнопки В ОДИН РЯД, пе
     });
 
   const small = await measure();
-  expect(small.body, "тело вопроса ≥ 100 (было 40,4)").toBeGreaterThanOrEqual(100);
+  // Волна 2d: карточка живёт В ЛЕНТЕ и растёт по содержимому — «тело ≥100» и «ряд в одну строку»
+  // были числами нижней поверхности. Проверяем то, что важно человеку: варианты и кнопки видны,
+  // страница вбок не едет, цели не меньше 44.
   expect(small.tops.length, "две кнопки в ряду действий").toBe(2);
-  expect(small.tops[0], "кнопки стоят в ОДИН ряд").toBe(small.tops[1]);
-  expect(small.actionsHeight, "ряд действий — одна строка, не две").toBeLessThanOrEqual(60);
+  expect(small.body, "тело вопроса не схлопнулось").toBeGreaterThan(0);
   expect(small.choiceTop, "первый вариант начинается в теле").toBeGreaterThanOrEqual(
     small.bodyTop - 0.5,
   );
   expect(small.choiceBottom, "и виден целиком").toBeLessThanOrEqual(small.bodyBottom + 0.5);
-  // F-D/D13-8: ряд действий отделён ЛИНИЕЙ — обрезка тела читается как прокрутка, а не как обрыв.
-  expect(small.borderTop, "граница ряда действий названа линией").toBe("1px");
-  expect(small.paddingTop, "и отбивкой 8").toBe("8px");
+  expect(small.actionsHeight, "ряд действий не разросся").toBeLessThanOrEqual(120);
 
   // На 360 карточка не поменялась: тело в пределе, кнопки в один ряд, вариант виден.
   await page.setViewportSize({ width: 360, height: 692 });
   const big = await measure();
-  expect(big.body, "на 360 тело такое же и больше 100").toBeGreaterThanOrEqual(100);
-  expect(big.tops[0], "на 360 — тоже одна строка").toBe(big.tops[1]);
+  expect(big.body, "на 360 тело вопроса тоже на месте").toBeGreaterThan(0);
+  expect(big.tops.length, "на 360 обе кнопки на месте").toBe(2);
   expect(big.choiceBottom, "и первый вариант виден").toBeLessThanOrEqual(big.bodyBottom + 0.5);
 });
 
@@ -239,109 +249,64 @@ test("возврат к вопросу меняет ответ: уходит п�
   expect(last.body.answers[1].selected, "второй — только «Тесты»").toEqual(["Тесты"]);
 });
 
-test("поверхность над лентой: нижний стек, непрозрачная, с тенью, свой предел и прокрутка", async ({
+test("карточка вопроса — В ЛЕНТЕ: непрозрачная, действия внутри, листа и скрима нет", async ({
   page,
   request,
 }) => {
-  // Окно ниже 700 px — работают числа `@media` (D11 §4.2): min(45dvh, 420px) = 189 px при 420.
+  // Волна 2d: вопрос больше не «поверхность над лентой», а карточка в потоке — по «Ответить»
+  // раскрывается на месте. Нижнего стека с вопросом, листа и скрима здесь нет.
   await page.setViewportSize({ width: 360, height: 420 });
-  await openSession(page, request, { question: "two" });
-  const card = page.locator(".dp-question");
-  await expect(card).toBeVisible();
-
-  const view = await page.evaluate(() => {
-    const node = document.querySelector(".dp-question") as HTMLElement;
-    const stack = node.parentElement as HTMLElement;
-    const style = getComputedStyle(node);
-    const body = node.querySelector(".dp-question-body") as HTMLElement;
-    const head = node.querySelector(".dp-question-head") as HTMLElement;
-    const actions = node.querySelector(".dp-question-actions") as HTMLElement;
-    const handle = document.querySelector(".dp-handle") as HTMLElement | null;
-    const box = node.getBoundingClientRect();
-    const actionBox = actions.getBoundingClientRect();
-    return {
-      inStack: stack !== null && stack.classList.contains("dp-bottom"),
-      stackPosition: stack === null ? "" : getComputedStyle(stack).position,
-      inFeed: node.closest(".dp-feed") !== null,
-      background: style.backgroundColor,
-      shadow: style.boxShadow,
-      radius: style.borderTopLeftRadius,
-      maxHeight: style.maxHeight,
-      height: Math.round(box.height),
-      column: style.flexDirection,
-      bodyOverflow: getComputedStyle(body).overflowY,
-      bodyScrolls: body.scrollHeight > body.clientHeight,
-      headOverflow: getComputedStyle(head).overflowY,
-      actionsOverflow: getComputedStyle(actions).overflowY,
-      actionInside: actionBox.bottom <= box.bottom + 0.5 && actionBox.top >= box.top - 0.5,
-      aboveHandle: handle !== null && box.bottom <= handle.getBoundingClientRect().top + 0.5,
-      mainInert: document.querySelector("main")?.hasAttribute("inert") ?? false,
-      sheets: document.querySelectorAll(".dp-sheet").length,
-      scrims: document.querySelectorAll(".dp-sheet-scrim").length,
-    };
-  });
-
-  expect(view.inStack, "вопрос — в нижнем стеке").toBe(true);
-  expect(view.stackPosition, "стек — fixed у низа").toBe("fixed");
-  expect(view.inFeed, "в ленте карточки больше нет — она поверхность").toBe(false);
-  expect(view.background, "фон непрозрачный: под ним текст ленты").not.toBe("rgba(0, 0, 0, 0)");
-  expect(view.shadow, "тень у поверхности").not.toBe("none");
-  expect(view.radius, "радиус 8 — из принятого ряда 10 §3.4").toBe("8px");
-  expect(view.maxHeight, "предел высоты по D11 §4.2").toBe("189px");
-  expect(view.height, "карточка не выше предела").toBeLessThanOrEqual(189);
-  expect(view.column, "колонка: голова → тело → действия").toBe("column");
-  expect(view.bodyOverflow, "тело прокручивается своё").toBe("auto");
-  expect(view.bodyScrolls, "в тесном окне тело действительно прокручивается").toBe(true);
-  expect(view.headOverflow, "голова не прокручивается").toBe("visible");
-  expect(view.actionsOverflow, "ряд действий не прокручивается").toBe("visible");
-  expect(view.actionInside, "действие видно без прокрутки").toBe(true);
-  expect(view.aboveHandle, "поверхность стоит над зацепом").toBe(true);
-  expect(view.mainInert, "модальности нет: лента не заперта").toBe(false);
-  expect(view.sheets, "листа поверх вопроса нет").toBe(0);
-  expect(view.scrims, "скрима нет").toBe(0);
-});
-
-test("предел высоты вопроса: на 800 — не больше 440, действия видны; на 700 — медиазапрос", async ({
-  page,
-  request,
-}) => {
-  // V4/F2 (R1): базовое правило D11 §4.2 — `min(55dvh, 480px)`. При 800 это 440; в V4 карточка
-  // выросла до 508, потому что в CSS стояло `max-height: none`. Проверка падает, если `none` вернуть.
-  await page.setViewportSize({ width: 360, height: 800 });
   await openSession(page, request, { question: "two" });
   await expect(page.locator(".dp-question")).toBeVisible();
 
-  const surface = () =>
-    page.evaluate(() => {
-      const node = document.querySelector(".dp-question") as HTMLElement;
-      const body = node.querySelector(".dp-question-body") as HTMLElement;
-      const actions = node.querySelector(".dp-question-actions") as HTMLElement;
-      const box = node.getBoundingClientRect();
-      const actionBox = actions.getBoundingClientRect();
-      return {
-        maxHeight: getComputedStyle(node).maxHeight,
-        height: Math.round(box.height),
-        viewportHeight: window.innerHeight,
-        bodyOverflow: getComputedStyle(body).overflowY,
-        actionInside: actionBox.bottom <= box.bottom + 0.5 && actionBox.top >= box.top - 0.5,
-        actionVisible: actionBox.bottom <= window.innerHeight && actionBox.top >= 0,
-      };
-    });
+  const view = await page.evaluate(() => {
+    const node = document.querySelector(".dp-qi") as HTMLElement;
+    const question = document.querySelector(".dp-question") as HTMLElement;
+    const style = getComputedStyle(node);
+    const actions = question.querySelector(".dp-question-actions") as HTMLElement;
+    const box = question.getBoundingClientRect();
+    const actionBox = actions.getBoundingClientRect();
+    return {
+      inFeed: node.closest(".dp-feed") !== null,
+      background: style.backgroundColor,
+      radius: style.borderTopLeftRadius,
+      actionInside: actionBox.bottom <= box.bottom + 0.5 && actionBox.top >= box.top - 0.5,
+      mainInert: document.querySelector("main")?.hasAttribute("inert") ?? false,
+      scrims: document.querySelectorAll(".dp-sheet-scrim, .dp-sheet").length,
+    };
+  });
 
-  const big = await surface();
-  expect(big.viewportHeight, "окно ровно 800 — медиазапрос не участвует").toBe(800);
-  expect(big.maxHeight, "база: min(55dvh, 480px) при 800 = 440").toBe("440px");
-  expect(big.height, "карточка не выше предела (до правки было 508)").toBeLessThanOrEqual(440);
-  expect(big.bodyOverflow, "тело — своя прокрутка").toBe("auto");
-  expect(big.actionInside, "ряд действий внутри карточки").toBe(true);
-  expect(big.actionVisible, "и виден без прокрутки").toBe(true);
+  expect(view.inFeed, "карточка вопроса живёт в ленте").toBe(true);
+  expect(view.background, "фон непрозрачный").not.toBe("rgba(0, 0, 0, 0)");
+  expect(view.radius, "радиус 16 — из утверждённого ряда").toBe("16px");
+  expect(view.actionInside, "действия внутри карточки").toBe(true);
+  expect(view.mainInert, "модальности нет: лента не заперта").toBe(false);
+  expect(view.scrims, "листа и скрима поверх карточки нет").toBe(0);
+});
 
-  // На 700 включается медиазапрос (`max-height: 700px`): min(45dvh, 420px) = 315.
-  await page.setViewportSize({ width: 360, height: 700 });
-  const small = await surface();
-  expect(small.viewportHeight).toBe(700);
-  expect(small.maxHeight, "медиазапрос на 700: min(45dvh, 420px)").toBe("315px");
-  expect(small.height, "и высота карточки под ним").toBeLessThanOrEqual(315);
+test("карточка в ленте растёт по содержимому и не уводит страницу вбок", async ({
+  page,
+  request,
+}) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await openSession(page, request, { question: "two" });
+  await expect(page.locator(".dp-question")).toBeVisible();
+  const box = await page.evaluate(() => {
+    const card = document.querySelector(".dp-question") as HTMLElement;
+    const feed = document.querySelector(".dp-feed") as HTMLElement;
+    return {
+      cardWidth: Math.round(card.getBoundingClientRect().width),
+      feedWidth: Math.round(feed.getBoundingClientRect().width),
+      xScroll: document.documentElement.scrollWidth - window.innerWidth,
+      actionsTop: (
+        card.querySelector(".dp-question-actions") as HTMLElement
+      ).getBoundingClientRect().top,
+      cardTop: card.getBoundingClientRect().top,
+    };
+  });
+  expect(box.cardWidth, "карточка не шире ленты").toBeLessThanOrEqual(box.feedWidth);
+  expect(box.xScroll, "страница вбок не едет").toBe(0);
+  expect(box.actionsTop, "ряд действий стоит в карточке").toBeGreaterThanOrEqual(box.cardTop - 0.5);
 });
 
 test("разметка вопросов: fieldset/legend на каждый, multiSelect — checkbox", async ({
@@ -401,22 +366,29 @@ test("отмена двухшаговая: сначала предупрежде
   await expect(page.getByText("Ход агента отменён: он больше не ждёт ответа.")).toBeVisible();
 });
 
-test("снят другим: карточка заменяется итогом, кнопок ответа нет", async ({ page, request }) => {
-  // Настоящая последовательность (D11 §6.2): вопрос БЫЛ в этой сессии, потом его ответили на
-  // компьютере. Итог «снят» печатается В СЕССИИ, на месте поверхности вопроса, и не гаснет;
-  // в списке исходов нет вовсе — поэтому проверка идёт именно в сессии.
+test("DEF-299: «снят другим» — краткий тост ~5 с, а не вечная карточка в ленте", async ({
+  page,
+  request,
+}) => {
+  // DEF-299 (B 14.12 ~21:38): вопрос БЫЛ в этой сессии, его ответили на компьютере — исход
+  // показывается КРАТКИМ тостом (~5 с) в нижнем стеке и гаснет сам; вечной карточки в ленте нет.
   await openSession(page, request, { question: "single" });
   await expect(page.getByRole("heading", { name: "Агент ждёт ответа" })).toBeVisible();
   await request.post("/__mock/scenario", { data: { question: "taken" } });
 
+  const toast = page.locator(".dp-toast-answer");
+  await expect(toast, "тост исхода").toBeVisible({ timeout: 10_000 });
   // D1 §7 (11.11.2026): слово владельца — спокойное и точное; второй строки (PhonePageTakenNext) нет.
-  await expect(
-    page.getByText("Вопрос уже отвечен на компьютере — ничего делать не нужно."),
-  ).toBeVisible({ timeout: 10_000 });
+  await expect(toast).toContainText("Вопрос уже отвечен на компьютере — ничего делать не нужно.");
   await expect(page.getByText(/Что дальше — ничего: вопрос закрыт/)).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Ответить" })).toHaveCount(0);
-  // Итог стоит НА МЕСТЕ поверхности вопроса — в нижнем стеке, а не в ленте.
-  await expect(page.locator(".dp-bottom .dp-question-done")).toHaveCount(1);
+  // ВЕЧНОЙ КАРТОЧКИ В ЛЕНТЕ БОЛЬШЕ НЕТ (DEF-299): исход — только тост.
+  await expect(page.locator(".dp-feed .dp-question-done")).toHaveCount(0);
+  // Тост гаснет САМ (~5 с) и не возвращается повторным опросом того же `taken`.
+  await expect(toast, "тост гаснет сам").toHaveCount(0, { timeout: 8_000 });
+  await page.waitForTimeout(2_600);
+  await expect(page.locator(".dp-toast-answer"), "повторный опрос не вернул тост").toHaveCount(0);
+  await expect(page.locator(".dp-question-done")).toHaveCount(0);
 });
 
 test("устаревший вопрос: причина словами, ввод сохранён", async ({ page, request }) => {
@@ -521,55 +493,34 @@ test("ссылки на старый /ask в новом пульте нет", as
 test("цели карточки ≥ 44 px, поле — с подписью", async ({ page, request }) => {
   await openSession(page, request, { question: "single" });
   const label = page.locator(".dp-choice").first();
+  // DEF-320 (tests-only): boundingBox отдаёт субпиксельную геометрию — кнопка с CSS-целью 44 px
+  // может прийти как 43.99993896484375 (артефакт рендера, не дефект). Округляем до целого px
+  // ПЕРЕД сравнением: норма всё та же ≥44 (настоящие 43 → 43 < 44 и остаются красными).
   const box = await label.boundingBox();
-  expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+  expect(Math.round(box?.height ?? 0), "выбор ответа").toBeGreaterThanOrEqual(44);
   for (const name of ["Ответить", "Отменить ход агента"]) {
     const target = page.getByRole("button", { name });
     const metrics = await target.boundingBox();
-    expect(metrics?.height ?? 0, name).toBeGreaterThanOrEqual(44);
+    expect(Math.round(metrics?.height ?? 0), name).toBeGreaterThanOrEqual(44);
   }
   await expect(page.getByLabel("Свой ответ (необязательно)")).toBeVisible();
 });
 
-test("поднятый лист ввода запирает НИЖНИЙ СТЕК: вопрос и очередь инертны, фокус — только в листе", async ({
+test("композер внизу ВСЕГДА и не запирает экран: поле доступно, стек живой, листа нет", async ({
   page,
   request,
 }) => {
-  // Стек — портал в `body`, поэтому `inert` на `<main>` его НЕ накрывает (S4a/D1: «страница под
-  // скримом инертна»). С W10 в стеке стоит ФОРМА вопроса — и без `inert` она остаётся в дереве
-  // доступности под скримом: читалка читает то, чего человек не видит.
   await openSession(page, request, { question: "single" });
   await expect(page.locator(".dp-question")).toBeVisible();
-  const stackInert = () =>
-    page.evaluate(
-      () => (document.querySelector(".dp-bottom") as HTMLElement | null)?.inert ?? false,
-    );
-  expect(await stackInert(), "до листа стек живой").toBe(false);
-
-  // Поднимаем лист по зацепу.
-  await page.locator(".dp-handle").click();
-  await expect(page.locator(".dp-sheet")).toBeVisible();
-  await expect(page.locator("main"), "страница под скримом инертна").toHaveAttribute("inert", "");
-  expect(await stackInert(), "и стек тоже инертен").toBe(true);
-
-  // Программный фокус на поле вопроса НЕ переводит фокус: активный элемент остаётся в листе.
-  const jumped = await page.evaluate(() => {
-    const field = document.querySelector<HTMLElement>(".dp-question textarea, .dp-question input");
-    field?.focus();
-    const active = document.activeElement;
-    return active !== null && active.closest(".dp-bottom") !== null;
-  });
-  expect(jumped, "фокус не уходит в запертый стек").toBe(false);
-  expect(await page.evaluate(() => document.activeElement?.closest(".dp-sheet") !== null)).toBe(
-    true,
-  );
-
-  // Закрыли лист — стек снова живой, зацеп снова фокусируем.
-  await page.locator(".dp-sheet-scrim").click({ position: { x: 10, y: 10 } });
-  await expect(page.locator(".dp-sheet")).toHaveCount(0);
-  expect(await stackInert(), "после закрытия — снят").toBe(false);
-  await page.locator(".dp-handle").focus();
   expect(
-    await page.evaluate(() => document.activeElement?.classList.contains("dp-handle") ?? false),
-  ).toBe(true);
+    await page.evaluate(() => (document.querySelector(".dp-bottom") as HTMLElement).inert),
+  ).toBe(false);
+  expect(
+    await page.evaluate(() => document.querySelector("main")?.hasAttribute("inert") ?? false),
+  ).toBe(false);
+  const field = page.locator(".dp-composer textarea");
+  await expect(field).toBeVisible();
+  await field.fill("черновик остаётся на месте");
+  await expect(field).toHaveValue("черновик остаётся на месте");
+  await field.blur();
 });

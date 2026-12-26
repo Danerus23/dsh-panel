@@ -138,6 +138,18 @@ public sealed class UpdateInstallController : IUpdateInstall
             // подготовка, а след обязан остаться. Замаскированный — маску ставит движок.
             log: _log);
 
+        // ШАГ ОБНОВЛЕНИЯ — ФАКТАМИ (t8): что именно готовили и чем кончилось.
+        _log(preparation.Ok
+            ? LogEvent.Info(LogCode.UpdateStep, "замена подготовлена")
+                .With("step", "prepare")
+                .With("version", preparation.Version)
+                .Format(_clock())
+            : LogEvent.Warning(LogCode.UpdateStep, "замена не подготовлена")
+                .With("step", "prepare")
+                .With("version", preparation.Version)
+                .With("reason", UpdateRefusalLines.Line(preparation))
+                .Format(_clock()));
+
         _log(preparation.Ok
             ? string.Format(
                 System.Globalization.CultureInfo.CurrentCulture,
@@ -194,6 +206,11 @@ public sealed class UpdateInstallController : IUpdateInstall
 
                 return PanelStrings.UpdateLaunchNotStarted;
             }
+
+            _log(LogEvent.Info(LogCode.UpdateStep, "сценарий замены запущен")
+                .With("step", "launch")
+                .With("version", preparation.Version)
+                .Format(_clock()));
 
             _log(string.Format(
                 System.Globalization.CultureInfo.CurrentCulture,

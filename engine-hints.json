@@ -49,6 +49,62 @@
       }
     },
     {
+      "version": "0.3.0-rc.4",
+      "verified": true,
+      "notes": {
+        "ru": [
+          "Панель проверена на этой версии: поверхность RPC объявляет 328 имён, все 73 нужных панели признаны живьём, 8 умений из 8 подтверждены; вход GET /?token=… → 303 + cookie → GET / с этой cookie → 200 работает.",
+          "Сверка поверхности: 11 снятых с надобности имён (7 прежних и 4 новых); знакомых новых 263 в 44 семействах — 67 от 0.2.1 и 196 у 0.3.0. Реально у 0.3.0 — 255 из 263: восемь старых она больше не объявляет.",
+          "Сессии: на копии реального профиля 426 сессий — 371 current и 55 migration-required, формат v4; 0.2.1 читает те же 426. Установка проверена: замок 0.3.0 — 737 записей, @earendil-works/pi-ai закреплён на 1.9.0; движок ставится по замку на своём Node 24.24.0 и проходит пробу, откат на 0.2.1 на этом же Node — тоже. Телефонная калитка — отдельный шаг волны (трек B). Маршрут qwen4 на закреплённом pi-ai 1.9.0 проверен: models/catalog показывает qwen4/qwen4-max, короткий запрос прошёл."
+        ],
+        "en": [
+          "The panel is verified on this version: the RPC surface declares 328 names, all 73 names the panel needs are recognised live, 8 skills of 8 are confirmed; the login exchange GET /?token=… → 303 + cookie → GET / with that cookie → 200 works.",
+          "Surface check: 11 names retired from need (7 previous and 4 new); 263 known-new names in 44 families — 67 from 0.2.1 and 196 new in 0.3.0. 0.3.0 actually declares 255 of 263: eight old ones are no longer declared.",
+          "Sessions: on a copy of the real profile 426 sessions are read — 371 current and 55 migration-required, format v4; 0.2.1 reads the same 426. Installation is verified: the 0.3.0 lock has 737 entries, @earendil-works/pi-ai is pinned to 1.9.0; the engine installs from the lock on the panel's own Node 24.24.0 and passes the probe, and rolling back to 0.2.1 on the same Node does too. The phone gate is a separate step of this wave (track B). The qwen4 route on the pinned pi-ai 1.9.0 is verified: models/catalog shows qwen4/qwen4-max, and a short prompt went through."
+        ],
+        "zh": [
+          "面板已在此版本上验证：RPC 调用面声明 328 个名称，面板所需的 73 个名称全部经实际运行确认，8 项能力中 8 项确认；登录交换 GET /?token=… → 303 + cookie → 带该 cookie 的 GET / → 200 正常。",
+          "调用面核对：11 个不再需要的名称（7 个旧的和 4 个新的）；263 个已知新名称分布在 44 个家族 — 其中 67 个来自 0.2.1，196 个是 0.3.0 新增。0.3.0 实际声明 263 个中的 255 个：八个旧名称不再声明。",
+          "会话：在真实配置的副本上读取到 426 个会话 — 371 个 current、55 个 migration-required，格式为 v4；0.2.1 同样读取这 426 个。安装已验证：0.3.0 的锁定清单有 737 条，@earendil-works/pi-ai 固定为 1.9.0；引擎按清单安装到面板自带的 Node 24.24.0 上并通过检查，回退到 0.2.1 在同一 Node 上也通过。手机端是本波的独立步骤（轨道 B）。在固定的 pi-ai 1.9.0 上验证了 qwen4 路由：models/catalog 显示 qwen4/qwen4-max，短提示已通过。"
+        ]
+      },
+      "troubles": {
+        "ru": [
+          "Это предрелизная версия (rc): апстрим может её перевыпустить или сменить — номер версии не обещает, что набор под ним останется тем же.",
+          "Отпечаток сервера изменился: GET / без cookie по-прежнему 401, но в теле больше нет «dsh web authentication required» — вместо него страница входа «Connect to this Host». Панель этой волны принимает оба отпечатка; более старые панели свой сервер 0.3.0 не признают и ждут до таймаута.",
+          "Пропали четыре имени, которые панель звала или держала в каталоге: session/canOpenWorkspacePath, session/modelCatalog, session/openWorkspacePath, subagents/interruptByParent — живьём 404. Селектор моделей телефона переводится на models/catalog (трек B).",
+          "Семью прежними снятыми именами эта версия тоже не возвращает: agentPresets/copy, agentPresets/deletePreset, settings/canOpenAgentPresetDirectory, settings/openAgentPresetDirectory, subagents/list, workspaceFiles/readAll, workspaceFiles/readRelated. Панель их не зовёт — потеря законна.",
+          "Восемь старых знакомых новых имён эта версия больше не объявляет: account/ackBonusNotified, account/getUnnotifiedBonuses, schedule/delete, schedule/update, session/initializeDefaultModel, session/workspacePathApplications, officeToPdf/generation, officeToPdf/render. Панель их не зовёт — потеря законна.",
+          "Журнал сессий — v4: сессии, открытые под 0.3.0, движок 0.1.5-rc.2 не увидит и не скажет об этом; 0.2.1 их читает. Предохранитель панели предупреждает до отката, но последствие не исправляет.",
+          "Управление рабочим столом (UI-CUA) в 0.3.0 включено по умолчанию; на эту волну оно выключается в профиле (ui-cua.enabled: false) — отдельным решением владельца, а не этим файлом.",
+          "Нужен Node ^24.22.3 || >=26.13.1: системный Node 26.9.0 не подходит; панель ставит свой Node 24.24.0.",
+          "Телефон работает только в своей сети: страница открывается по адресу локальной сети, наружу панель не выходит, и HTTPS в ней нет."
+        ],
+        "en": [
+          "This is a pre-release version (rc): upstream may re-release or replace it — the version number does not promise that the set under it stays the same.",
+          "The server fingerprint changed: GET / without a cookie is still 401, but the body no longer contains «dsh web authentication required» — instead it is the «Connect to this Host» login page. The panel of this wave accepts both fingerprints; older panels do not recognise their own 0.3.0 server and wait until the timeout.",
+          "Four names the panel called or kept in its catalog are gone: session/canOpenWorkspacePath, session/modelCatalog, session/openWorkspacePath, subagents/interruptByParent — 404 live. The phone model selector moves to models/catalog (track B).",
+          "This version also does not bring back the seven previously retired names: agentPresets/copy, agentPresets/deletePreset, settings/canOpenAgentPresetDirectory, settings/openAgentPresetDirectory, subagents/list, workspaceFiles/readAll, workspaceFiles/readRelated. The panel never calls them — the loss is legitimate.",
+          "Eight old known-new names are no longer declared: account/ackBonusNotified, account/getUnnotifiedBonuses, schedule/delete, schedule/update, session/initializeDefaultModel, session/workspacePathApplications, officeToPdf/generation, officeToPdf/render. The panel never calls them — the loss is legitimate.",
+          "The session journal is v4: sessions opened under 0.3.0 are not seen by engine 0.1.5-rc.2 and it does not say so; 0.2.1 reads them. The panel fuse warns before a rollback, but it cannot undo the consequence.",
+          "Desktop control (UI-CUA) is enabled by default in 0.3.0; this wave turns it off in the profile (ui-cua.enabled: false) — by a separate decision of the owner, not by this file.",
+          "Node ^24.22.3 || >=26.13.1 is required: the system Node 26.9.0 does not fit; the panel installs its own Node 24.24.0.",
+          "The phone works only in its own network: the page opens over a local-network address, the panel does not go outside, and there is no HTTPS."
+        ],
+        "zh": [
+          "这是预发布版本（rc）：上游可能重新发布或更换它——版本号并不保证其下的包集合保持不变。",
+          "服务器指纹变了：不带 cookie 的 GET / 仍为 401，但响应体不再包含「dsh web authentication required」，而是「Connect to this Host」登录页。本波的面板同时接受两种指纹；更旧的面板不能识别自己的 0.3.0 服务器，会等待到超时。",
+          "四个面板曾经调用或保留在清单中的名称消失：session/canOpenWorkspacePath、session/modelCatalog、session/openWorkspacePath、subagents/interruptByParent——实际运行返回 404。手机的模型选择器改为使用 models/catalog（轨道 B）。",
+          "此前已不再需要的七个名称在本版本中同样没有回来：agentPresets/copy、agentPresets/deletePreset、settings/canOpenAgentPresetDirectory、settings/openAgentPresetDirectory、subagents/list、workspaceFiles/readAll、workspaceFiles/readRelated。面板从不调用它们——损失是合理的。",
+          "八个旧的已知新名称不再声明：account/ackBonusNotified、account/getUnnotifiedBonuses、schedule/delete、schedule/update、session/initializeDefaultModel、session/workspacePathApplications、officeToPdf/generation、officeToPdf/render。面板从不调用它们——损失是合理的。",
+          "会话日志为 v4：在此版本下打开的会话，引擎 0.1.5-rc.2 看不到，也不会说明；0.2.1 可以读取。面板的保护提示会在回退前提醒，但无法消除后果。",
+          "桌面控制（UI-CUA）在 0.3.0 中默认开启；本波会在配置中将其关闭（ui-cua.enabled: false）——这是所有者的单独决定，而不是此文件。",
+          "需要 Node ^24.22.3 || >=26.13.1：系统 Node 26.9.0 不符合；面板安装自己的 Node 24.24.0。",
+          "手机只能在自己的网络（局域网）内工作：页面通过局域网地址打开，面板不向外开放，也不提供 HTTPS。"
+        ]
+      }
+    },
+    {
       "version": "0.1.5-rc.2",
       "verified": true,
       "notes": {

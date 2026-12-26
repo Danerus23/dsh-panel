@@ -306,12 +306,20 @@ public class PhoneTests
             "credentials/set",                   // ключ модели телефону НЕ нужен (решение владельца)
             "credentials/describe",
             "workspace/delete",                  // чужие рабочие папки
+            "workspace/rename",                  // S6: открыто ДВЕРЬЮ, а не общей веткой (правило F-03)
             "directoryPicker/pick",              // выбор папки человеком на компьютере
             "directoryPicker/createDirectory",
+            // S6 (16.11.2026): `directoryPicker/list` УБРАН из белого списка (F-03): отдавал
+            // телефону ЛЮБОЙ каталог машины с полными путями, а потребителя не было. Вернуть имя —
+            // значит расширить поверхность телефона, то есть отдельное слово владельца.
+            "directoryPicker/list",
             "fileUploads/upload",                // вложение с телефона — отдельное решение
             "llm/discoverModels",                // ходит в сеть
             "pluginInventory/list",              // опись установки — готовый отпечаток машины
             "session/rename",
+            // ВОЛНА 8 (6.1): архив/возврат открыты ДВЕРЯМИ, а не общей веткой (то же правило F-03).
+            "workspace/archiveSession",
+            "workspace/unarchiveSession",
             "session/listAll",                   // «похожее» имя не пускается по похожести
 
             // ⚠️ ТРИ ИМЕНИ ЛИНИИ 0.2.x, КОТОРЫХ В СПИСКЕ НЕТ, И ЭТО РЕШЕНИЕ (блоки D и E):
@@ -361,15 +369,31 @@ public class PhoneTests
         {
             "session/list", "session/page", "session/follow", "session/control",
             "session/create", "session/prompt", "session/cancel", "session/updateQueue",
-            "session/modelCatalog", "directoryPicker/list", "agentPresets/list",
+            "models/catalog", "agentPresets/list",
             PhoneDecisions.EventsEndpoint, PhoneDecisions.EventsResultEndpoint,
             PhoneDecisions.WorkspaceFollowEndpoint,
         };
 
-        Assert.Equal(14, PhoneDecisions.Allowed.Count);
+        // S6 (16.11.2026): 13 имён — `directoryPicker/list` убран (F-03 безопасности), и имён движка
+        // переименований в списке НЕТ: они открыты ДВЕРЯМИ (`DoorsOnly`), а не общей веткой.
+        Assert.Equal(13, PhoneDecisions.Allowed.Count);
         Assert.Equal(
             expected.OrderBy(name => name, StringComparer.Ordinal),
             PhoneDecisions.Allowed.Select(call => call.Endpoint).OrderBy(name => name, StringComparer.Ordinal));
+        // S6: ДВЕРИ ПЕРЕИМЕНОВАНИЙ — В ОТДЕЛЬНОМ СПИСКЕ, И НЕ В БЕЛОМ (F-03). Имена движка
+        // стоят одним местом, но в `Allowed` их нет: общая ветка обошла бы слова, сброс знания
+        // пространств и журнал (K3). Пересечение списков — уже дефект, а не стиль.
+        Assert.Contains(PhoneDecisions.SessionRenameEndpoint, PhoneDecisions.DoorsOnly);
+        Assert.Contains(PhoneDecisions.WorkspaceRenameEndpoint, PhoneDecisions.DoorsOnly);
+        Assert.Contains(PhoneDecisions.SessionAttachmentEndpoint, PhoneDecisions.DoorsOnly);
+        // ВОЛНА 8 (6.1): архив и возврат — тоже только двери, не общая ветка.
+        Assert.Contains(PhoneDecisions.SessionArchiveEndpoint, PhoneDecisions.DoorsOnly);
+        Assert.Contains(PhoneDecisions.SessionUnarchiveEndpoint, PhoneDecisions.DoorsOnly);
+
+        foreach (var name in PhoneDecisions.DoorsOnly)
+        {
+            Assert.DoesNotContain(PhoneDecisions.Allowed, call => string.Equals(call.Endpoint, name, StringComparison.Ordinal));
+        }
 
         foreach (var endpoint in expected)
         {
@@ -386,9 +410,13 @@ public class PhoneTests
 
     /// <summary>
     /// ФОРМА ДОВОДОВ НАЗВАНА В ОДНОМ МЕСТЕ: у `session/list` ключ `_request` (замер: без него
-    /// движок отвечает «missing "_request"»), у прочих обычных вызовов — `request`, у служебных
-    /// имён событий доводов нет вовсе. Ловит правку «все вызовы одинаковы»: у `session/list`
-    /// с `request` перестал бы работать список разговоров — то есть первое из пяти действий.
+    /// движок отвечает «missing "_request"»), у обычных вызовов с доводами — `request`, у служебных
+    /// имён событий доводов нет вовсе. У каталога моделей (`models/catalog`, с 0.3.0) и у
+    /// `agentPresets/list` (обе линии) объявлена сигнатура без доводов (`() => …`), поэтому
+    /// ключа-обёртки нет: `{}` и есть весь объект args.
+    /// Ловит правку «все вызовы одинаковы»: у `session/list` с `request` перестал бы работать
+    /// список разговоров — то есть первое из пяти действий, а у `models/catalog`/`agentPresets/list`
+    /// лишний `request` дал бы `gateway/arguments-invalid` (живой замер 25.12.2026 на 0.2.1 и 0.3.0).
     /// </summary>
     [Fact]
     public void Форма_доводов_названа_и_у_списка_сессий_она_своя()
@@ -396,7 +424,11 @@ public class PhoneTests
         Assert.Equal("_request", PhoneDecisions.ArgumentKeyFor("session/list"));
         Assert.Equal("request", PhoneDecisions.ArgumentKeyFor("session/page"));
         Assert.Equal("request", PhoneDecisions.ArgumentKeyFor("session/prompt"));
-        Assert.Equal("request", PhoneDecisions.ArgumentKeyFor("agentPresets/list"));
+        // `agentPresets/list` — `() => AgentPresetRoster` в обеих линиях: обёртки нет, args `{}`.
+        Assert.Equal(string.Empty, PhoneDecisions.ArgumentKeyFor("agentPresets/list"));
+
+        // 0.3.0: каталог моделей объявлен как `() => ModelCatalog` — обёртки нет, args `{}`.
+        Assert.Equal(string.Empty, PhoneDecisions.ArgumentKeyFor("models/catalog"));
 
         // Служебные имена событий доводов не несут: поток `$events` открывается пустыми доводами.
         Assert.Equal(string.Empty, PhoneDecisions.ArgumentKeyFor("$events"));
@@ -571,8 +603,8 @@ public class PhoneTests
     [Fact]
     public void Включён_ждёт_и_подключён_называются_по_разному()
     {
-        Assert.Equal(PhoneTrayState.Waiting, PhoneDecisions.TrayState(connected: false));
-        Assert.Equal(PhoneTrayState.Connected, PhoneDecisions.TrayState(connected: true));
+        Assert.Equal(PhoneTrayState.Waiting, PhoneDecisions.TrayState(listening: false));
+        Assert.Equal(PhoneTrayState.Connected, PhoneDecisions.TrayState(listening: true));
 
         var waiting = PhoneDecisions.TrayText(PhoneTrayState.Waiting);
         var connected = PhoneDecisions.TrayText(PhoneTrayState.Connected);

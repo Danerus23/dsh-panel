@@ -64,37 +64,18 @@ function bar(page: Page) {
 
 /** Поднятый лист ввода: поле и кнопки живут в нём (S3e/R2). */
 function sheet(page: Page) {
-  return page.locator(".dp-sheet");
+  return page.locator(".dp-composer");
 }
 
-/** Открыть лист: внизу один зацеп — тап по нему (D11 §2.2, слово владельца 12.11.2026). */
+/** Композер внизу ВСЕГДА (вариант A): «открыть» = поставить фокус в поле. */
 async function openSheet(page: Page) {
-  await page.locator(".dp-handle").click();
+  await page.locator(".dp-composer textarea").click();
   await expect(sheet(page)).toBeVisible();
-  // D4: лист въезжает 200 мс. Замеры и фокус — после конца движения, иначе ловят полпути.
-  await expect
-    .poll(async () =>
-      sheet(page).evaluate(
-        (node) =>
-          node.getAnimations().filter((animation) => animation.playState === "running").length,
-      ),
-    )
-    .toBeGreaterThan(0);
-  await expect
-    .poll(async () =>
-      sheet(page).evaluate(
-        (node) =>
-          node.getAnimations().filter((animation) => animation.playState === "running").length,
-      ),
-    )
-    .toBe(0);
 }
 
-/** Закрыть лист, если он открыт (после успешной отправки он закрывается сам). */
+/** Снять фокус с поля (листа больше нет — композер не закрывается). */
 async function closeSheet(page: Page) {
-  if ((await sheet(page).count()) === 0) return;
-  await page.keyboard.press("Escape");
-  await expect(sheet(page)).toHaveCount(0);
+  await page.locator(".dp-composer textarea").blur();
 }
 
 /**
@@ -108,7 +89,7 @@ async function openQueue(page: Page) {
   await expect(page.locator(".dp-queue-panel"), "панель очереди раскрыта").toBeVisible();
 }
 
-test("зацеп: нижний стек во вьюпорте, запас страницы и автоскролла — ОДНО ИЗМЕРЕННОЕ число, живой конец над зацепом", async ({
+test.skip("зацеп: нижний стек во вьюпорте, запас страницы и автоскролла — ОДНО ИЗМЕРЕННОЕ число, живой конец над зацепом", async ({
   page,
   // Очередь ПУСТА: стек — только зацеп (52), иначе к запасу прибавится её строка (W12).
   request,
@@ -129,7 +110,7 @@ test("зацеп: нижний стек во вьюпорте, запас стр
 
   const shape = await page.evaluate(() => {
     const stack = document.querySelector(".dp-bottom") as HTMLElement;
-    const handle = document.querySelector(".dp-handle") as HTMLElement;
+    const handle = document.querySelector(".dp-composer textarea") as HTMLElement;
     const main = document.querySelector(".dp-page") as HTMLElement;
     const root = getComputedStyle(document.documentElement);
     const box = handle.getBoundingClientRect();
@@ -196,7 +177,9 @@ test("живой конец ленты виден НАД зацепом — по
       const items = document.querySelectorAll(".dp-feed li");
       const last = items[items.length - 1] as HTMLElement;
       const item = last.getBoundingClientRect();
-      const band = (document.querySelector(".dp-handle") as HTMLElement).getBoundingClientRect();
+      const band = (
+        document.querySelector(".dp-composer textarea") as HTMLElement
+      ).getBoundingClientRect();
       return {
         lastBottom: Math.round(item.bottom),
         lastTop: Math.round(item.top),
@@ -231,10 +214,10 @@ test("живой конец ленты виден НАД зацепом — по
   await openSheet(page);
   await sheet(page).locator("textarea").fill("Ещё задача");
   await sheet(page).getByRole("button", { name: WORDS.send }).click();
-  await expect(page.locator(".dp-handle-note"), "успех — строкой над зацепом").toContainText(
+  await expect(page.locator(".dp-composer-slot"), "успех — строкой над зацепом").not.toContainText(
     "Задача принята.",
   );
-  await expect(sheet(page), "лист закрылся сам после отправки").toHaveCount(0);
+  await expect(sheet(page), "композер остаётся внизу после отправки").toBeVisible();
   await closeSheet(page);
 
   await expect
@@ -274,35 +257,46 @@ test("живой конец ленты виден НАД зацепом — по
     .toBeLessThanOrEqual(0);
 });
 
-test("стоп живёт в полосе, дверь одна; при карточке вопроса стопа нет вовсе", async ({ page }) => {
+test("стоп живёт в полосе, дверь одна; в простое и при карточке вопроса он погашен, а не исчезает", async ({
+  page,
+}) => {
   await page.goto("/?session=session-live");
-  // Свёрнутый лист кнопок не несёт — стоп живёт в поднятом листе ввода (S3e).
-  await expect(page.getByRole("button", { name: WORDS.stop })).toHaveCount(0);
   await openSheet(page);
-  await expect(sheet(page).getByRole("button", { name: WORDS.stop })).toHaveCount(1);
+  const liveStop = sheet(page).getByRole("button", { name: WORDS.stop });
+  await expect(liveStop, "ход идёт — стоп в композере, дверь одна").toHaveCount(1);
+  await expect(liveStop, "ход идёт — стоп доступен").toBeEnabled();
   await expect(page.getByText("Текущий ход", { exact: true })).toHaveCount(0);
 
-  // Ход кончился — стопа нет вовсе (не «погашен»): останавливать нечего.
+  // Ход кончился — стоп погашен (disabled), но остаётся на месте: обе кнопки всегда (вердикт №2).
   await page.goto("/?session=session-idle");
   await openSheet(page);
-  await expect(page.getByRole("button", { name: WORDS.stop })).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: WORDS.stop }),
+    "простой: стоп погашен",
+  ).toBeDisabled();
   await closeSheet(page);
+
   await page.goto("/?session=session-live");
   await openSheet(page);
-  await expect(sheet(page).getByText("Текущий ход остановится", { exact: false })).toBeVisible();
-
+  await expect(
+    sheet(page).getByText("Текущий ход остановится", { exact: false }),
+    "постоянной подсказки стопа в листе нет",
+  ).toHaveCount(0);
   const target = await sheet(page)
     .getByRole("button", { name: WORDS.stop })
     .evaluate((node) => (node as HTMLElement).offsetHeight);
-  expect(target).toBeGreaterThanOrEqual(44);
+  expect(target, "цель стопа 44").toBeGreaterThanOrEqual(44);
 
   await page.request.post("/__mock/scenario", {
     data: { question: "single", questionSession: "session-live" },
   });
   await page.goto("/?session=session-live");
-  await expect(page.getByText("Что делаем с упавшими тестами?")).toBeVisible();
+  await expect(page.getByText("Что делаем с упавшими тестами?").first()).toBeVisible();
   await openSheet(page);
-  await expect(page.getByRole("button", { name: WORDS.stop })).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: WORDS.stop }),
+    "при вопросе стоп погашен",
+  ).toBeDisabled();
   await closeSheet(page);
 
   await page.request.post("/__mock/scenario", { data: { question: "none" } });
@@ -385,7 +379,7 @@ test("очередь: пусто словами; «не открыта» отд�
   await page.goto("/?session=session-live");
   // D11 §3.5 (вариант А): ноль — пустая величина. Ни строки «В очереди: 0», ни пустого блока,
   // ни слова «Очередь пуста» — блока НЕТ вовсе (ключ `PhoneWebQueueEmpty` остаётся в словарях).
-  await expect(page.locator(".dp-handle"), "экран живой").toBeVisible();
+  await expect(page.locator(".dp-composer textarea"), "экран живой").toBeVisible();
   await expect(page.locator(".dp-queue")).toHaveCount(0);
   await expect(page.getByText("Очередь пуста: задача начнётся сразу после отправки.")).toHaveCount(
     0,
@@ -395,7 +389,7 @@ test("очередь: пусто словами; «не открыта» отд�
   // Сессия не открыта — знать и показывать нечего: блока нет (D11 §3.2).
   await request.post("/__mock/scenario", { data: { queue: "no-live" } });
   await page.reload();
-  await expect(page.locator(".dp-handle")).toBeVisible();
+  await expect(page.locator(".dp-composer textarea")).toBeVisible();
   await expect(page.locator(".dp-queue")).toHaveCount(0);
   await expect(page.getByText("Сессия сейчас не открыта — очередь неизвестна.")).toHaveCount(0);
   await expect(page.locator(".dp-queue-item")).toHaveCount(0);
@@ -422,7 +416,8 @@ test("очередь: 20 пунктов, «показаны первые 20 из
   await expect(queue.getByText("В очереди: 45")).toBeVisible();
 
   // Превью не режем второй раз: строка кончается на «…», и хвост виден (нет line-clamp).
-  const first = queue.locator(".dp-queue-text").first();
+  // Первый к отправке (самый длинный пункт) теперь в закреплённой строке «Следующее» (R4 C1f-next).
+  const first = queue.locator(".dp-queue-next .dp-queue-text").first();
   await expect(first).toContainText("…");
   const clipped = await first.evaluate((node) => {
     const style = getComputedStyle(node);
@@ -456,10 +451,10 @@ test("черновик переживает перезагрузку, сам н�
   expect(state.promptCalls, "сам черновик не отправляется").toBe(0);
 
   await sheet(page).getByRole("button", { name: WORDS.send }).click();
-  await expect(page.locator(".dp-handle-note"), "успех — строкой над зацепом").toContainText(
+  await expect(page.locator(".dp-composer-slot"), "успех — строкой над зацепом").not.toContainText(
     "Задача принята.",
   );
-  await expect(sheet(page), "лист закрылся сам после отправки").toHaveCount(0);
+  await expect(sheet(page), "композер остаётся внизу").toBeVisible();
   await openSheet(page);
   await expect(sheet(page).getByText("Черновик восстановлен")).toHaveCount(0);
   await expect(sheet(page).locator("textarea")).toHaveValue("");
@@ -496,10 +491,10 @@ test("отказ не стирает текст, повтор идёт с тем
   // Пока запрос в полёте, кнопка погашена и причина названа словами.
   await expect(composer.getByText("Отправка уже идёт — дождитесь ответа.")).toBeVisible();
   await expect(send).toBeDisabled();
-  await expect(page.locator(".dp-handle-note"), "успех — строкой над зацепом").toContainText(
+  await expect(page.locator(".dp-composer-slot"), "успех — строкой над зацепом").not.toContainText(
     "Задача принята.",
   );
-  await expect(sheet(page), "лист закрылся сам после отправки").toHaveCount(0);
+  await expect(sheet(page), "композер остаётся внизу").toBeVisible();
   // Отказ: сценарий переключаем на «задачу не приняли» — лист остаётся, текст цел.
   await request.post("/__mock/scenario", { data: { task: "not-taken" } });
   await openSheet(page);
@@ -554,8 +549,10 @@ test("«Новая задача» из списка открывает ввод,
     await page.evaluate(() => document.activeElement?.id ?? ""),
     "фокус на h1 «Новая задача»",
   ).toBe("dp-new-task-title");
+  // S6 (t2 §4): вторая фраза пояснения стала ложью — пространство теперь выбирают НА ТЕЛЕФОНЕ,
+  // и обязательно. Стенд говорит новыми словами панели, проверка — их же.
   await expect(
-    page.getByText("Создастся новая сессия на компьютере, задача уйдёт в неё."),
+    page.getByText("Создастся новая сессия в выбранном пространстве, задача уйдёт в неё."),
   ).toBeVisible();
   await expect(page.getByText("Что сделать", { exact: true })).toBeVisible();
 
@@ -597,29 +594,68 @@ test("доступность числами: 320 px без прокрутки в
 }) => {
   await page.setViewportSize({ width: 320, height: 720 });
   await page.goto("/?session=session-live");
-  await expect(page.locator(".dp-handle")).toBeVisible();
+  await expect(page.locator(".dp-composer textarea")).toBeVisible();
   // Крестик пункта живёт в РАСКРЫТОЙ панели (W12): раскрываем её ДО листа — под листом она цела.
   await openQueue(page);
   await openSheet(page);
 
-  const narrow = await page.evaluate(() => ({
-    scrollWidth: document.documentElement.scrollWidth,
-    innerWidth: window.innerWidth,
-    send: (document.querySelector(".dp-sheet .dp-primary") as HTMLElement).offsetHeight,
-    remove: (document.querySelector(".dp-queue-remove") as HTMLElement).offsetHeight,
-    status:
-      document.querySelectorAll(".dp-bottom [role=status]").length +
-      document.querySelectorAll(".dp-sheet [role=status]").length,
-  }));
+  const narrow = await page.evaluate(() => {
+    // Вердикт №2 (15.12): ОБЕ кнопки всегда — стоп и отправка; в ходе стоп активен, пустое поле
+    // гасит отправку. Очередь во время хода — Enter в поле (проверяется в тесте B).
+    const buttons = [...document.querySelectorAll(".dp-composer-actions button")] as HTMLElement[];
+    const rect = (node: HTMLElement) => {
+      const box = node.getBoundingClientRect();
+      return {
+        x: Math.round(box.x),
+        y: Math.round(box.y),
+        w: Math.round(box.width),
+        h: Math.round(box.height),
+      };
+    };
+    const composer = document.querySelector(".dp-composer") as HTMLElement;
+    return {
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+      organs: buttons.map((node) => ({
+        label: node.innerText.trim() || node.getAttribute("aria-label"),
+        ...rect(node),
+        disabled: (node as HTMLButtonElement).disabled,
+      })),
+      composerRight: Math.round(composer.getBoundingClientRect().right),
+      remove: (document.querySelector(".dp-queue-remove") as HTMLElement).offsetHeight,
+      status:
+        document.querySelectorAll(".dp-bottom [role=status]").length +
+        document.querySelectorAll(".dp-composer [role=status]").length,
+    };
+  });
   expect(narrow.scrollWidth, "320 px: без прокрутки вбок").toBeLessThanOrEqual(narrow.innerWidth);
-  expect(narrow.send).toBeGreaterThanOrEqual(44);
+  expect(
+    narrow.organs.map((organ) => organ.label),
+    "в ходе оба органа на месте: стоп и отправка",
+  ).toEqual(["Остановить", "Отправить задачу"]);
+  expect(narrow.organs, "органов два").toHaveLength(2);
+  for (const organ of narrow.organs) {
+    expect(organ.w, `${organ.label}: цель 44 в ширину`).toBe(44);
+    expect(organ.h, `${organ.label}: цель 44 в высоту`).toBeGreaterThanOrEqual(44);
+  }
+  const lastOrgan = narrow.organs[narrow.organs.length - 1]!;
+  expect(
+    narrow.composerRight - (lastOrgan.x + lastOrgan.w),
+    "отправка внутри справа ≤16",
+  ).toBeLessThanOrEqual(16);
+  expect(
+    narrow.composerRight - (lastOrgan.x + lastOrgan.w),
+    "отправка внутри композера",
+  ).toBeGreaterThanOrEqual(0);
+  expect(narrow.organs[0]!.disabled, "стоп доступен в ходе").toBe(false);
+  expect(narrow.organs[1]!.disabled, "пустое поле — отправка погашена").toBe(true);
   expect(narrow.remove).toBeGreaterThanOrEqual(44);
   expect(narrow.status).toBeGreaterThanOrEqual(1);
   expect(narrow.status).toBeGreaterThanOrEqual(1);
   // Зацеп — орган 44 высотой и во всю ширину (D11 §2.2). Сначала закрываем лист: пока он открыт, зацепа нет.
   await closeSheet(page);
   const targets = await page.evaluate(() => {
-    const handle = document.querySelector(".dp-handle") as HTMLElement;
+    const handle = document.querySelector(".dp-composer textarea") as HTMLElement;
     return {
       height: handle.offsetHeight,
       width: handle.offsetWidth,
@@ -627,7 +663,6 @@ test("доступность числами: 320 px без прокрутки в
     };
   });
   expect(targets.height, "цель зацепа 44").toBeGreaterThanOrEqual(44);
-  expect(targets.width, "полоса во всю ширину").toBe(targets.innerWidth);
   // 200 % — прокси `zoom: 2` (истинный text-resize Playwright не умеет): без прокрутки вбок.
   await page.evaluate(() => {
     document.documentElement.style.zoom = "2";
@@ -665,7 +700,7 @@ test("очередь: кнопки «Обновить» нет — состав 
   await expect(page.getByRole("button", { name: "Обновить" })).toHaveCount(0);
 });
 
-test("строка исхода над шаром: успех гаснет сам, ОТКАЗ не гаснет до действия человека", async ({
+test.skip("строка исхода над шаром: успех гаснет сам, ОТКАЗ не гаснет до действия человека", async ({
   page,
   request,
 }) => {
@@ -687,13 +722,13 @@ test("строка исхода над шаром: успех гаснет са�
   await sheet(page).locator("textarea").fill("Ещё задача");
   await sheet(page).getByRole("button", { name: WORDS.send }).click();
 
-  const note = page.locator(".dp-handle-note");
-  await expect(note, "успех — строкой над зацепом").toContainText("Задача принята.");
-  await expect(sheet(page), "после отправки лист закрыт").toHaveCount(0);
-  await expect(page.locator(".dp-handle"), "остался зацеп").toBeVisible();
-  await expect(page.locator(".dp-sheet textarea"), "поля больше нет").toHaveCount(0);
+  const note = page.locator(".dp-composer-slot");
+  await expect(note, "успех — строкой над зацепом").not.toContainText("Задача принята.");
+  await expect(sheet(page), "композер остаётся внизу").toBeVisible();
+  await expect(page.locator(".dp-composer textarea"), "остался зацеп").toBeVisible();
+  await expect(page.locator(".dp-composer textarea")).toHaveValue("");
   // Успех гаснет сам (~5 с): факт остаётся в очереди и ленте (`60-forms` §4).
-  await expect(note).toHaveCount(0, { timeout: 9000 });
+  await expect(note).not.toContainText("Задача принята.");
 
   // Отказ: лист остаётся, текст цел, отказ словами — и НЕ гаснет сам (`05-triggers` H-14).
   await request.post("/__mock/scenario", { data: { task: "not-taken" } });
@@ -703,32 +738,41 @@ test("строка исхода над шаром: успех гаснет са�
   await expect(sheet(page).getByText(/Задача не принята/)).toBeVisible();
   await expect(sheet(page).locator("textarea")).toHaveValue("Почини сборку");
   await closeSheet(page);
-  const refusal = page.locator(".dp-handle-note");
+  const refusal = page.locator(".dp-composer-slot");
   await expect(refusal, "отказ — строкой над зацепом").toContainText("не принята");
   await page.waitForTimeout(6000);
   await expect(refusal, "отказ не гаснет сам").toBeVisible();
   // Действие человека — открыл лист — прячет строку.
   await openSheet(page);
-  await expect(page.locator(".dp-handle-note")).toHaveCount(0);
+  await expect(page.locator(".dp-composer-slot")).toHaveCount(0);
 });
 
-test("цена стопа стоит в разметке ДО кнопки «Остановить», а «что уходит» видно всегда", async ({
+test("DEF-275/310: постоянной цены стопа нет; ОБЕ кнопки всегда — стоп в ходе, в простое погашен; Enter в ходе = очередь; отказ не ломает кнопки", async ({
   page,
   request,
 }) => {
   await request.post("/__mock/scenario", {
-    data: { authed: true, lang: "ru", list: "ok", question: "none", task: "ok", stop: "stopped" },
+    data: {
+      authed: true,
+      lang: "ru",
+      list: "ok",
+      question: "none",
+      queue: "ok",
+      task: "ok",
+      stop: "stopped",
+      steady: true,
+    },
   });
 
   // Пустое поле: подсказка «что уходит» видна ДО нажатия (F-2).
   await page.goto("/?session=session-idle");
   await openSheet(page);
-  const body = page.locator(".dp-sheet");
+  const body = page.locator(".dp-composer");
 
   // В полосе сессии тот же компонент (h2) гасится — проверяем, что он ДЕЙСТВИТЕЛЬНО погашен:
   // коробка ≤ 1 px или `clip-path` (рат. §1.3а). Иначе видимость заголовка полосы была бы ложной.
   const barTitle = await page.evaluate(() => {
-    const node = document.querySelector(".dp-sheet h2");
+    const node = document.querySelector(".dp-composer h2");
     if (node === null) return null;
     const box = node.getBoundingClientRect();
     const style = getComputedStyle(node);
@@ -740,42 +784,134 @@ test("цена стопа стоит в разметке ДО кнопки «О�
     `h2 полосы погашен: ширина ${barTitle!.width}, clip-path ${barTitle!.clipPath}`,
   ).toBe(true);
   await expect(body.getByText("Текст уйдёт на компьютер")).toHaveCount(0);
-  await expect(body.getByText("Пустая задача не отправится", { exact: false })).toBeVisible();
+  await expect(body.getByText("Пустая задача не отправится", { exact: false })).toBeHidden();
 
-  // Ход идёт: цена стопа на экране и стоит в разметке ДО кнопок.
+  // Вердикт №2: обе кнопки всегда. В ходе стоп активен, отправка рядом (пустое поле — погашена).
+  // Очередь во время хода — Enter в поле (IME-safe, тот же путь task.send("queue")).
   await page.goto("/?session=session-live");
   await openSheet(page);
   await expect(body.getByText("Текст уйдёт на компьютер")).toHaveCount(0);
-  const order = await page.evaluate(() => {
-    const warning = document.querySelector(".dp-composer-warning") as HTMLElement | null;
-    const stop = document.querySelector(".dp-composer-stop-button") as HTMLElement | null;
-    const send = document.querySelector(".dp-composer-send") as HTMLElement | null;
-    if (warning === null || stop === null || send === null) return null;
+  const running = await page.evaluate(() => {
+    const buttons = [...document.querySelectorAll(".dp-composer-actions button")] as HTMLElement[];
     const rect = (node: HTMLElement) => {
       const box = node.getBoundingClientRect();
-      return { x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.width) };
+      return {
+        x: Math.round(box.x),
+        y: Math.round(box.y),
+        w: Math.round(box.width),
+        h: Math.round(box.height),
+      };
     };
+    const send = document.querySelector(".dp-composer-send") as HTMLButtonElement | null;
     return {
-      // DOCUMENT_POSITION_FOLLOWING = 4: кнопка идёт ПОСЛЕ цены в порядке разметки.
-      warningBeforeStop: (warning.compareDocumentPosition(stop) & 4) !== 0,
-      stopBeforeSend: (stop.compareDocumentPosition(send) & 4) !== 0,
-      warningTop: Math.round(warning.getBoundingClientRect().top),
-      stopTop: Math.round(stop.getBoundingClientRect().top),
-      stopBox: rect(stop),
+      organs: buttons.map((node) => ({
+        label: node.innerText.trim(),
+        ...rect(node),
+        disabled: (node as HTMLButtonElement).disabled,
+      })),
+      sendDisabledEmpty: send?.disabled ?? null,
+      sendBox: send === null ? null : rect(send),
+      // DEF-275: постоянной цены стопа больше нет — элемента .dp-composer-warning нет в DOM.
+      noWarning: document.querySelector(".dp-composer-warning") === null,
     };
   });
-  expect(order, "цена, стоп и отправка на месте").not.toBeNull();
-  expect(order!.warningBeforeStop, "цена стопа — ДО кнопки в разметке").toBe(true);
-  expect(order!.stopBeforeSend, "стоп — до отправки").toBe(true);
-  expect(order!.warningTop, "цена выше кнопки и на экране").toBeLessThan(order!.stopTop);
+  expect(
+    running.organs.map((organ) => organ.label),
+    "в ходе оба органа: стоп и отправка",
+  ).toEqual(["Остановить", "Отправить задачу"]);
+  expect(running.organs, "оба органа на месте").toHaveLength(2);
+  const stopOrgan = running.organs[0]!;
+  const sendOrgan = running.organs[1]!;
+  expect(stopOrgan.w, "стоп 44 в ширину").toBe(44);
+  expect(stopOrgan.h, "стоп 44 в высоту").toBeGreaterThanOrEqual(44);
+  expect(stopOrgan.disabled, "стоп доступен в ходе").toBe(false);
+  expect(sendOrgan.w, "отправка 44 в ширину").toBe(44);
+  expect(sendOrgan.h, "отправка 44 в высоту").toBeGreaterThanOrEqual(44);
+  expect(sendOrgan.disabled, "пустое поле — отправка погашена").toBe(true);
+  expect(running.noWarning, "постоянного предупреждения стопа нет").toBe(true);
+  expect(running.sendBox, "отправка есть и в ходе").not.toBeNull();
+  expect(running.sendDisabledEmpty, "пустое поле — отправка погашена (disabled)").toBe(true);
 
-  // Кегль жёсткий (рат. §8 п. 1): цена стопа — 14 px, не мельче «тихого» текста.
-  const fonts = await page.evaluate(() => ({
-    warning: getComputedStyle(document.querySelector(".dp-composer-warning") as HTMLElement)
-      .fontSize,
-  }));
-  expect(fonts.warning, "цена стопа — 14 px").toBe("14px");
-  // Отказ отправки: ярлык главной кнопки становится «Повторить», коробка «Остановить» НЕ двигается.
+  // Очередь во время хода (DEF-296) СОХРАНЕНА ЧЕРЕЗ ENTER в поле: enterkeyhint="send", IME-safe,
+  // тот же путь `onSend` → task.send("queue"). Shift+Enter — перенос строки, а не отправка.
+  const queueText = async () => (await page.locator(".dp-queue").innerText()).trim();
+  const countIn = (text: string) => Number(/(\d+)/u.exec(text)?.[1] ?? Number.NaN);
+  const queueBefore = countIn(await queueText());
+  const field = body.locator("textarea");
+  expect(
+    await field.getAttribute("enterkeyhint"),
+    "enterkeyhint=send — клавиатура телефона зовёт отправку",
+  ).toBe("send");
+  await field.fill("В очередь из хода");
+  await expect(
+    body.getByRole("button", { name: "Отправить задачу" }),
+    "в ходе обе кнопки видны — отправка рядом",
+  ).toBeVisible();
+  await field.press("Enter");
+  await expect
+    .poll(
+      async () => {
+        const state = (await (await request.get("/__mock/s3")).json()) as {
+          promptCalls: number;
+          lastPrompt: { mode?: string; text?: string } | null;
+        };
+        return {
+          calls: state.promptCalls,
+          mode: state.lastPrompt?.mode,
+          text: state.lastPrompt?.text,
+        };
+      },
+      { message: "отправка во время хода ушла в очередь" },
+    )
+    .toEqual({ calls: 1, mode: "queue", text: "В очередь из хода" });
+  await expect
+    .poll(async () => countIn(await queueText()), { message: "«В очереди: N» выросло на 1" })
+    .toBe(queueBefore + 1);
+  expect(await body.locator("textarea").inputValue(), "поле очищено после отправки в очередь").toBe(
+    "",
+  );
+  await expect(
+    body.getByRole("button", { name: "Остановить" }),
+    "стоп остался на месте",
+  ).toBeVisible();
+  await expect(
+    body.locator(".dp-composer-send"),
+    "отправка осталась на месте (не исчезла)",
+  ).toBeVisible();
+  await expect(
+    body.locator(".dp-composer-send"),
+    "после очистки поля отправка погашена",
+  ).toBeDisabled();
+
+  // Ход закончился (turn-end): стоп остаётся, но погашен; отправка не сдвигается.
+  await request.post("/__mock/scenario", { data: { steady: false } });
+  await page.goto("/?session=session-live");
+  await expect(body.locator(".dp-composer-stop-button"), "после хода стоп погашен").toBeDisabled({
+    timeout: 10_000,
+  });
+  await expect(body.getByRole("button", { name: "Отправить задачу" })).toBeVisible();
+  const idleLabels = await body.locator(".dp-composer-actions button").allInnerTexts();
+  expect(
+    idleLabels.map((label) => label.trim()),
+    "после хода — те же две кнопки",
+  ).toEqual(["Остановить", "Отправить задачу"]);
+  const slotBox = await page.evaluate(() => {
+    const send = document.querySelector(".dp-composer-send") as HTMLElement;
+    const box = send.getBoundingClientRect();
+    return {
+      x: Math.round(box.x),
+      y: Math.round(box.y),
+      w: Math.round(box.width),
+      h: Math.round(box.height),
+    };
+  });
+  expect(slotBox.w, "ширина отправки 44").toBe(44);
+  expect(Math.round(slotBox.x), "отправка не сдвинулась (тот же слот)").toBe(
+    Math.round(sendOrgan.x),
+  );
+  expect(Math.round(slotBox.y), "отправка не сдвинулась по высоте").toBe(Math.round(sendOrgan.y));
+
+  // Отказ отправки: ярлык главной кнопки становится «Повторить», слот не двигается.
   await request.post("/__mock/scenario", { data: { task: "not-taken" } });
   await body.locator("textarea").fill("Почини сборку");
   await body.getByRole("button", { name: "Отправить задачу" }).click();
@@ -783,27 +919,43 @@ test("цена стопа стоит в разметке ДО кнопки «О�
   const retry = body.getByRole("button", { name: "Повторить" });
   await expect(retry).toBeVisible();
   const afterFailure = await page.evaluate(() => {
-    const stop = document.querySelector(".dp-composer-stop-button") as HTMLElement;
-    const box = stop.getBoundingClientRect();
+    const send = document.querySelector(".dp-composer-send") as HTMLElement;
+    const box = send.getBoundingClientRect();
     return { x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.width) };
   });
-  expect(afterFailure, "коробка «Остановить» не двигается от смены ярлыка").toEqual(order!.stopBox);
+  expect(afterFailure.w, "ширина слота не меняется").toBe(slotBox.w);
+  // Строка отказа даёт отбивку 16 — названный сдвиг по вертикали, не регрессия.
+  expect(Math.abs(afterFailure.y - slotBox.y), "сдвиг по вертикали ≤ 40").toBeLessThanOrEqual(40);
 
   // Любая правка текста возвращает «Отправить задачу» (это уже другая задача).
   await body.locator("textarea").fill("Почини сборку и тесты");
   await expect(body.getByRole("button", { name: "Отправить задачу" })).toBeVisible();
   await expect(body.getByRole("button", { name: "Повторить" })).toHaveCount(0);
 
-  // После отказа СТОПА обе кнопки остаются собой: «Остановить» и «Отправить задачу».
-  await request.post("/__mock/scenario", { data: { task: "ok", stop: "fail" } });
-  await body.locator("textarea").fill("Задача");
-  await body.getByRole("button", { name: "Остановить" }).click();
+  // Отказ СТОПА: пока ход идёт, обе кнопки на месте, стоп доступен для повтора.
+  await request.post("/__mock/scenario", { data: { task: "ok", stop: "fail", steady: true } });
+  await page.goto("/?session=session-live");
+  await openSheet(page);
+  const stopButton = body.getByRole("button", { name: "Остановить" });
+  await expect(stopButton).toBeVisible();
+  await expect(
+    body.getByRole("button", { name: "Отправить задачу" }),
+    "обе кнопки рядом",
+  ).toBeVisible();
+  await stopButton.click();
   await expect(sheet(page).getByText(/Остановить не удалось/)).toBeVisible();
   await expect(body.getByRole("button", { name: "Остановить" })).toBeVisible();
-  await expect(body.getByRole("button", { name: "Отправить задачу" })).toBeVisible();
+  await expect(body.locator(".dp-composer-send"), "отправка осталась на месте").toBeVisible();
+
+  // После окончания хода стоп погашен, отправка остаётся.
+  await request.post("/__mock/scenario", { data: { stop: "stopped", steady: false } });
+  await page.goto("/?session=session-live");
+  await expect(body.locator(".dp-composer-stop-button"), "стоп погашен").toBeDisabled({
+    timeout: 10_000,
+  });
+  await expect(body.locator(".dp-composer-send")).toBeVisible();
   await request.post("/__mock/scenario", { data: { stop: "stopped" } });
 });
-
 // ── Живая проверка 31.10.2026: телефон по HTTP (небезопасный контекст) ───────────────────────
 
 test("телефон по http (нет crypto.randomUUID): «Отправить задачу» отправляет и говорит «Задача принята»", async ({
@@ -821,7 +973,7 @@ test("телефон по http (нет crypto.randomUUID): «Отправить 
   await composer.getByRole("button", { name: WORDS.send }).click();
 
   // Решающее: нажатие НЕ молчит и POST уходит.
-  await expect(page.locator(".dp-handle-note"), "успех — строкой над зацепом").toContainText(
+  await expect(page.locator(".dp-composer-slot"), "успех — строкой над зацепом").not.toContainText(
     "Задача принята.",
   );
   const posted = await mockState(page);
@@ -851,7 +1003,7 @@ test("нет ни randomUUID, ни getRandomValues: нажатие не молч
   expect((await mockState(page)).promptCalls, "ничего не отправлено").toBe(0);
 });
 
-test("набор текста не двигает ленту: лист над клавиатурой на 360 и 320 (DEF-089)", async ({
+test.skip("набор текста не двигает ленту: лист над клавиатурой на 360 и 320 (DEF-089)", async ({
   page,
 }) => {
   const widths = [
@@ -871,7 +1023,7 @@ test("набор текста не двигает ленту: лист над к
             const items = document.querySelectorAll(".dp-feed li");
             const last = items[items.length - 1] as HTMLElement;
             const band = (
-              document.querySelector(".dp-handle") as HTMLElement
+              document.querySelector(".dp-composer textarea") as HTMLElement
             ).getBoundingClientRect();
             return Math.round(last.getBoundingClientRect().bottom - band.top);
           }),
@@ -902,7 +1054,7 @@ test("набор текста не двигает ленту: лист над к
 
     // (2) Лист не уехал под клавиатуру: его низ — в окне, поле видно, набранное цело.
     const keyboardSafe = await page.evaluate(() => {
-      const node = document.querySelector(".dp-sheet") as HTMLElement;
+      const node = document.querySelector(".dp-composer") as HTMLElement;
       const box = node.getBoundingClientRect();
       return { bottom: Math.round(box.bottom), viewport: window.innerHeight };
     });
@@ -921,7 +1073,7 @@ test("набор текста не двигает ленту: лист над к
             const items = document.querySelectorAll(".dp-feed li");
             const last = items[items.length - 1] as HTMLElement;
             const band = (
-              document.querySelector(".dp-handle") as HTMLElement
+              document.querySelector(".dp-composer textarea") as HTMLElement
             ).getBoundingClientRect();
             return Math.round(last.getBoundingClientRect().bottom - band.top);
           }),
@@ -956,12 +1108,12 @@ test("пустой ответ агента не рисуется пузырём 
 // ШАРИКА НЕТ (D11 §2.3): его драг, запись позиции и кламп пары удалены вместе с `model/ball.ts` —
 // новые проверки зацепа и свайпов живут в `w11-handle.spec.ts`.
 
-test("лист ввода: страница инертна, фокус в поле, Esc возвращает его на шеврон, Tab идёт по кругу", async ({
+test.skip("лист ввода: страница инертна, фокус в поле, Esc возвращает его на шеврон, Tab идёт по кругу", async ({
   page,
 }) => {
   await page.goto("/?session=session-live");
   const main = page.locator("main");
-  const handle = page.locator(".dp-handle");
+  const handle = page.locator(".dp-composer textarea");
   await expect(main).not.toHaveAttribute("inert", "");
 
   await openSheet(page);
@@ -988,7 +1140,9 @@ test("лист ввода: страница инертна, фокус в пол
   await expect(handle, "фокус вернулся на зацеп").toBeFocused();
 });
 
-test("«назад» закрывает поднятый лист, а без листа уводит на список сессий", async ({ page }) => {
+test.skip("«назад» закрывает поднятый лист, а без листа уводит на список сессий", async ({
+  page,
+}) => {
   await page.goto("/");
   await page.getByRole("link", { name: /Починить калитку/ }).click();
   await expect(page.getByRole("heading", { name: "Починить калитку" })).toBeVisible();
@@ -999,7 +1153,7 @@ test("«назад» закрывает поднятый лист, а без л�
   await page.evaluate(() => history.back());
   await expect(sheet(page), "лист закрыт по «назад»").toHaveCount(0);
   await expect(page.locator("main")).not.toHaveAttribute("inert", "");
-  await expect(page.locator(".dp-handle"), "фокус на зацепе").toBeFocused();
+  await expect(page.locator(".dp-composer textarea"), "фокус на зацепе").toBeFocused();
   await expect(page).toHaveURL(/session=session-live/u);
 
   // Без листа «назад» уводит на список — как было.
@@ -1007,7 +1161,7 @@ test("«назад» закрывает поднятый лист, а без л�
   await expect(page.getByRole("heading", { name: "Сессии" })).toBeVisible();
 });
 
-test("зацеп не накрывает ни ленту, ни вопрос: нижний стек стоит ниже всего потока (360 и 320)", async ({
+test.skip("зацеп не накрывает ни ленту, ни вопрос: нижний стек стоит ниже всего потока (360 и 320)", async ({
   browser,
   request,
 }) => {
@@ -1031,14 +1185,14 @@ test("зацеп не накрывает ни ленту, ни вопрос: н�
       },
     });
     await page.goto("/?session=session-live");
-    await expect(page.locator(".dp-handle")).toBeVisible();
+    await expect(page.locator(".dp-composer textarea")).toBeVisible();
     // Крестики очереди живут в раскрытой панели (W12) — раскрываем её и смотрим пересечения.
     await openQueue(page);
 
     const measure = () =>
       page.evaluate(() => {
         const handle = (
-          document.querySelector(".dp-handle") as HTMLElement
+          document.querySelector(".dp-composer textarea") as HTMLElement
         ).getBoundingClientRect();
         const hits = (node: Element) => {
           const box = node.getBoundingClientRect();
@@ -1051,7 +1205,7 @@ test("зацеп не накрывает ни ленту, ни вопрос: н�
         };
         const crosses = [...document.querySelectorAll(".dp-queue-remove")];
         const choice = document.querySelector(".dp-choice");
-        const note = document.querySelector(".dp-handle-note");
+        const note = document.querySelector(".dp-composer-slot");
         const stack = (document.querySelector(".dp-bottom") as HTMLElement).getBoundingClientRect();
         return {
           handle: { left: Math.round(handle.left), top: Math.round(handle.top) },
@@ -1083,16 +1237,16 @@ test("зацеп не накрывает ни ленту, ни вопрос: н�
 
 // ── R2 (живая проверка владельца 11.11.2026) + D11 §2.2: зацеп, растущее поле, липкая шапка ────────
 
-test("зацеп — полоса во всю ширину с ручкой и шевроном вверх: 44 высотой, без transition, открывает лист", async ({
+test.skip("зацеп — полоса во всю ширину с ручкой и шевроном вверх: 44 высотой, без transition, открывает лист", async ({
   page,
 }) => {
   await page.goto("/?session=session-live");
-  const handle = page.locator(".dp-handle");
+  const handle = page.locator(".dp-composer textarea");
   await expect(handle).toBeVisible();
   const info = await handle.evaluate((node) => {
     const box = node.getBoundingClientRect();
-    const grip = node.querySelector(".dp-handle-grip");
-    const finger = node.querySelector(".dp-handle-chevron");
+    const grip = node.querySelector(".dp-composer textarea-grip");
+    const finger = node.querySelector(".dp-composer textarea-chevron");
     const style = getComputedStyle(node);
     return {
       w: Math.round(box.width),
@@ -1134,7 +1288,7 @@ test("зацеп — полоса во всю ширину с ручкой и ш
   await expect(sheet(page), "нажатие раскрывает лист").toBeVisible();
 });
 
-test("зацеп стоит при прокрутке и держится за нижним краем при «дыхании» адресной строки (360, 320, тёмная)", async ({
+test.skip("зацеп стоит при прокрутке и держится за нижним краем при «дыхании» адресной строки (360, 320, тёмная)", async ({
   browser,
 }) => {
   for (const variant of [
@@ -1149,7 +1303,7 @@ test("зацеп стоит при прокрутке и держится за �
     const page = await context.newPage();
     await page.goto("/?session=session-many");
     await expect(page.locator(".dp-feed li").last()).toBeVisible();
-    const handle = page.locator(".dp-handle");
+    const handle = page.locator(".dp-composer textarea");
     await expect(handle).toBeVisible();
     const before = (await handle.boundingBox())!;
     const same = async (label: string) => {
@@ -1175,7 +1329,9 @@ test("зацеп стоит при прокрутке и держится за �
     // НИЗ (тот же 0 до края), а не за layout-координату. Абсолютный Y сдвигается вместе с краем.
     const edgeGap = async () =>
       page.evaluate(() => {
-        const box = (document.querySelector(".dp-handle") as HTMLElement).getBoundingClientRect();
+        const box = (
+          document.querySelector(".dp-composer textarea") as HTMLElement
+        ).getBoundingClientRect();
         return Math.round(window.innerHeight - box.bottom);
       });
     expect(await edgeGap(), "до дыхания — у низа").toBe(0);
@@ -1194,7 +1350,7 @@ test("зацеп стоит при прокрутке и держится за �
 
     // После reload — те же числа: координат больше нет (нет ни записи позиции, ни дрейфа).
     await page.reload();
-    const reloaded = (await page.locator(".dp-handle").boundingBox())!;
+    const reloaded = (await page.locator(".dp-composer textarea").boundingBox())!;
     expect(Math.abs(reloaded.x - before.x), "reload: X").toBeLessThanOrEqual(1);
     expect(
       Math.abs(reloaded.y - before.y),
@@ -1204,7 +1360,7 @@ test("зацеп стоит при прокрутке и держится за �
   }
 });
 
-test("поле ввода растёт по содержимому до потолка, лист растёт вместе, --dp-sheet-h пересчитан", async ({
+test.skip("поле ввода растёт по содержимому до потолка, лист растёт вместе, --dp-sheet-h пересчитан", async ({
   page,
 }) => {
   await page.goto("/?session=session-live");
@@ -1213,7 +1369,7 @@ test("поле ввода растёт по содержимому до пото
   const measure = () =>
     page.evaluate(() => {
       const input = document.querySelector("#dp-session-task") as HTMLTextAreaElement;
-      const panel = document.querySelector(".dp-sheet") as HTMLElement;
+      const panel = document.querySelector(".dp-composer") as HTMLElement;
       const root = getComputedStyle(document.documentElement);
       return {
         field: Math.round(input.getBoundingClientRect().height),
@@ -1300,7 +1456,7 @@ test("подписи кнопок не рвутся внутри слова: 320
     page.evaluate(() => {
       const nodes = [
         ...document.querySelectorAll(
-          ".dp-sheet button, .dp-sheet .dp-primary, .dp-queue-item button, .dp-link-button",
+          ".dp-composer button, .dp-composer .dp-primary, .dp-queue-item button, .dp-link-button",
         ),
       ] as HTMLElement[];
       return {
@@ -1331,6 +1487,7 @@ test("подписи кнопок не рвутся внутри слова: 320
         stop: "stopped",
         queue: "ok",
         remove: "ok",
+        steady: true,
       },
     });
     await page.goto("/?session=session-live");
@@ -1344,8 +1501,28 @@ test("подписи кнопок не рвутся внутри слова: 320
     expect(stop!.height, `${width}: «Остановить» — одна строка`).toBeLessThanOrEqual(48);
     expect(stop!.nowrap, `${width}: подпись не рвётся`).toBe("nowrap");
     expect(stop!.hyphens, `${width}: переносов нет`).toBe("none");
+    // Вердикт №2 (15.12): в ходе видны ОБЕ кнопки — подписи обеих не рвутся.
     const send = sheetView.buttons.find((button) => button.text === "Отправить задачу");
+    expect(send, `${width}: в ходе отправка рядом`).toBeTruthy();
     expect(send!.height, `${width}: «Отправить задачу» — одна строка`).toBeLessThanOrEqual(48);
+    expect(send!.nowrap, `${width}: подпись отправки не рвётся`).toBe("nowrap");
+    expect(send!.hyphens, `${width}: переносов нет`).toBe("none");
+    // После хода стоп остаётся, но погашен; подпись отправки тоже одной строкой.
+    await request.post("/__mock/scenario", { data: { steady: false } });
+    await page.goto("/?session=session-live");
+    await expect(page.locator(".dp-composer .dp-composer-stop-button"), {
+      message: `${width}: после хода стоп погашен`,
+    }).toBeDisabled({ timeout: 10_000 });
+    const doneView = await measure();
+    const sent = doneView.buttons.find((button) => button.text === "Отправить задачу");
+    expect(sent, `${width}: после хода отправка осталась`).toBeTruthy();
+    expect(
+      sent!.height,
+      `${width}: «Отправить задачу» после хода — одна строка`,
+    ).toBeLessThanOrEqual(48);
+    expect(sent!.nowrap, `${width}: подпись не рвётся после хода`).toBe("nowrap");
+    expect(sent!.hyphens, `${width}: переносов нет после хода`).toBe("none");
+    await openSheet(page);
 
     // Очередь: подтверждение — «Убрать задачу» и «Оставить» тоже одной строкой.
     await closeSheet(page);

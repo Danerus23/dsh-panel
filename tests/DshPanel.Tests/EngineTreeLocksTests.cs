@@ -7,32 +7,31 @@ using Xunit;
 namespace DshPanel.Tests;
 
 /// <summary>
-/// ДВА ЗАМКА ДВИЖКА В ОДНОЙ СБОРКЕ (задача `t4` плана 2.2.0, блок B).
+/// ТРИ ЗАМКА ДВИЖКА В ОДНОЙ СБОРКЕ (задача `t4`, волна 9).
 ///
-/// **Зачем их два.** Переезд на 0.2.x означает ДВЕ версии на диске (решение владельца: держим
-/// текущую и прежнюю), а ставить каждую надо по своему набору: у `0.1.5-rc.2` — **588** пакетов,
-/// у `0.2.1-rc.2` — **683**. Один замок другую версию не поставит, и «замок есть» обязано значить
-/// «есть для ЭТОЙ версии».
+/// **Зачем их три.** Переезд на 0.3.0 означает ДВЕ версии на диске (решение владельца: держим
+/// текущую и прежнюю), а ставить каждую надо по своему набору: у `0.1.5-rc.2` — **588** записей,
+/// у `0.2.1-rc.2` — **683**, у `0.3.0-rc.4` — **737**. Один замок другую версию не поставит, и
+/// «замок есть» обязано значить «есть для ЭТОЙ версии».
 ///
-/// **Что здесь стережётся.** Оба замка читаются из сборки и КАЖДЫЙ сверяется со СВОЕЙ закреплённой
-/// суммой; суммы разные и перекрёстно не годятся (иначе подмена ресурса прошла бы молча); поиск идёт
-/// правилом панели (числовая часть версии) и чужие версии не «сходят»; числа пакетов названы —
-/// они же и есть доказательство, что замки сняты с РАЗНЫХ наборов.
+/// **Что здесь стережётся.** Все три замка читаются из сборки и КАЖДЫЙ сверяется со СВОЕЙ
+/// закреплённой суммой; суммы разные и перекрёстно не годятся (иначе подмена ресурса прошла бы
+/// молча); поиск идёт правилом панели (числовая часть версии) и чужие версии не «сходят»; числа
+/// записей названы — они же и есть доказательство, что замки сняты с РАЗНЫХ наборов.
 /// </summary>
 public class EngineTreeLocksTests
 {
-    /// <summary>ОБА ВСТРОЕННЫХ ЗАМКА НА МЕСТЕ И ОБА ГОДНЫ: целы, с суммами, с официального реестра.</summary>
+    /// <summary>ВСЕ ТРИ ВСТРОЕННЫХ ЗАМКА НА МЕСТЕ И ВСЕ ГОДНЫ: целы, с суммами, с официального реестра.</summary>
     [Fact]
-    public void Встроенных_замков_два_и_оба_годны()
+    public void Встроенных_замков_три_и_все_годны()
     {
         var locks = EngineTreeLocks.Load();
 
         Assert.True(locks.Any, "ни один встроенный замок не прочитался — проверка была бы слепой");
-        Assert.Equal(2, locks.All.Count);
-
+        Assert.Equal(3, locks.All.Count);
         // Старшая версия первой: глазом читается «текущая/прежняя», на решения это не влияет.
         Assert.Equal(
-            new[] { EngineRpcSurface.KnownOnVersion, EngineRpcSurface.MeasuredOnVersion },
+            new[] { EngineRpcSurface.CurrentOnVersion, EngineRpcSurface.KnownOnVersion, EngineRpcSurface.MeasuredOnVersion },
             locks.Versions.ToArray());
 
         Assert.All(locks.All, known =>
@@ -45,6 +44,7 @@ public class EngineTreeLocksTests
         // Числа пакетов — доказательство, что наборы РАЗНЫЕ, а не один и тот же файл дважды.
         Assert.Equal(588, locks.For(EngineRpcSurface.MeasuredOnVersion).Declared);
         Assert.Equal(683, locks.For(EngineRpcSurface.KnownOnVersion).Declared);
+        Assert.Equal(737, locks.For(EngineRpcSurface.CurrentOnVersion).Declared);
     }
 
     /// <summary>
@@ -69,6 +69,7 @@ public class EngineTreeLocksTests
     {
         var locks = EngineTreeLocks.Load();
 
+        Assert.True(locks.Has(EngineRpcSurface.CurrentOnVersion));
         Assert.True(locks.Has(EngineRpcSurface.KnownOnVersion));
         Assert.True(locks.Has(EngineRpcSurface.MeasuredOnVersion));
 
@@ -99,14 +100,17 @@ public class EngineTreeLocksTests
         var repository = RepositoryRoot();
         var ours = File.ReadAllText(Path.Combine(repository, "engine-lock.json"));
         var known = File.ReadAllText(Path.Combine(repository, "engine-lock-0.2.1-rc.2.json"));
+        var current = File.ReadAllText(Path.Combine(repository, "engine-lock-0.3.0-rc.4.json"));
 
         Assert.True(EngineTreeLock.MatchesPinned(ours, EngineRpcSurface.MeasuredOnVersion));
         Assert.True(EngineTreeLock.MatchesPinned(known, EngineRpcSurface.KnownOnVersion));
+        Assert.True(EngineTreeLock.MatchesPinned(current, EngineRpcSurface.CurrentOnVersion));
 
         // Перекрёстно — НЕ годятся: у каждого замка своя строка в закреплённых суммах.
         Assert.False(EngineTreeLock.MatchesPinned(ours, EngineRpcSurface.KnownOnVersion));
         Assert.False(EngineTreeLock.MatchesPinned(known, EngineRpcSurface.MeasuredOnVersion));
-
+        Assert.False(EngineTreeLock.MatchesPinned(current, EngineRpcSurface.KnownOnVersion));
+        Assert.False(EngineTreeLock.MatchesPinned(known, EngineRpcSurface.CurrentOnVersion));
         // Один испорченный байт — и замка нет.
         Assert.False(EngineTreeLock.MatchesPinned(
             known.Replace("0.2.1-rc.2", "0.2.1-rc.9", StringComparison.Ordinal),
@@ -115,7 +119,10 @@ public class EngineTreeLocksTests
         // Закреплённые суммы названы, различаются и не выдумываются для версий без замка.
         Assert.Equal(EngineTreeLock.PinnedSum, EngineTreeLock.PinnedSumOf(EngineRpcSurface.MeasuredOnVersion));
         Assert.Equal(EngineTreeLock.PinnedSumOnKnown, EngineTreeLock.PinnedSumOf(EngineRpcSurface.KnownOnVersion));
+        Assert.Equal(EngineTreeLock.PinnedSumOnCurrent, EngineTreeLock.PinnedSumOf(EngineRpcSurface.CurrentOnVersion));
         Assert.NotEqual(EngineTreeLock.PinnedSum, EngineTreeLock.PinnedSumOnKnown);
+        Assert.NotEqual(EngineTreeLock.PinnedSumOnKnown, EngineTreeLock.PinnedSumOnCurrent);
+        Assert.NotEqual(EngineTreeLock.PinnedSum, EngineTreeLock.PinnedSumOnCurrent);
         Assert.Equal(string.Empty, EngineTreeLock.PinnedSumOf("0.2.0-rc.2"));
         Assert.Equal(string.Empty, EngineTreeLock.PinnedSumOf(null));
     }
@@ -130,7 +137,7 @@ public class EngineTreeLocksTests
     {
         var locks = EngineTreeLocks.Load();
 
-        foreach (var expected in new[] { EngineRpcSurface.MeasuredOnVersion, EngineRpcSurface.KnownOnVersion })
+        foreach (var expected in new[] { EngineRpcSurface.MeasuredOnVersion, EngineRpcSurface.KnownOnVersion, EngineRpcSurface.CurrentOnVersion })
         {
             var known = locks.For(expected);
 
@@ -142,7 +149,7 @@ public class EngineTreeLocksTests
     }
 
     /// <summary>
-    /// ПОРОГ NODE — НЕ СЛАБЕЕ САМОГО СТРОГОГО ИЗ ДВУХ ЗАМКОВ. Один Node обслуживает ОБЕ версии,
+    /// ПОРОГ NODE — НЕ СЛАБЕЕ САМОГО СТРОГОГО ИЗ ТРЁХ ЗАМКОВ. Один Node обслуживает ОБЕ версии,
     /// которые панель держит на диске; если брать порог только у той, что ставим сейчас, откат мог бы
     /// поднять прежнюю версию на Node, которого её замок не допускает.
     /// </summary>
@@ -153,19 +160,28 @@ public class EngineTreeLocksTests
 
         var need = EngineNode.StrictestFrom(locks);
 
-        Assert.False(string.IsNullOrWhiteSpace(need), "оба замка молчат о Node — такого быть не может");
+        Assert.False(string.IsNullOrWhiteSpace(need), "все замки молчат о Node — такого быть не может");
         Assert.True(EngineNode.StrictestFrom((EngineTreeLocks?)null).Length == 0);
 
-        // Каждый замок требует НЕ БОЛЬШЕ общего порога — иначе выбор был бы слабее нужного.
-        Assert.All(locks.All, known => Assert.True(EngineNode.Satisfies(need, EngineNode.RequiredFrom(known))));
+        // Один Node обязан годиться КАЖДОМУ замку. Свой 24.24.0 годится, системный 26.9.0 — нет.
+        Assert.All(locks.All, known => Assert.True(EngineNode.Fits(EngineNode.Release, known)));
+        Assert.False(EngineNode.Fits("26.9.0", locks.For(EngineRpcSurface.CurrentOnVersion)));
+        Assert.False(EngineNode.Fits("25.9.0", locks.For(EngineRpcSurface.CurrentOnVersion)));
 
-        // Источник порога — тот замок, который требует больше всех, и он годится под этот порог.
+        // Общее требование — пересечение: строже всех линия 0.3.x (`^24.22.3 || >=26.13.1`).
+        Assert.Equal(">=24.22.3 <25.0.0 || >=26.13.1", need);
+        Assert.Equal(need, EngineNode.StrictestFrom(locks.For(EngineRpcSurface.CurrentOnVersion)));
+
+        // Источник порога — тот замок, который требует больше всех.
         var strictest = EngineNode.StrictestLock(locks);
 
         Assert.True(strictest.Any);
+        Assert.Equal(EngineRpcSurface.CurrentOnVersion, strictest.EngineVersion);
         Assert.Equal(need, EngineNode.StrictestFrom(strictest));
-        Assert.True(EngineNode.Fits(need, strictest));
+        Assert.True(EngineNode.Fits(EngineNode.Release, strictest));
+        Assert.False(EngineNode.Fits("26.9.0", strictest));
     }
+
     /// <summary>
     /// САМЫЙ СТРОГИЙ ПОРОГ — ИЗ ДВУХ РАЗНЫХ ТРЕБОВАНИЙ. У настоящих замков порог совпал (`&gt;=22.19.0`),
     /// и «взять первый попавшийся» прошло бы молча; здесь требования РАЗНЫЕ, и порог обязан быть
@@ -178,14 +194,15 @@ public class EngineTreeLocksTests
         var strict = Mini("0.2.1-rc.2", ">=22.19.0");
         var locks = new EngineTreeLocks(new[] { mild, strict });
 
-        Assert.Equal("22.19.0", EngineNode.StrictestFrom(locks));
-        Assert.Equal("22.19.0", EngineNode.RequiredFrom(EngineNode.StrictestLock(locks)));
+        Assert.Equal(">=22.19.0", EngineNode.StrictestFrom(locks));
+        Assert.Equal(">=22.19.0", EngineNode.RequiredFrom(EngineNode.StrictestLock(locks)));
+        Assert.Equal("0.2.1-rc.2", EngineNode.StrictestLock(locks).EngineVersion);
         Assert.True(EngineNode.Fits("22.19.0", EngineNode.StrictestLock(locks)));
         Assert.False(EngineNode.Fits("22.11.0", EngineNode.StrictestLock(locks)));
 
         // Обратный порядок в наборе ничего не меняет: решает требование, а не место в списке.
         var reversed = new EngineTreeLocks(new[] { strict, mild });
-        Assert.Equal("22.19.0", EngineNode.StrictestFrom(reversed));
+        Assert.Equal(">=22.19.0", EngineNode.StrictestFrom(reversed));
     }
 
     /// <summary>Короткий замок с объявленным порогом Node — для проверки выбора порога.</summary>

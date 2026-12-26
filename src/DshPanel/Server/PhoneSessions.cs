@@ -4,6 +4,9 @@ using System.IO;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using DshPanel.Backup;
+using DshPanel.Localization;
+using DshPanel.Shell;
 
 namespace DshPanel.Server;
 
@@ -398,5 +401,162 @@ public static class PhoneSessions
         }
 
         return Encoding.UTF8.GetString(stream.ToArray());
+    }
+}
+
+/// <summary>
+/// ПРЕДЕЛЫ КАРТИНКИ — ИЗ ОБЪЯВЛЕНИЯ ДВИЖКА, А НЕ ИЗ НАШЕГО ЛИТЕРАЛА (S3b, контракт t1 §5).
+///
+/// **Откуда берутся.** Из той же проекции, которую панель уже читает для списка:
+/// <c>result.value.items[].projections.values.imageLimits</c> (замер t1: ровно там). Своего вызова
+/// ради пределов не заводится: список сессий и так запрашивается для экрана.
+///
+/// **Что если проекции нет** (пустая установка, старый ответ, чужая форма): берётся
+/// <see cref="Default"/> — УМОЛЧАНИЯ ДВИЖКА 0.2.1-rc.2 (замер t1 §5: 20 971 520 Б, 20 картинок,
+/// 209 715 200 Б, 64 МП, 8192 px, png/jpeg/webp/gif). Это не «на глаз»: те же шесть чисел
+/// объявлены в `dsh-attachment-local\lib\index.js:973-1010`, и с ними движок работает из коробки.
+/// Отличие запасного набора от движкового называется в журнале ОДНОЙ строкой — и только там.
+///
+/// ⚠️ **Пределы ОТ ТЕЛЕФОНА не принимаются никогда** — ни в теле, ни в заголовке: числа берёт калитка
+/// из ответа движка. Иначе одиннадцать строк тела могли бы расширить дверь.
+/// </summary>
+public sealed record PhoneImageLimits(
+    long MaxImageBytes,
+    int MaxImagesPerMessage,
+    long MaxMessageImageBytes,
+    long MaxImagePixels,
+    int MaxImageDimension,
+    IReadOnlyList<string> MediaTypes,
+    bool FromEngine)
+{
+    /// <summary>Имя проекции в ответе движка.</summary>
+    public const string Field = "imageLimits";
+
+    /// <summary>Контейнер проекций сессии.</summary>
+    public const string ProjectionsField = "projections";
+
+    /// <summary>Значения проекций — рядом с `title`, `sessionStats`, `inbox`.</summary>
+    public const string ValuesField = "values";
+
+    /// <summary>
+    /// ЗАПАСНОЙ НАБОР — УМОЛЧАНИЯ ДВИЖКА (замер t1 §5). Имён типов четыре, и ровно те,
+    /// которые движок принимает: HEIC/HEIF здесь нет намеренно.
+    /// </summary>
+    public static PhoneImageLimits Default { get; } = new(
+        20_971_520L,
+        20,
+        209_715_200L,
+        64_000_000L,
+        8192,
+        new[] { PhoneImageType.Png, PhoneImageType.Jpeg, PhoneImageType.WebP, PhoneImageType.Gif },
+        false);
+
+    /// <summary>
+    /// ГОТОВАЯ СТРОКА РАЗМЕРА для слов двери («20,0 МБ»). Формат — панельный (`BackupFormat.Size`),
+    /// как предписано t2 §8.2: своего формата не заводим, иначе появятся вторые слова единиц.
+    /// </summary>
+    public string Size() => BackupFormat.Size(MaxImageBytes);
+
+    /// <summary>Пускать ли такой тип. Список — из объявления движка; пустой значит «как запасной».</summary>
+    public bool Accepts(string? mediaType)
+    {
+        var types = MediaTypes.Count > 0 ? MediaTypes : Default.MediaTypes;
+
+        foreach (var type in types)
+            if (string.Equals(type, mediaType, StringComparison.OrdinalIgnoreCase))
+                return true;
+
+        return false;
+    }
+
+    /// <summary>
+    /// ВЫТАЩИТЬ ПРЕДЕЛЫ ИЗ ОТВЕТА <c>session/list</c>. <c>null</c> — проекции нет (и это НЕ ошибка:
+    /// у чистой установки списка нет вовсе, `result = {ok}`).
+    /// </summary>
+    public static PhoneImageLimits? Parse(string? body)
+    {
+        if (string.IsNullOrWhiteSpace(body)) return null;
+
+        JsonDocument document;
+
+        try
+        {
+            document = JsonDocument.Parse(body!);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+
+        using (document)
+        {
+            var root = document.RootElement;
+
+            if (root.ValueKind != JsonValueKind.Object) return null;
+
+            if (!root.TryGetProperty(PhoneSessions.ResultField, out var result)
+                || result.ValueKind != JsonValueKind.Object)
+                return null;
+
+            if (!result.TryGetProperty(PhoneSessions.ValueField, out var value)
+                || value.ValueKind != JsonValueKind.Object)
+                return null;
+
+            if (!value.TryGetProperty(PhoneSessions.ItemsField, out var items)
+                || items.ValueKind != JsonValueKind.Array)
+                return null;
+
+            foreach (var session in items.EnumerateArray())
+            {
+                if (session.ValueKind != JsonValueKind.Object) continue;
+
+                if (!session.TryGetProperty(ProjectionsField, out var projections)
+                    || projections.ValueKind != JsonValueKind.Object)
+                    continue;
+
+                if (!projections.TryGetProperty(ValuesField, out var values)
+                    || values.ValueKind != JsonValueKind.Object)
+                    continue;
+
+                if (!values.TryGetProperty(Field, out var limits) || limits.ValueKind != JsonValueKind.Object)
+                    continue;
+
+                var bytes = Number(limits, "maxImageBytes");
+
+                if (bytes <= 0) continue;
+
+                return new PhoneImageLimits(
+                    bytes,
+                    (int)Math.Clamp(Number(limits, "maxImagesPerMessage"), 0L, int.MaxValue),
+                    Number(limits, "maxMessageImageBytes"),
+                    Number(limits, "maxImagePixels"),
+                    (int)Math.Clamp(Number(limits, "maxImageDimension"), 0L, int.MaxValue),
+                    Types(limits),
+                    true);
+            }
+
+            return null;
+        }
+    }
+
+    private static long Number(JsonElement holder, string name) =>
+        holder.TryGetProperty(name, out var value)
+        && value.ValueKind == JsonValueKind.Number
+        && value.TryGetInt64(out var number)
+            ? number
+            : 0L;
+
+    private static IReadOnlyList<string> Types(JsonElement limits)
+    {
+        if (!limits.TryGetProperty("mediaTypes", out var list) || list.ValueKind != JsonValueKind.Array)
+            return Default.MediaTypes;
+
+        var types = new List<string>();
+
+        foreach (var item in list.EnumerateArray())
+            if (item.ValueKind == JsonValueKind.String && (item.GetString() ?? string.Empty).Trim() is { Length: > 0 } type)
+                types.Add(type);
+
+        return types.Count == 0 ? Default.MediaTypes : types;
     }
 }

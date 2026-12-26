@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Encodings.Web;
+using DshPanel.Shell;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -191,17 +192,47 @@ public static class UpdateDownloadStateFile
         }
     }
 
-    /// <summary>Дописать строку журнала. Лента, а не состояние: её никто не переписывает.</summary>
+    /// <summary>
+    /// Дописать строку журнала. Лента, а не состояние: её никто не переписывает.
+    ///
+    /// **ПРЕДЕЛ (t9, DEF-248).** До этой правки файл рос без предела вовсе. Теперь он ротируется
+    /// при дописывании — как <c>panel.log</c> при записи: дошёл до
+    /// <see cref="LogHousekeeping.AttemptsMaxBytes"/> — сдвигается в <c>download-attempts.log.1</c>
+    /// (один прошлый кусок, больше не держим). Отказ ротации не валит загрузку: журнал — след.
+    /// </summary>
     public static void Append(string stateDir, string line)
     {
         try
         {
             Directory.CreateDirectory(stateDir);
-            File.AppendAllText(LogOf(stateDir), line + Environment.NewLine);
+
+            var path = LogOf(stateDir);
+            Rotate(path);
+
+            File.AppendAllText(path, line + Environment.NewLine);
         }
         catch
         {
             // Журнал — след, а не условие загрузки.
+        }
+    }
+
+    /// <summary>Сдвинуть переполненный журнал попыток в <c>.1</c>: старый кусок заменяется новым.</summary>
+    private static void Rotate(string path)
+    {
+        try
+        {
+            var current = new FileInfo(path);
+            if (!current.Exists || current.Length < LogHousekeeping.AttemptsMaxBytes) return;
+
+            File.Move(path, path + LogHousekeeping.RotationSuffix, overwrite: true);
+        }
+        catch (IOException)
+        {
+            // Файл занят читателем — допишем в текущий, сдвинем в следующий раз.
+        }
+        catch (UnauthorizedAccessException)
+        {
         }
     }
 

@@ -3,6 +3,7 @@
         x:Class="DshPanel.Views.IssueWindow"
         Width="720" Height="640"
         MinWidth="560" MinHeight="460"
+        Background="{DynamicResource PanelBgBrush}"
         ShowInTaskbar="False">
   <!--
     ⚠️ `WindowStartupLocation` здесь НЕТ и быть не должно — то же правило, что у остальных
@@ -10,50 +11,106 @@
     панели»). Место считает ОДНО решение: `Shell\PanelShell.Place` → `WindowPlacement.NearPanel`.
     Сторожит проверка `PanelShellTests.Окна_панели_не_задают_место_в_разметке`.
 
+    ОКНО ОТЧЁТА — ПО УТВЕРЖДЁННОМУ МАКЕТУ T8 (`_team\redesign\welcome\04-issue.html`, слово
+    владельца 28.11.2026): метка тона кружком 32 и заголовок 20, вступление 14, ДВЕ КОЛОНКИ
+    «вход | что уйдёт» (слева свои слова человека и чего в отчёте нет, справа ровно тот текст
+    в моно), строка результата плашкой и ряд действий, где главное — одно.
+
+    ⚠️ ЧЕЛОВЕК ЧИТАЕТ РОВНО ТО, ЧТО УЙДЁТ: моно-предпросмотр справа — не «примерно такой текст»,
+    его строит `IssueReport`, и второго места сборки нет. Поэтому предпросмотр РАСТЁТ по тексту
+    (а не прячет хвост, как `overflow: hidden` макета): спрятать часть того, что уйдёт, значило бы
+    сломать главное обещание окна.
+
     Текстов в разметке НЕТ: все подписи ставятся кодом из PanelStrings (`docs\LOCALIZATION.md` §1).
   -->
-  <Grid Margin="24" RowDefinitions="Auto,Auto,Auto,*,Auto,Auto" >
-    <StackPanel Grid.Row="0" Spacing="4">
-      <TextBlock x:Name="HeadingText" FontSize="20" FontWeight="SemiBold" />
-      <TextBlock x:Name="SubtitleText" TextWrapping="Wrap" Opacity="0.8" />
-    </StackPanel>
+  <Grid RowDefinitions="*,Auto">
 
-    <!-- Что случилось: СВОИ слова человека. Без них отчёт — набор чисел, и разбирать его
-         придётся догадками. -->
-    <StackPanel Grid.Row="1" Margin="0,16,0,0" Spacing="8">
-      <TextBlock x:Name="MessageLabelText" FontWeight="SemiBold" />
-      <TextBox x:Name="MessageBox" AcceptsReturn="True" TextWrapping="Wrap"
-        AutomationProperties.LabeledBy="{Binding #MessageLabelText}"
-               Height="72" PlaceholderText="" />
-    </StackPanel>
+    <!-- СОДЕРЖИМОЕ. Прокрутка — страховка для масштаба 200 %; при обычном размере её нет. -->
+    <ScrollViewer x:Name="BodyScroll" Grid.Row="0"
+                  VerticalScrollBarVisibility="Auto"
+                  HorizontalScrollBarVisibility="Disabled">
+      <StackPanel Margin="24,16,24,0" Spacing="12">
 
-    <!-- РОВНО ТОТ ТЕКСТ, КОТОРЫЙ УЙДЁТ. Не «примерно такой»: человек обязан прочитать
-         глазами то, что отправит, а не поверить панели на слово. -->
-    <StackPanel Grid.Row="2" Margin="0,16,0,0" Spacing="8">
-      <TextBlock x:Name="PreviewLabelText" FontWeight="SemiBold" />
-    </StackPanel>
+        <!-- ШАПКА: нейтральная метка (вопрос, а не беда) и заголовок 20. -->
+        <StackPanel Orientation="Horizontal" Spacing="12">
+          <Border Classes="panelMark" Background="{DynamicResource PanelSurface2Brush}">
+            <PathIcon Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center"
+                      Foreground="{DynamicResource PanelMutedBrush}"
+                      Data="M10,2.4 A7.6,7.6 0 1 1 9.99,2.4 M10,9 V13.4 M10,6.4 H10.01" />
+          </Border>
 
-    <TextBox Grid.Row="3" x:Name="PreviewBox"
-      AutomationProperties.LabeledBy="{Binding #PreviewLabelText}"
-             IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
-             FontFamily="Consolas,Menlo,monospace" FontSize="12"
-             VerticalContentAlignment="Top" />
+          <TextBlock x:Name="HeadingText" TextWrapping="Wrap" VerticalAlignment="Center"
+                     FontSize="{DynamicResource PanelValueSize}" FontWeight="SemiBold" />
+        </StackPanel>
 
-    <!-- Чего в отчёте нет и почему — рядом с текстом, а не в обещании панели. -->
-    <TextBlock Grid.Row="4" x:Name="OmittedText" Margin="0,8,0,0"
-               Classes="hint" TextWrapping="Wrap" Opacity="0.7" />
+        <TextBlock x:Name="SubtitleText" TextWrapping="Wrap" FontSize="{DynamicResource PanelBodySize}" />
 
-    <StackPanel Grid.Row="5" Margin="0,16,0,0" Spacing="8">
-      <!-- Ошибка открытия ссылки, копирования или сохранения — СТРОКОЙ в самом окне,
-           а не модальным окном поверх него (то же правило, что у «О программе»). -->
-      <TextBlock x:Name="StatusText" TextWrapping="Wrap" Opacity="0.85" />
+        <!-- ДВЕ КОЛОНКИ: слева вход человека, справа то, что уйдёт. Глазами видно связь. -->
+        <!-- ДВЕ КОЛОНКИ: слева вход человека, справа то, что уйдёт. Глазами видно связь.
+             пояснения; предпросмотр справа выше и растёт по тексту. -->
+        <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
 
-      <StackPanel Orientation="Horizontal" Spacing="8">
-        <Button x:Name="OpenOnGithubButton" />
-        <Button x:Name="CopyButton" />
-        <Button x:Name="SaveButton" />
-        <Button x:Name="CloseButton" HorizontalAlignment="Right" />
+          <StackPanel Grid.Column="0" Spacing="8" VerticalAlignment="Top">
+            <TextBlock x:Name="MessageLabelText" Classes="hint" />
+
+            <!-- Что случилось: СВОИ слова человека. Без них отчёт — набор чисел. -->
+            <TextBox x:Name="MessageBox" Height="96"
+                     AcceptsReturn="True" TextWrapping="Wrap"
+                     VerticalContentAlignment="Top" PlaceholderText=""
+                     AutomationProperties.LabeledBy="{Binding #MessageLabelText}" />
+
+            <!-- ЧЕГО ПАНЕЛЬ НЕ ЗНАЕТ (t19, круг 13; макет `welcome/04-issue.html`): что делал человек
+                 до сбоя и каким агентом работал — имени агента в журнале нет. Здесь это сказано
+                 честно и с просьбой дописать словами, а не выдано за известное. -->
+            <TextBlock x:Name="MissingText" Classes="hint" TextWrapping="Wrap" />
+
+            <!-- СОСТАВ ОТЧЁТА — ДВЕ СТРОКИ ТИХОГО СПИСКА (t19; аудит `LOGGING-AUDIT.md` §7.6):
+                 что приложит панель и что пишет человек. Обещание ПОШТУЧНОЕ: человек видит,
+                 из чего состоит отчёт, до нажатия; ни одного нового органа здесь нет. -->
+            <StackPanel x:Name="ComposeList" Spacing="4">
+              <TextBlock x:Name="ComposePanelText" Classes="hint" TextWrapping="Wrap" />
+              <TextBlock x:Name="ComposeMeText" Classes="hint" TextWrapping="Wrap" />
+            </StackPanel>
+
+            <!-- Чего в отчёте нет и почему — рядом с текстом, а не в обещании панели. -->
+            <TextBlock x:Name="OmittedText" Classes="hint" TextWrapping="Wrap" />
+
+            <!-- ПОЧЕМУ ЖУРНАЛ ПО-РУССКИ (t19; ключ уже был в словаре, в окне его не было):
+                 иначе русская строка в отчёте читается как поломка. -->
+            <TextBlock x:Name="LogRussianText" Classes="hint" TextWrapping="Wrap" />
+          </StackPanel>
+
+          <StackPanel Grid.Column="1" Spacing="8">
+            <TextBlock x:Name="PreviewLabelText" Classes="hint" />
+
+            <!-- РОВНО ТОТ ТЕКСТ, КОТОРЫЙ УЙДЁТ: моно, как его увидит разбирающий. -->
+            <TextBox x:Name="PreviewBox" MinHeight="380"
+                     IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
+                     FontFamily="{DynamicResource PanelMonoFontFamily}"
+                     FontSize="{DynamicResource PanelLabelSize}"
+                     VerticalContentAlignment="Top"
+                     AutomationProperties.LabeledBy="{Binding #PreviewLabelText}" />
+          </StackPanel>
+        </Grid>
+
+        <!-- СТРОКА РЕЗУЛЬТАТА — плашкой по роли, а не модальным окном поверх этого:
+             ошибка открытия, копирования или сохранения видна там же, где нажимали. -->
+        <Border x:Name="StatusPlate" IsVisible="False"
+                CornerRadius="{DynamicResource PanelRadiusMedium}" BorderThickness="1" Padding="8">
+          <TextBlock x:Name="StatusText" TextWrapping="Wrap"
+                     FontSize="{DynamicResource PanelLabelSize}" />
+        </Border>
       </StackPanel>
-    </StackPanel>
+    </ScrollViewer>
+
+    <!-- ПОЛОСА ДЕЙСТВИЙ: три пути наружу и «Закрыть». Главное — одно (на GitHub). -->
+    <Border Grid.Row="1" Classes="panelActionBar">
+      <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+        <Button x:Name="CloseButton" IsCancel="True" />
+        <Button x:Name="SaveButton" />
+        <Button x:Name="CopyButton" />
+        <Button x:Name="OpenOnGithubButton" Classes="panelPrimary" />
+      </StackPanel>
+    </Border>
   </Grid>
 </Window>

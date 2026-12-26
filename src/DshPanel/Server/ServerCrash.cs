@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using DshPanel.Localization;
 using DshPanel.Shell;
 
 namespace DshPanel.Server;
@@ -97,4 +98,123 @@ public static class ServerCrashDecisions
 
         return masked;
     }
+}
+
+/// <summary>
+/// СЛОВА ПАДЕНИЯ ДЛЯ ОКНА (DEF-198/201, BAD-DAY A-2/A-3): код + причина + куда смотреть.
+///
+/// **От какого случая.** Окно говорило «Сервер DSH завершился, не начав отвечать» — не называя ни кода,
+/// ни причины (403 терялся), а после следующего опроса и это затёрлось на «порт свободен».
+/// Здесь ОДНО место, где факты становятся словами, и три состояния кода не сливаются (DEF-057).
+///
+/// **Одна причина, не две.** Хвост печатается, только если 403 не распознан: два сообщения об одном
+/// падении — шум, а не правда. Токен в хвосте уже вырезан (<see cref="EngineLog.Redact"/>).
+/// </summary>
+public static class ServerCrashText
+{
+    /// <summary>Признак проверки входа: 403 на auth-api/current — не «сеть вообще», а отказ входа.</summary>
+    public static bool IsAuthRefused(IReadOnlyList<string>? tail)
+    {
+        if (tail is null) return false;
+
+        foreach (var line in tail)
+        {
+            if (line.Contains("403", StringComparison.Ordinal)
+                && (line.Contains("auth-api", StringComparison.OrdinalIgnoreCase)
+                    || line.Contains("users/current", StringComparison.OrdinalIgnoreCase)))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>Строка кода: код есть / кода нет / узнать не удалось — три разных ответа, не один.</summary>
+    public static string CodeLine(ServerCrash crash) => crash.ExitCode is { } code
+        ? string.Format(CultureInfo.CurrentCulture, Loc.T("SrvEngineCrashFormat"), code)
+        : crash.CodeUnknown
+            ? Loc.T("SrvEngineCrashCodeUnknown")
+            : Loc.T("SrvEngineCrashNoCode");
+
+    /// <summary>КОРОТКАЯ причина для плитки «Адрес» (t78): код без хвоста и без «где улика».</summary>
+    public static string ShortCodeLine(EngineCrashEvidence evidence) => evidence.ExitCode is { } code
+        ? string.Format(CultureInfo.CurrentCulture, PanelStrings.SrvEngineCrashShortFormat, code)
+        : evidence.CodeUnknown
+            ? PanelStrings.SrvEngineCrashShortCodeUnknown
+            : PanelStrings.SrvEngineCrashShortNoCode;
+    /// <summary>Строка причины: распознанный 403 ИЛИ последняя строка хвоста ИЛИ «ничего не сказал».</summary>
+    public static string ReasonLine(ServerCrash crash)
+    {
+        if (IsAuthRefused(crash.Tail)) return Loc.T("SrvEngineAuthRefusedFormat");
+
+        return crash.Tail.Count > 0
+            ? string.Format(CultureInfo.CurrentCulture, Loc.T("SrvEngineCrashTailFormat"), crash.Tail[^1])
+            : Loc.T("SrvEngineCrashSilent");
+    }
+
+    /// <summary>Строка окна целиком: что случилось, почему, где улика.</summary>
+    public static string WindowText(ServerCrash crash, string? fileNote = null) =>
+        CodeLine(crash) + " " + ReasonLine(crash) + " "
+        + (fileNote ?? string.Format(CultureInfo.CurrentCulture, Loc.T("SrvEngineCrashWhereNote"), LogName(crash.Pid)));
+
+    /// <summary>
+    /// ПОЧЕМУ ЖУРНАЛА НЕТ — ЧЕТЫРЕ РАЗНЫХ ОТВЕТА (F4): не поднимала эта панель · каталог состояния
+    /// недоступен · запись не удалась · файл есть. «Полный вывод» при отсутствии файла не пишется.
+    /// </summary>
+    public static string WindowNote(
+        int pid, EngineLogAbsence absence, bool exists, bool empty, string maskedPath)
+    {
+        if (exists)
+        {
+            var text = string.Format(
+                CultureInfo.CurrentCulture,
+                empty ? Loc.T("SrvEngineLogEmptyFormat") : Loc.T("SrvEngineCrashWhereNote"),
+                LogName(pid));
+
+            return maskedPath.Length > 0 ? text + " (" + maskedPath + ")" : text;
+        }
+
+        return absence switch
+        {
+            EngineLogAbsence.NotStartedByPanel => Loc.T("SrvEngineLogOtherRunNote"),
+            EngineLogAbsence.StateUnavailable => Loc.T("SrvEngineLogNoStateNote"),
+            _ => string.Format(CultureInfo.CurrentCulture, Loc.T("SrvEngineLogUnwrittenFormat"), LogName(pid)),
+        };
+    }
+
+    /// <summary>УЛИКА С ЧИСЛАМИ (F7): размер и число строк файла — в журнал панели.</summary>
+    public static string EvidenceLine(int pid, bool exists, bool empty, long bytes, int lines, EngineLogAbsence absence) =>
+        !exists || empty
+            ? WindowNote(pid, absence, exists, empty, string.Empty)
+            : string.Format(CultureInfo.CurrentCulture, Loc.T("SrvEngineLogSizeFormat"), bytes, lines);
+
+    /// <summary>
+    /// УЛИКА О ФАЙЛЕ — в журнал (S04): «файла нет» (наша авария записи) и «файл пуст» (сервер молчал)
+    /// разные ответы и оба называются вслух.
+    /// </summary>
+    public static string LogEvidence(int pid, bool fileExists, bool fileEmpty)
+    {
+        var name = LogName(pid);
+        if (!fileExists) return string.Format(CultureInfo.CurrentCulture, Loc.T("SrvEngineLogUnwrittenFormat"), name);
+        if (fileEmpty) return string.Format(CultureInfo.CurrentCulture, Loc.T("SrvEngineLogEmptyFormat"), name);
+        return string.Format(CultureInfo.CurrentCulture, Loc.T("SrvEngineCrashWhereNote"), name);
+    }
+
+    /// <summary>Имя файла журнала: <c>engine-&lt;pid&gt;</c>; слово «engine» — в подстановке, не в словаре.</summary>
+    private static string LogName(int pid) => "engine-" + pid.ToString(CultureInfo.InvariantCulture);
+}
+
+/// <summary>ПОЧЕМУ ФАЙЛА ЖУРНАЛА НЕТ (F4): четыре разных ответа, не один «файла нет».</summary>
+public enum EngineLogAbsence
+{
+    /// <summary>Файл есть (или был должен быть): причина в самом файле.</summary>
+    None,
+
+    /// <summary>Сервер поднят не этой панелью — журнала этого запуска у неё нет.</summary>
+    NotStartedByPanel,
+
+    /// <summary>Каталог состояния недоступен — путь файла неизвестен.</summary>
+    StateUnavailable,
+
+    /// <summary>Свой процесс был, а файла нет: запись не удалась или файл убран.</summary>
+    WriteFailed,
 }

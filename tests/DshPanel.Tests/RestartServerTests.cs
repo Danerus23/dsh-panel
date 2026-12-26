@@ -118,7 +118,7 @@ public class RestartServerTests
     /// «есть в списке соседей».
     /// </summary>
     [AvaloniaFact]
-    public void Кнопка_перезапуска_стоит_между_запустить_и_остановить()
+    public void Перезапуск_стоит_вторым_слотом_под_главным_действием()
     {
         var window = Stand(ServerState.Stopped(0));
 
@@ -126,49 +126,47 @@ public class RestartServerTests
         var restart = Require(window, "RestartServerButton");
         var stop = Require(window, "StopServerButton");
 
-        // Ряд один и тот же — тот же переносимый WrapPanel, что у соседей.
-        var row = start.Parent as WrapPanel;
-        Assert.NotNull(row);
-        Assert.Same(row, restart.Parent);
-        Assert.Same(row, stop.Parent);
+        // Столбец один и тот же — тот же StackPanel, что у соседей (макет T3: действия справа
+        // от вердикта, а не в ряд под ним).
+        var stack = start.Parent as StackPanel;
+        Assert.NotNull(stack);
+        Assert.Same(stack, restart.Parent);
+        Assert.Same(stack, stop.Parent);
 
-        // И порядок в самом ряду: перезапуск ровно между ними.
-        var order = new List<string?>();
-        foreach (var child in row!.Children) order.Add((child as Button)?.Name);
+        // Порядок смотрим по ВИДИМЫМ кнопкам: главное действие состояния — одно из четырёх
+        // («Запустить» ⇄ «Остановить» ⇄ «Переустановить» ⇄ «Поднять заново»), и видна в каждый
+        // миг ровно одна из них. Остальные в дереве есть, но места на экране не занимают.
+        var order = stack!.Children
+            .OfType<Button>()
+            .Where(button => button.IsEffectivelyVisible)
+            .Select(button => button.Name)
+            .ToList();
 
-        var atStart = order.IndexOf("StartServerButton");
-        var atRestart = order.IndexOf("RestartServerButton");
-        var atStop = order.IndexOf("StopServerButton");
+        // ВТОРОЙ СЛОТ — «Перезапустить»: сразу после главного действия состояния, как в макете.
+        // Само главное действие меняется по состоянию («Запустить» ⇄ «Остановить» ⇄
+        // «Переустановить»), а второй слот не меняется никогда.
+        Assert.Equal("RestartServerButton", order[1]);
 
-        Assert.True(atStart >= 0 && atRestart >= 0 && atStop >= 0, "кнопка сервера пропала из ряда: " + string.Join(", ", order));
-        Assert.True(atStart < atRestart, $"«Перезапустить» не после «Запустить»: {string.Join(", ", order)}");
-        Assert.True(atRestart < atStop, $"«Перезапустить» не перед «Остановить»: {string.Join(", ", order)}");
+        // И в сервере «не запущен» на экране ровно два действия: главное («Запустить»)
+        // и второй слот («Перезапустить»). «Остановить» в этом состоянии не показана —
+        // гасить нечего, и кнопка-обещание пустого действия была бы обманом.
+        Assert.Equal("StartServerButton", order[0]);
+        Assert.Equal(new[] { "StartServerButton", "RestartServerButton" }, order);
 
-        var startX = start.TranslatePoint(new Point(0, 0), window);
-        var restartX = restart.TranslatePoint(new Point(0, 0), window);
-        var stopX = stop.TranslatePoint(new Point(0, 0), window);
+        // Обещание владельца R4 остаётся: «Перезапустить» видна В ЛЮБОМ состоянии.
+        Assert.True(restart.IsEffectivelyVisible, "«Перезапустить» не показана рядом с главным действием");
 
-        Assert.NotNull(startX);
-        Assert.NotNull(restartX);
-        Assert.NotNull(stopX);
+        // И стоит НИЖЕ главного действия — это и есть второй слот столбца.
+        var startTop = start.TranslatePoint(new Point(0, 0), window);
+        var restartTop = restart.TranslatePoint(new Point(0, 0), window);
 
-        var where =
-            $"«Запустить» X={startX!.Value.X:0.#}, «Перезапустить» X={restartX!.Value.X:0.#}, " +
-            $"«Остановить» X={stopX!.Value.X:0.#}";
-
-        Assert.True(startX.Value.X < restartX.Value.X, $"«Перезапустить» не правее «Запустить» — {where}");
-        Assert.True(restartX.Value.X < stopX.Value.X, $"«Перезапустить» не левее «Остановить» — {where}");
-
-        // И все три — в ОДНОЙ строке ряда: сравнение верхних краёв ничего бы не значило
-        // (у кнопок разной ширины разная высота), поэтому сравниваются полосы по вертикали.
-        var startTop = startX.Value.Y;
-        var startBottom = startTop + start.Bounds.Height;
-        var restartTop = restartX.Value.Y;
-        var restartBottom = restartTop + restart.Bounds.Height;
+        Assert.NotNull(startTop);
+        Assert.NotNull(restartTop);
 
         Assert.True(
-            restartTop < startBottom && startTop < restartBottom,
-            $"«Перезапустить» не в одной строке с «Запустить» — {where}");
+            restartTop!.Value.Y > startTop!.Value.Y,
+            $"«Перезапустить» не ниже главного действия: «Запустить» Y={startTop.Value.Y:0.#}, " +
+            $"«Перезапустить» Y={restartTop.Value.Y:0.#}");
 
         window.Close();
     }

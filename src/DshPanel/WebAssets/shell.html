@@ -5,10 +5,19 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
     <title>__TITLE__</title>
+    <meta name="theme-color" content="#16161a" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <link rel="manifest" href="__MANIFEST__" />
     <link rel="stylesheet" href="__CSS__" />
   </head>
   <body>
-    <div id="root" data-boot="__BOOT__"><p>__LOADING__</p><p>__BOOT_FALLBACK__</p></div>
+    <!-- Волна 8 (5.5): splash пока грузится скрипт; main.tsx гасит его 200 мс и убирает. -->
+    <div id="splash" class="dp-splash" aria-hidden="true">
+      <p class="dp-splash-loading">__LOADING__</p>
+      <p class="dp-splash-fallback">__BOOT_FALLBACK__</p>
+    </div>
+    <div id="root" data-boot="__BOOT__"></div>
     <noscript>
       <h1>__NOSCRIPT_TITLE__</h1>
       <p>__NOSCRIPT_TEXT__</p>

@@ -2,6 +2,81 @@
 
 The history of **DSH Panel 2.0**. The history starts with the first release — **2.0.0**.
 
+## 2.6.0 - 2026-12-26
+
+**The panel is ready for the new DSH 0.3.0 engine — and updating to it is calm.** Everything the panel does has been checked live on the new engine: the server, sessions, tasks, the agent's questions, balance, copies and the phone remote. The update goes through a verified version: a safety copy is taken before anything is replaced, the result is checked live after the install, and the previous version stays on disk — you can go back to it. The panel brings its own runtime for the engine and does not touch what is already installed on your computer. Sessions stay visible in both directions between 0.2.1 and 0.3.0: moving forward or rolling back hides nothing. Update the panel from the "Update" section, as usual; the order of the next steps is written below. The version is in "About": it says **2.6.0**.
+
+### What is new for you
+
+* **The new DSH 0.3.0 engine is a verified version.** The panel installs it from its own verified set and checks what was installed live. Every skill of the panel works with the new engine — measured, not promised.
+* **The phone remote is ready for the new engine.** Everything the phone could do in 2.5.0 — the session list, a session itself, the agent's questions, tasks, the queue and stop — works on 0.3.0 too.
+* **Engine updates come with a copy and a way back.** Before replacing a version the panel takes a safety copy of the profile (a failed copy refuses the update), stops only its own server, installs the verified version and checks it on a free port. Passed — the server comes up on the new version; failed — the previous one comes back.
+* **Sessions do not hide.** 0.2.1 and 0.3.0 read the same session journal: updating and rolling back between them hides nothing. About the older 0.1.5 — honestly below, in "What is not there yet".
+* **The update goes step by step: panel → plugins → engine.** The procedure with the exact plugin versions is below, in "How to update".
+
+### How to update
+
+The order matters: **panel first, then plugins, then the engine**. Plugins are updated while the old engine is still in place, so every step keeps everything working. The new engine does not accept old versions of some plugins, so do not skip the plugin step if you have plugins.
+
+**Step 1 — the panel.** Open the "Update" section and press "Check now". The panel finds 2.6.0, downloads `DshPanel.zip` from the release, checks its SHA-256 sum and replaces the files after the panel exits; a safety copy of the previous version is taken before the replacement. Nothing has to be unpacked or deleted by hand. The `dsh-panel-setup.exe` installer is for a closed panel: use "Exit" from the tray menu first, not "Stop" — "Stop" shuts down the DSH server together with the agent's work.
+
+**Step 2 — plugins, before the engine.** Skip this step if your profile has no plugins.
+
+1. **A full copy first.** Plugins change the profile too, so rolling back only the engine will not bring the old plugins back. The copy must cover: the whole DSH profile `%USERPROFILE%\.dsh` (sessions, profiles with plugins and their dependencies, settings, keys), the panel's engine and runtime folders `%LOCALAPPDATA%\DshPanel2\engine` and `%LOCALAPPDATA%\DshPanel2\node`, the panel state `%LOCALAPPDATA%\DshPanel2\state` and its `settings.json`. Check that the copy completed without errors and keep it until you are sure everything works.
+2. In `%USERPROFILE%\.dsh\profiles\web\package.json` set exact versions, **without `^`**:
+
+   ```json
+   "@nanmicoder/dsh-agent-teams": "0.1.34",
+   "@zseven-w/dsh-android": "0.1.0-rc.14",
+   "dsh-better-edit": "1.8.0",
+   "dsh-design-studio": "2.10.0",
+   "dsh-file-claim": "0.2.0",
+   "dsh-lsp-actions": "0.5.33",
+   "dsh-notify-windows": "0.8.2"
+   ```
+
+   Exact pins are required: with `^` you would get newer plugin versions today that already need the new engine — and this step, on the old engine, would break.
+3. In the same folder run:
+
+   ```powershell
+   pnpm install --no-frozen-lockfile --registry=https://registry.npmjs.org/
+   ```
+
+   Do not use `npm i -g`.
+4. Start the old engine (0.2.1) and check: all 7 plugins are active, there are no load errors, your sessions are in place and the agent's tools are visible. If anything is wrong — stop and restore the full copy; do not touch the engine.
+
+**Step 3 — the 0.3.0 engine.**
+
+* The offer to update the engine will appear in the "Update" section **after the hint about the new verified version is published** — a separate step that follows the panel release. Until then the panel keeps the verified 0.2.1-rc.2, and everything works as before.
+* The update goes through the panel: a copy, stopping only its own server, installing the verified version and a live check; if the check fails, the previous version comes back. The engine is installed over the network — you need the network and npm. The panel brings its own runtime and leaves the system one alone.
+* In the verified setup the engine's CUA screen module is switched off. Once the new engine is installed, add this to the end of `%USERPROFILE%\.dsh\profiles\web\cordis.patch.yml`:
+
+  ```yaml
+  - id: ui-cua
+    config:
+      enabled: false
+  ```
+
+  If the server has already started, restart it with the button in the panel.
+* After the update, check that your sessions are in place and the plugins are active. You can return to 0.2.1 with the regular button in the "Update" section; returning to the state before the plugin update is only possible from the full copy of step 2.
+
+### What is not there yet
+
+* **No code signing** — on the first run Windows shows the SmartScreen warning about an unknown publisher. That is expected: "More info" → "Run anyway".
+* **The phone works only on your own network**, over HTTP, unencrypted; entry is protected by a six-digit code and a device pass. The phone makes no external connections.
+* **The engine and its runtime are installed over the network** — you need the network and npm; neither comes with the download.
+* **Engine versions are pre-releases (`rc`).** That is how DSH itself releases: it has no versions without a pre-release suffix. "Verified" means "the panel measured this version and this set", not "upstream will never change anything".
+* **The panel does not update profile plugins by itself** — step 2 is done by hand, following the procedure above.
+* **Rolling back to the old 0.1.5 still hides new-format sessions.** The panel names the number before a rollback, but the step — removing the `session.v4…` file from the session folder — is done by a human. Between 0.2.1 and 0.3.0 nothing is hidden.
+
+### Technical details
+
+* Verified engine version — **0.3.0-rc.4**; its lock holds **737 records**, the file's sum is pinned in the build; `@earendil-works/pi-ai` is pinned to **1.9.0**.
+* The engine's own runtime — **Node 24.24.0** (from the official source, sum checked); the system Node is not touched.
+* Live check on 0.3.0-rc.4: **73/73** required names, **8/8** skills; the phone — **244/244** checks.
+* Session journal on the tested profile copy: **426** sessions (371 in the new format, 55 awaiting migration); 0.2.1-rc.2 and 0.3.0-rc.4 read the same 426, and a rollback to 0.2.1 hides nothing (0 of 426).
+* The panel's self-update is checked: **84/84**.
+
 ## 2.5.0 - 2026-11-14
 
 **The phone now works as a remote control: it shows your sessions and a session itself, answers the

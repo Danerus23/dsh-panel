@@ -1,180 +1,459 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="DshPanel.Views.BackupWindow"
+        xmlns:views="using:DshPanel.Views"
         Width="840" Height="820"
-        MinWidth="620" MinHeight="520">
+        MinWidth="620" MinHeight="520"
+        Background="{DynamicResource PanelBgBrush}">
   <!--
-    Полоса прокрутки ВИДНА ВСЕГДА — то же решение и та же причина, что у окна настроек
-    (жалоба владельца, п. 4–5 `docs\DESIGN.md`): список копий, план восстановления и строка
-    состояния уходят ниже края окна, и без полосы обрезанный снизу текст читается как обрезанное
-    окно, а не как «здесь есть ещё». Горизонтальная запрещена: с ней перенос строк в подсказках
-    перестал бы работать.
+    ДВА ДЕЛА — ДВЕ ВКЛАДКИ (слово владельца 19.11.2026: «Да, две вкладки»).
 
-    ⚠️ Правое поле содержимого — 16, ровно ширина полосы: полоса забирает последние 16 точек
-    области прокрутки и без этого поля наезжала бы на кнопки и списки (жалоба владельца
-    27.09.2026 про окно настроек — здесь та же беда была бы той же).
+    ⚠️ ЧТО ЗДЕСЬ ИЗМЕНИЛОСЬ И ПОЧЕМУ, а не «стало красивее». Прежде план восстановления жил
+    ПОД списком копий на одной прокручиваемой странице, и его появление уезжало за нижний край
+    окна: человек нажимал «Восстановить», не прочитав, что именно вернётся (замечание владельца,
+    п. 8 `docs\DESIGN.md`). Теперь у восстановления СВОЙ экран, и план в нём — первый, а не
+    последний: прокручивать к нему нечего и незачем (прежняя отложенная прокрутка
+    `PlanPanel.BringIntoView` убрана вместе с причиной).
+
+    ⚠️ Список копий НЕ дублируется на вкладке восстановления: там копия выбирается выпадающим
+    полем (`CopyBox`). Своего списка у восстановления нет — иначе их было бы два, и они однажды
+    разошлись бы.
+
+    ⚠️ Кнопки «Восстановить из этой копии» здесь НЕТ, и это не забывчивость. На утверждённом
+    кадре `v-c` её нет, владелец её не видел, а новый орган без кадра — тихая правка вида
+    (`05-triggers.md` §4.3). Дверь на восстановление одна: вкладка «Восстановление» с выбором
+    копии. Щелчок по строке копии только выбирает её (никакого действия).
+
+    ⚠️ Полоса прокрутки ВИДНА ВСЕГДА — то же решение и та же причина, что у окна настроек
+    (жалоба владельца, п. 4–5 `docs\DESIGN.md`). Горизонтальная запрещена: с ней перенос строк
+    в подсказках перестал бы работать. Правое поле содержимого — 16, ровно ширина полосы: иначе
+    полоса наезжала бы на кнопки (жалоба владельца 27.09.2026 про окно настроек).
+
+    ⚠️ Ни одного текста в разметке: все подписи ставит код из `PanelStrings` (правило проекта).
   -->
-  <ScrollViewer x:Name="ContentScroll"
-                VerticalScrollBarVisibility="Visible"
-                HorizontalScrollBarVisibility="Disabled">
-    <StackPanel Margin="24,24,16,24" Spacing="16">
-      <TextBlock x:Name="HeadingText" Classes="sectionTitle" />
+  <!--
+    ТОКЕНЫ ОКНА КОПИЙ — РОЛИ ВИДА, А НЕ СВОИ ЧИСЛА (DEF-232, норма R7/t39; t30).
+    Прежде здесь лежали СВОИ кисти обеих тем с жёсткими hex (#1A1A1A/#E1E1E1 светлая,
+    #E6E6E6/#3A3A3A тёмная). Теперь оба значения берутся из утверждённых токенов: чернила
+    значений — роль текста (`PanelTextBrush`), рамка карточки — роль линии (`PanelLineBrush`),
+    ровно как в макете: подложка карточки — поверхность, рамка — линия.
+    Своих кистей у окна больше нет: один набор значений на всю панель, и расходиться ему негде.
+  -->
 
-      <!-- Папка копий, кнопки и честная строка о том, откуда папка взялась.
-           Тексты ставятся кодом из PanelStrings: правило новых экранов.
-           Вид карточки — общий (`Border.card` в App.axaml): тень, скругление, подложка и рамка
-           объявлены один раз на всё приложение. -->
-      <Border Classes="card">
-        <StackPanel Spacing="12">
-          <TextBlock x:Name="FolderLabel" />
+  <Window.Styles>
+    <!--
+      ОДНА ЛИНИЯ У ВКЛАДОК (t18, круг 13; слово владельца 29.11.2026): «активная вкладка — 3 px,
+      общий разделитель под вкладками убрать».
 
-          <!--
-            ПУТЬ ПАПКИ КОПИЙ И КНОПКА «ОТКРЫТЬ ПАПКУ» — В ОДНОЙ СТРОКЕ, ВПЛОТНУЮ к пути
-            (п. 31 `docs\DESIGN.md`, слова владельца: *«добавить возможность открыть папку через
-            проводник рядом с указанием пути для быстрого перехода»*).
+      **От какого случая.** Линий было ДВЕ, и обе под выбранной вкладкой: наша `BorderThickness`
+      0,0,0,3 с кистью `PanelPrimaryBrush` и полоса каркаса Fluent — `Border#PART_SelectedPipe`
+      (2 px, СИСТЕМНЫЙ акцент #0078D7 в светлой и #2E5BFF в тёмной, ширина по содержимому).
+      Замер кадра `backup-restore-light` до правки: системная полоса в y=121–122 (#0078D7 ×106),
+      наша — в y=133–135 (×140): двойное подчёркивание, которое и увидел владелец. В макете
+      `backup/01-backup-list.html` `.tab` — ОДНА линия 3 px цветом основной роли (`primary`), а
+      у полосы убран.
 
-            Раскладка взята у двери каталога настроек (`SettingsWindow.axaml`, `*` и `Auto`):
-            путь занимает всё место и переносится, кнопка стоит у правого края своей колонки и
-            размера от состояния не меняет — правило «состояние не меняет размер», выросшее
-            из жалобы владельца на дрожание кнопок.
+      **Что делаем.** Полосу каркаса гасим ЦЕЛИКОМ (`IsVisible=False`): она не нашего цвета и не
+      нашей ширины, перекрасить её значило бы держать вторую правду о линии. Линия остаётся ровно
+      одна — 3 px `PanelPrimaryBrush` из правила `TabItem:selected` ниже, у неактивной её нет
+      вовсе (`BorderThickness: 0`). Геометрия не меняется: полоса вкладки остаётся 36 px, тело
+      начинается там же — замер до/после один (`BackupWindowTabsTests.Под_вкладками_одна_линия`).
+    -->
+    <!-- ПОЛОСА КАРКАСА ГАСИТСЯ ТЕМ ЖЕ СЕЛЕКТОРОМ, ЧТО У ТЕМЫ (`:selected`): правило без
+         псевдокласса проигрывает более точному, и линия осталась бы. И прячем, и красим
+         в прозрачный: место в шаблоне не меняется — геометрия не едет. -->
+    <Style Selector="TabItem:selected /template/ Border#PART_SelectedPipe">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="IsVisible" Value="False" />
+    </Style>
 
-            Подпись и подсказку ставит код из PanelStrings: в разметке текста не бывает.
-          -->
-          <Grid ColumnDefinitions="*,Auto">
-            <TextBlock x:Name="FolderText" Grid.Column="0" TextWrapping="Wrap" FontWeight="SemiBold"
-                       VerticalAlignment="Center" />
-            <Button x:Name="OpenFolderButton" Grid.Column="1" Margin="12,0,0,0"
-                    VerticalAlignment="Center" />
-          </Grid>
+    <!--
+      ПОДПИСЬ ВКЛАДКИ: выбранная — акцентом и с ОДНОЙ линией 3 px. Ширина полосы и высота —
+      из шкалы панели (4/8/12/16/24). Цвет и начертание — единственное, чем отличается выбранная
+      вкладка: размер не меняется, иначе соседи дрожали бы при переключении (правило, выросшее из
+      «дрожания кнопок», сторожит `PanelRhythmTests.В_разметке_состояние_не_меняет_размер`).
+    -->
+    <Style Selector="TabItem">
+      <Setter Property="Padding" Value="16,8" />
+      <Setter Property="FontSize" Value="14" />
+      <Setter Property="Foreground" Value="{DynamicResource PanelGreyText}" />
+      <Setter Property="FontWeight" Value="Normal" />
+      <Setter Property="BorderThickness" Value="0" />
+      <!-- Высота вкладки — мера контрола из токенов (34, как `.tab` макета), а не своё 40. -->
+      <Setter Property="MinHeight" Value="{DynamicResource PanelControlLargeHeight}" />
+    </Style>
 
-          <TextBlock x:Name="FolderNoteText" Classes="hint" TextWrapping="Wrap" />
+    <Style Selector="TabItem:selected">
+      <Setter Property="Foreground" Value="{DynamicResource PanelTextBrush}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PanelPrimaryBrush}" />
+      <Setter Property="BorderThickness" Value="0,0,0,3" />
+    </Style>
 
-          <!-- Состав копии: приватные ключи. Галочка и список берутся из строк, а значение живёт
-               в настройках — это одно место правды и для окна настроек, и для этого окна. -->
-          <CheckBox x:Name="KeysCheck" Margin="0,8,0,0" />
-          <TextBlock x:Name="KeysWarningText" Classes="hint" TextWrapping="Wrap" Opacity="0.75" />
-          <TextBlock x:Name="KeysLabelText" />
-          <ItemsControl x:Name="KeysList" />
-          <TextBlock x:Name="KeysNoteText" Classes="hint" TextWrapping="Wrap" />
-          <Button x:Name="AddKeyDirButton" HorizontalAlignment="Left" IsVisible="False" />
+    <!--
+      ⚠️ Подписи ВКЛАДОК красятся только через сам `TabItem`: правило вида
+      `TabItem:selected TextBlock` покрасило бы ВСЕ подписи выбранной вкладки — на кадре
+      синими стали готовность, подсказки и «что попадёт в копию» (поймано кадром, а не глазом).
+    -->
+    <!--
+      ПЛАШКИ И РАМКА КАРТОЧКИ (DEF-232): рамка карточки — роль линии (`PanelLineBrush`),
+      чернила значений — роль текста (`PanelTextBrush`), подпись строки — серая 12 px (капитель
+      ставит код: слова берутся из словаря, а не переписываются в разметке).
+    -->
+    <Style Selector="Border.card">
+      <!-- ПОДЛОЖКА КАРТОЧКИ — РОЛЬ Surface (t67): Fluent давал #2B2B2B в тёмной,
+           а макет держит #161C26; слова/рамка не меняются. -->
+      <Setter Property="Background" Value="{DynamicResource PanelSurfaceBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PanelLineBrush}" />
+    </Style>
 
-          <!-- «Эта копия — для передачи»: файл ключей доступа в архив не кладётся. Решение владельца
-               26.09.2026 — копией делятся, и ключ модели уехал бы вместе с ней.
+    <Style Selector="TextBlock.rowLabel">
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="Foreground" Value="{DynamicResource PanelGreyText}" />
+    </Style>
 
-               ⚠️ С 27.09.2026 (п. 11 `docs\DESIGN.md`) это РАЗОВОЕ действие на ОДНУ копию, а не
-               настройка: галочка живёт состоянием ОКНА и снимается сама после копии — иначе вторая
-               копия молча стала бы передаваемой, а ночные копии унаследовали бы решение человека.
-               Сочетание с приватными ключами ЗАПРЕЩЕНО (п. 12, 29.09.2026) и объясняется словами
-               в строке под галочкой: такой архив унёс бы ключи тому, кому его отдают. -->
-          <CheckBox x:Name="ShareableCheck" Margin="0,8,0,0" />
-          <TextBlock x:Name="ShareableWarningText" Classes="hint" TextWrapping="Wrap" Opacity="0.75" />
-          <TextBlock x:Name="ShareableNoteText" Classes="hint" TextWrapping="Wrap" />
+    <Style Selector="TextBlock.rowValue">
+      <Setter Property="FontSize" Value="14" />
+      <Setter Property="Foreground" Value="{DynamicResource PanelTextBrush}" />
+    </Style>
 
-          <!-- РЕЖИМ ОБЪЁМА (v2.2): три значения и пояснение к выбранному. У «полного» пояснение —
-               предупреждение о размере, и оно видно ДО начала копии. Лишние имена папок для
-               «своего фильтра» называются здесь же: решение о режиме и его список — одно решение,
-               а живёт оно в настройках. Тексты ставятся кодом из PanelStrings. -->
-          <TextBlock x:Name="ScopeLabel" Margin="0,8,0,0" />
-          <ComboBox x:Name="ScopeBox" Width="260" HorizontalAlignment="Left"
-            AutomationProperties.LabeledBy="{Binding #ScopeLabel}" />
-          <TextBlock x:Name="ScopeHintText" Classes="hint" TextWrapping="Wrap" Opacity="0.75" />
+  </Window.Styles>
 
-          <TextBlock x:Name="ScopeExtraLabel" Margin="0,8,0,0" />
-          <TextBox x:Name="ScopeExtraBox" AcceptsReturn="True" Height="60" TextWrapping="Wrap"
-            AutomationProperties.LabeledBy="{Binding #ScopeExtraLabel}" />
-          <TextBlock x:Name="ScopeExtraHint" Classes="hint" TextWrapping="Wrap" />
-          <Button x:Name="SaveExtrasButton" HorizontalAlignment="Left" />
+  <!--
+    СТРОКА СОСТОЯНИЯ — ВНЕ ВКЛАДОК и на виду всегда, пока есть что сказать: «Идёт копия…»,
+    причина отказа, итог. Переключение вкладки её не стирает — работа и её итог не принадлежат
+    одной вкладке.
+  -->
+  <DockPanel>
+    <Border x:Name="StatusBar" DockPanel.Dock="Bottom" IsVisible="False"
+            Padding="24,12,16,12" BorderThickness="0,1,0,0"
+            BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}">
+      <TextBlock x:Name="StatusText" TextWrapping="Wrap" Opacity="0.85"
+                 AutomationProperties.LiveSetting="Polite" />
+    </Border>
 
-          <!-- Копия может сниматься НА ХОДУ: решение владельца 26.09.2026 — сервер ради копии
-               не гасится (агент работает и ночью). Строка-совет говорит об этом там, где человек
-               нажимает кнопку, а не в документе. -->
-          <TextBlock x:Name="LiveAdviceText" Classes="hint" TextWrapping="Wrap" Opacity="0.75" />
+    <!-- ШАПКА НАД ВКЛАДКАМИ (макет backup/01): крупный заголовок и подзаголовок слева,
+         три действия справа. Кнопки больше не живут внизу старой карточки. -->
+    <Grid DockPanel.Dock="Top" Margin="24,16,16,0" ColumnDefinitions="*,Auto">
+      <StackPanel Grid.Column="0" Spacing="4">
+        <TextBlock x:Name="WindowHeadingText" FontSize="24" FontWeight="SemiBold" />
+        <TextBlock x:Name="WindowSubtitleText" Classes="hint" />
+      </StackPanel>
 
-          <StackPanel Orientation="Horizontal" Spacing="12">
-            <Button x:Name="CreateButton" />
-            <Button x:Name="RefreshButton" />
+      <StackPanel Grid.Column="1" Spacing="8" VerticalAlignment="Top">
+        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+          <Button x:Name="OpenFolderButton" Classes="panelGhost" />
+          <Button x:Name="RefreshButton" Classes="panelGhost" />
+          <Button x:Name="CreateButton" Classes="panelAction" />
+        </StackPanel>
+        <CheckBox x:Name="ShareableCheck" HorizontalAlignment="Right" />
+      </StackPanel>
+    </Grid>
+
+    <TabControl x:Name="Tabs" Padding="0" Margin="0,12,0,0">
+      <!-- ============================================================ КОПИИ -->
+      <TabItem x:Name="CopiesTab">
+        <ScrollViewer x:Name="ContentScroll"
+                      VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Margin="24,16,16,16" Spacing="12">
+
+            <!--
+              ПАПКА КОПИЙ, РЕЖИМ ОБЪЁМА И СОСТАВ КОПИИ — одна карточка: это одно решение
+              «что и куда снимаем». Вид карточки — общий (`Border.card` в App.axaml).
+            -->
+            <Border Classes="card" IsVisible="False">
+              <StackPanel Spacing="12">
+                <!--
+                  КУДА — КОРОТКАЯ БАЗОВАЯ СТРОКА (R7/t39, DEF-230): подпись 132 px + ОДИН факт (путь)
+                  + шеврон. Две кнопки и пояснение — в развороте (`FolderExpansionBody` ниже):
+                  в свёрнутой строке они делали её 110 px вместо ≈34.
+                -->
+                <views:DetailsView x:Name="FolderDetails">
+                  <Grid ColumnDefinitions="132,*" Margin="0,8">
+                    <TextBlock x:Name="FolderLabel" Grid.Column="0" Classes="rowLabel"
+                               VerticalAlignment="Center" TextWrapping="Wrap" />
+                    <TextBlock x:Name="FolderText" Grid.Column="1" Classes="rowValue"
+                               VerticalAlignment="Center" TextWrapping="Wrap" />
+                  </Grid>
+                </views:DetailsView>
+
+                <!-- РЕЖИМ ОБЪЁМА (v2.2): три значения и пояснение к выбранному. Тексты — из строк,
+                     значения — из одного места на всю панель (`BackupController.ScopeText`). -->
+                <!--
+                  РЕЖИМ ОБЪЁМА — тоже короткая строка: подпись + действующий режим + шеврон;
+                  поле выбора, пояснение, лишние имена и оценка — в развороте (`ScopeExpansionBody`).
+                -->
+                <views:DetailsView x:Name="ScopeDetails">
+                  <Grid ColumnDefinitions="132,*" Margin="0,8">
+                    <TextBlock x:Name="ScopeLabel" Grid.Column="0" Classes="rowLabel"
+                               VerticalAlignment="Center" TextWrapping="Wrap" />
+                    <TextBlock x:Name="ScopeValueText" Grid.Column="1" Classes="rowValue"
+                               VerticalAlignment="Center" TextWrapping="Wrap" />
+                  </Grid>
+                </views:DetailsView>
+
+                <!--
+                  «ЧТО ПОПАДЁТ В КОПИЮ» — вместо прежней колонки «Тип»: человеку нужно знать,
+                  ЧТО уедет, а не как это называется (S05, слово капитана 19.11.2026). Строка
+                  стоит ДО кнопки: решение принимают, прочитав состав, а не после. Базовая строка —
+                  ОДИН факт (состав), разворот — та же картина по частям (`RenderDetails`).
+                -->
+                <views:DetailsView x:Name="WillContainDetails">
+                  <TextBlock x:Name="WillContainText" Classes="rowValue" TextWrapping="Wrap" Margin="0,8" />
+                </views:DetailsView>
+
+                <!--
+                  СОДЕРЖИМОЕ РАЗВОРОТОВ КУДА/РЕЖИМ. В XAML у органа обязан быть родитель, а разворот
+                  `DetailsView` собирает код (`SetSections(..., Action)`), и другого способа положить туда
+                  готовые органы нет. Поэтому они объявлены здесь и в конструкторе ПЕРЕЕЗЖАЮТ в разворот
+                  (носитель спрятан: в свёрнутой строке ни поля, ни кнопок нет — DEF-230).
+                -->
+                <Panel x:Name="ExpansionBodies" IsVisible="False">
+                  <StackPanel x:Name="FolderExpansionBody" Spacing="8">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <Button x:Name="BackupFolderSettingsButton" Classes="smallDoor" />
+                    </StackPanel>
+                    <TextBlock x:Name="FolderNoteText" Classes="hint" TextWrapping="Wrap" />
+                  </StackPanel>
+
+                  <StackPanel x:Name="ScopeExpansionBody" Spacing="8">
+                    <ComboBox x:Name="ScopeBox" Width="260" HorizontalAlignment="Left" />
+                    <TextBlock x:Name="ScopeHintText" Classes="hint" TextWrapping="Wrap" />
+                    <TextBlock x:Name="ScopeExtraLabel" Margin="0,4,0,0" />
+                    <TextBox x:Name="ScopeExtraBox" AcceptsReturn="True" Height="60" TextWrapping="Wrap" />
+                    <TextBlock x:Name="ScopeExtraHint" Classes="hint" TextWrapping="Wrap" />
+                    <Button x:Name="SaveExtrasButton" HorizontalAlignment="Left" />
+                  </StackPanel>
+                </Panel>
+
+
+                <!--
+                  СОСТАВ КОПИИ И «ДЛЯ ПЕРЕДАЧИ» — В РАЗВОРОТЕ СТРОКИ «ЧТО ВНУТРИ» (t49):
+                  в утверждённом списке копий (mock backup/01) этих органов нет, и они занимали
+                  пол-окна над списком. Свёрнутая строка говорит состав одним фактом, разворот
+                  даёт те же галочки и пути — доступ не потерян, лишней карточки в списке нет.
+                -->
+                <Panel x:Name="CompositionBodies" IsVisible="False">
+                  <StackPanel x:Name="CompositionExpansionBody" Spacing="8">
+                    <CheckBox x:Name="KeysCheck" Margin="0,4,0,0" />
+                    <TextBlock x:Name="KeysWarningText" Classes="hint" TextWrapping="Wrap" Opacity="0.75" />
+                    <TextBlock x:Name="KeysLabelText" />
+                    <ItemsControl x:Name="KeysList" />
+                    <TextBlock x:Name="KeysNoteText" Classes="hint" TextWrapping="Wrap" />
+                    <Button x:Name="AddKeyDirButton" HorizontalAlignment="Left" IsVisible="False" />
+
+                    <TextBlock x:Name="ShareableWarningText" Classes="hint" TextWrapping="Wrap" Opacity="0.75" />
+                    <TextBlock x:Name="ShareableNoteText" Classes="hint" TextWrapping="Wrap" />
+
+                    <TextBlock x:Name="LiveAdviceText" Classes="hint" TextWrapping="Wrap" Opacity="0.75" />
+                  </StackPanel>
+                </Panel>
+              </StackPanel>
+            </Border>
+
+            <!--
+              ГОТОВЫЕ КОПИИ — КАРТОЧКИ по утверждённому макету backup/01 (`.copy`): дата
+              крупно, справа размер и файлов, состав подписью, выбранная — рамкой. Строки
+              строит код (`Views\BackupTableView.cs`) из ГОТОВОЙ описи архива: второго
+              расчёта размера и состава нет. Таблицы здесь больше нет — приёмка T22
+              показала расхождение 69,25 % / 99,7 %.
+            -->
+            <Border x:Name="ListCard" Classes="card">
+              <StackPanel Spacing="12">
+                <TextBlock x:Name="ListLabel" FontWeight="SemiBold" />
+                <TextBlock x:Name="ListNoteText" Classes="hint" TextWrapping="Wrap" Opacity="0.7" />
+
+                <!-- Брошенный недоделанный архив (S10): назван словами, копией не считается. -->
+                <TextBlock x:Name="OrphanNoteText" Classes="hint tone-warning" TextWrapping="Wrap"
+                           IsVisible="False" />
+
+<!-- ⚠️ ПРОКРУТКА ВШИРЬ РАЗРЕШЕНА (t23): на минимальной ширине окна (620) таблице нужно больше, чем остаётся после отступов (минимумы колонок 554 при доступных 532), а «Disabled» означал ТИХОЕ обрезание правого края. Минимум окна НЕ поднят (design-itog3 §2 п.12). -->
+                <ScrollViewer MaxHeight="320"
+                              VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled">
+                  <Grid x:Name="EntriesTable" />
+                </ScrollViewer>
+
+                <!-- Почему в списке нет «полной/тонкой» — объяснение РЯДОМ, а не вместо:
+                     слово капитана 19.11.2026. -->
+                <TextBlock x:Name="KindExplanationText" Classes="hint" TextWrapping="Wrap" />
+              </StackPanel>
+            </Border>
+
+            <!--
+              ХОД СНЯТИЯ КОПИИ — ПО МАКЕТУ backup/04: точка, заголовок, полоса на всю ширину
+              карточки и правда о сервере. Полоса неопределённая (indeterminate) и живёт РОВНО
+              от настоящей копии (`_copyRunning` в коде), а не от часов: таймера-заглушки нет.
+            -->
+            <Border x:Name="CopyRunningPanel" Classes="card" IsVisible="False">
+              <StackPanel Spacing="8">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <Ellipse Width="{DynamicResource PanelDotLargeSize}"
+                           Height="{DynamicResource PanelDotLargeSize}"
+                           Fill="{DynamicResource PanelNeutralDotBrush}"
+                           VerticalAlignment="Top" Margin="0,4,0,0" />
+                  <TextBlock x:Name="CopyRunningText" FontWeight="SemiBold"
+                             AutomationProperties.LiveSetting="Polite" />
+                </StackPanel>
+
+                <ProgressBar x:Name="CopyProgressBar" IsIndeterminate="True"
+                             Height="4" MinHeight="4" MinWidth="0"
+                             HorizontalAlignment="Stretch"
+                             Background="{DynamicResource PanelSurface3Brush}"
+                             Foreground="{DynamicResource PanelProgressFillBrush}" />
+
+                <TextBlock x:Name="CopyRunningHint" Classes="hint" TextWrapping="Wrap" />
+              </StackPanel>
+            </Border>
+
+            <!--
+              ИТОГ СНЯТИЯ — ПО МАКЕТУ backup/05: точка «хорошо», заголовок и ОДНА строка
+              (дата · размер · файлы · права). Служебные пояснения (раскладка, 7-Zip, журнал
+              панели, ключи, сервер, ротация) — в ПОДСКАЗКЕ плашки, а не абзацем в окне:
+              владелец назвал такой абзац «портянкой».
+            -->
+            <Border x:Name="CopyResultPanel" Classes="card" IsVisible="False">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <Ellipse Width="{DynamicResource PanelDotLargeSize}"
+                         Height="{DynamicResource PanelDotLargeSize}"
+                         Fill="{DynamicResource PanelOkDotBrush}"
+                         VerticalAlignment="Top" Margin="0,4,0,0" />
+                <StackPanel Spacing="4">
+                  <TextBlock x:Name="CopyResultHeading" FontWeight="SemiBold"
+                             AutomationProperties.LiveSetting="Polite" />
+                  <TextBlock x:Name="CopyResultText" TextWrapping="Wrap" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
           </StackPanel>
-        </StackPanel>
-      </Border>
+        </ScrollViewer>
+      </TabItem>
 
-      <Border Classes="card">
-        <StackPanel Spacing="12">
-          <TextBlock x:Name="ListLabel" FontWeight="SemiBold" />
-          <TextBlock x:Name="ListNoteText" Classes="hint" TextWrapping="Wrap" Opacity="0.7" />
+      <!-- ==================================================== ВОССТАНОВЛЕНИЕ -->
+      <TabItem x:Name="RestoreTab">
+        <ScrollViewer x:Name="RestoreScroll"
+                      VerticalScrollBarVisibility="Visible"
+                      HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Margin="24,24,16,24" Spacing="16">
 
-          <!--
-            СПИСОК КОПИЙ — ТАБЛИЦА (замечание владельца 28.09.2026: *«правильно будет сделать
-            правкой строк с имеющимися копиями тоже в виде таблицы… не совсем понятно даже, что это
-            кликабельно»*). Прежде здесь стоял `ListBox`, и каждая копия была абзацем текста.
+            <!-- ВЫБОР КОПИИ: одна дверь на восстановление, копия выбирается здесь же.
+                 Подсказка справа объясняет, что другую копию можно взять в этом же поле. -->
+            <!-- ВЫБОР КОПИИ ПО МАКЕТУ backup/02 (t83): строка выбранной копии и
+                 «Выбрать другую», открывающая структурированный список. -->
+            <StackPanel Spacing="8">
+              <TextBlock x:Name="CopyLabel" />
 
-            Строки строит код (`Views\BackupTableView.cs`) из ГОТОВОЙ описи архива: в разметке
-            текста не бывает (правило проекта «ни одного текста в разметке»), а второй расчёт
-            размера и состава завёл бы вторую правду о копии.
+              <Border Classes="card">
+                <Grid ColumnDefinitions="*,Auto">
+                  <StackPanel Grid.Column="0" Spacing="4">
+                    <TextBlock x:Name="SelectedCopyDate" FontSize="14" FontWeight="SemiBold" />
+                    <TextBlock x:Name="SelectedCopyMeta" Classes="hint" TextWrapping="Wrap" />
+                  </StackPanel>
+                  <Button x:Name="ChooseCopyButton" Grid.Column="1" Classes="panelGhost"
+                          VerticalAlignment="Center" />
+                </Grid>
+              </Border>
 
-            ⚠️ Прокрутка своя и с ограничением высоты: копий бывает много, а под таблицей живёт
-            план восстановления — он обязан оставаться достижимым (п. 8 `docs\DESIGN.md`).
-            Полоса у списка — вертикальная и только она: с горизонтальной перенос строки
-            в колонке «особенности» перестал бы работать.
-          -->
-          <ScrollViewer MaxHeight="240"
-                        VerticalScrollBarVisibility="Auto"
-                        HorizontalScrollBarVisibility="Disabled">
-            <Grid x:Name="EntriesTable" />
-          </ScrollViewer>
-        </StackPanel>
-      </Border>
+              <Border x:Name="CopyPickerPanel" Classes="card" IsVisible="False">
+                <ListBox x:Name="CopyList" MaxHeight="240" SelectionMode="Single" />
+              </Border>
 
-      <!-- План наката: появляется, когда человек выбрал копию. Панель к этому моменту только
-           ЧИТАЛА архив — до нажатия «Восстановить» на диске ничего не меняется. -->
-      <Border x:Name="PlanPanel" IsVisible="False" Classes="card">
-        <StackPanel Spacing="12">
-          <TextBlock x:Name="PlanHeadingText" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" />
-          <TextBlock x:Name="PlanVersionText" TextWrapping="Wrap" FontWeight="SemiBold" />
+              <!-- Скрытое поле — та же дверь выбора для кода и проверок; на экране его нет. -->
+              <ComboBox x:Name="CopyBox" IsVisible="False"
+                        AutomationProperties.LabeledBy="{Binding #CopyLabel}" />
+              <TextBlock x:Name="CopyHint" Classes="hint" TextWrapping="Wrap" />
+            </StackPanel>
 
-          <!--
-            ПЛАН НЕ СОБРАЛСЯ — ПРИЧИНА СЛОВАМИ. Показывается только тогда, когда план не годен
-            (`RestorePlan.Ok == false`): «накат невозможен» без «почему» — отписка, а пропуск,
-            о котором молчат, человек читает как потерю данных.
-          -->
-          <TextBlock x:Name="PlanProblemText" TextWrapping="Wrap" IsVisible="False" />
+            <!--
+              ОТКАЗ «СНАЧАЛА РЕМОНТ» (S01/S06) — ДО всякой работы и до выбора копии: на
+              повреждённом сервере накат не начинается, потому что файлы легли бы, а работать
+              было бы нечем. Дверь — «Переустановить»: та же дверь, что в разделе «Обновление».
+            -->
+            <Border x:Name="RefusalPanel" Classes="card" IsVisible="False">
+              <StackPanel Spacing="12">
+                <TextBlock x:Name="RefusalText" TextWrapping="Wrap" Classes="tone-bad" />
+                <TextBlock x:Name="RefusalNote" Classes="hint" TextWrapping="Wrap" />
+                <TextBlock x:Name="CompositionText" Classes="hint" TextWrapping="Wrap" IsVisible="False" />
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                  <Button x:Name="RepairButton" Classes="accent" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
 
-          <!--
-            ЧТО ВЕРНЁМ — ТАБЛИЦЕЙ, А НЕ ПРОСТЫНЁЙ (п. 32 `docs\DESIGN.md`, слова владельца:
-            *«Что вернём, копия? Текст очень неструктурированный, просто сплошной, и читать
-            невозможно»*).
+            <!--
+              ПЛАН НАКАТА: панель к этому времени только ЧИТАЛА архив. План пересобирается при
+              смене копии и согласий: показанный план обязан совпадать с тем, что произойдёт.
+            -->
+            <Border x:Name="PlanPanel" Classes="card" IsVisible="False">
+              <StackPanel Spacing="12">
+                <TextBlock x:Name="PlanVersionText" TextWrapping="Wrap" FontWeight="SemiBold" />
 
-            Приём тот же, что у таблицы копий (п. 29): строки строит код
-            (`Views\RestoreTableView.cs`) на ОБЩЕЙ сетке панели (`Views\TableGrid.cs` — тот же
-            тонкий разделитель строк, тот же отступ), а данные берутся из СТРУКТУРНОГО плана
-            (`RestorePlan.Groups`), а не разбором готового текста.
+                <!-- План не собрался — причина словами: «невозможно» без «почему» — отписка. -->
+                <TextBlock x:Name="PlanProblemText" TextWrapping="Wrap" IsVisible="False" />
 
-            ⚠️ Пустые группы (0 файлов) в таблицу не попадают вовсе, а прежняя склейка всех
-            выбранных групп в один `TextBlock` убрана, а не оставлена рядом: «как выглядит строка»
-            не может решаться в двух местах.
+                <!-- Две колонки (кадр `v-c`): что за группа и что с ней будет. «Группа», «Куда
+                     ляжет» и «Файлов» из таблицы ушли: путь — подробность, а числа называет
+                     счётчик под таблицей. -->
+                <Grid x:Name="PlanTable" />
+                <TextBlock x:Name="PlanSummaryText" TextWrapping="Wrap" Opacity="0.85" />
+                <TextBlock x:Name="PlanNotesText" Classes="hint" TextWrapping="Wrap" />
 
-            ⚠️ Итог под таблицей — КОРОТКАЯ строка-счётчик (числа те же, что отдаёт план),
-            а примечания плана живут отдельными строками: они длиннее счётчика и абзацем
-            сливались бы с ним.
-          -->
-          <Grid x:Name="PlanTable" />
-          <TextBlock x:Name="PlanSummaryText" TextWrapping="Wrap" Opacity="0.85" />
-          <TextBlock x:Name="PlanNotesText" Classes="hint" TextWrapping="Wrap" />
+                <!--
+                  СОГЛАСИЯ НАКАТА — часть плана: они меняют его состав (движок, настройки панели,
+                  ключи), и план пересобирается по каждому щелчку. Поэтому они и живут в карточке плана,
+                  а кнопки — ниже, в постоянной строке действий (t21).
+                -->
+                <CheckBox x:Name="EngineCheck" />
+                <CheckBox x:Name="PanelCheck" />
+                <CheckBox x:Name="KeysConsentCheck" />
+                <TextBlock x:Name="ConsentNoteText" Classes="hint" TextWrapping="Wrap" />
+              </StackPanel>
+            </Border>
+            <!--
+              СТРОКА ДЕЙСТВИЙ ЖИВЁТ ВСЕГДА (t21): «Восстановить» и «Отмена» больше не прячутся
+              вместе с планом. Пустая папка и «копия не выбрана» — это состояния, в которых человек
+              обязан видеть действие и ПОЧЕМУ оно погашено (`10-foundations.md` §1.8), а не пустое
+              место под полем выбора. Порядок — как в кадре `v-c`: «панель только читает архив» →
+              кнопки; и он же остаётся, когда плана нет, — тогда вместо строки о чтении стоит
+              причина пустоты.
+            -->
+            <Border x:Name="ActionsPanel" Classes="card">
+              <StackPanel Spacing="12">
+                <!-- ПУСТО: возвращать нечего — словами и с путём (60-states §1). -->
+                <TextBlock x:Name="EmptyNoteText" TextWrapping="Wrap" IsVisible="False" />
+                <TextBlock x:Name="PlanReadOnlyText" Classes="hint" TextWrapping="Wrap" />
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                  <Button x:Name="RunRestoreButton" Classes="accent" />
+                  <Button x:Name="CancelRestoreButton" />
+                </StackPanel>
 
-          <TextBlock x:Name="PlanReadOnlyText" Classes="hint" TextWrapping="Wrap" />
-
-          <CheckBox x:Name="EngineCheck" />
-          <CheckBox x:Name="PanelCheck" />
-          <CheckBox x:Name="KeysConsentCheck" />
-          <TextBlock x:Name="ConsentNoteText" Classes="hint" TextWrapping="Wrap" />
-
-          <StackPanel Orientation="Horizontal" Spacing="12">
-            <Button x:Name="RunRestoreButton" />
-            <Button x:Name="CancelRestoreButton" />
+                <!--
+                  ХОД НАКАТА — ПО ФАКТИЧЕСКОЙ РАБОТЕ, не по таймеру (слово владельца 19.11.2026):
+                  полоса растёт от разложенных записей, а строка говорит, сколько осталось.
+                -->
+                <StackPanel x:Name="RestoreProgressPanel" Spacing="8" IsVisible="False">
+                  <ProgressBar x:Name="RestoreProgressBar" Minimum="0" Maximum="1" Height="6" />
+                  <TextBlock x:Name="RestoreProgressText" Classes="hint" TextWrapping="Wrap" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
+            <!--
+              ЧЕМ КОНЧИЛОСЬ (60-states §4): факт, живая проверка и путь назад стоят ТАМ, где
+              сделано. Итог живёт в окне, а не только в строке состояния: строку перекроет
+              следующее действие, а прочитать итог человек должен успеть.
+            -->
+            <Border x:Name="ResultPanel" Classes="card" IsVisible="False">
+              <StackPanel x:Name="ResultStack" Spacing="12">
+                <TextBlock x:Name="ResultHeading" FontWeight="SemiBold" />
+                <TextBlock x:Name="ResultText" TextWrapping="Wrap" FontWeight="SemiBold" />
+                <TextBlock x:Name="ResultNotesText" Classes="hint" TextWrapping="Wrap" />
+                <TextBlock x:Name="GuardNoteText" Classes="hint" TextWrapping="Wrap" IsVisible="False" />
+              </StackPanel>
+            </Border>
           </StackPanel>
-        </StackPanel>
-      </Border>
-
-      <TextBlock x:Name="StatusText" TextWrapping="Wrap" Opacity="0.85" />
-    </StackPanel>
-  </ScrollViewer>
+        </ScrollViewer>
+      </TabItem>
+    </TabControl>
+  </DockPanel>
 </Window>

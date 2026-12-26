@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
+using DshPanel.Localization;
+using DshPanel.Shell;
 using DshPanel.Update;
 using DshPanel.Views;
 using Xunit;
@@ -230,5 +233,131 @@ public class UpdateNotesTests
 
         Assert.True(first > 1);
         Assert.Single(panel.Children);
+    }
+
+    /// <summary>
+    /// ЗАМЕТКИ КАДРА «ОБНОВЛЕНИЕ» НАЗЫВАЮТ РЕАЛЬНУЮ КНОПКУ ЭТОГО КАДРА (витрина 2.5.0, D2 §1.3).
+    ///
+    /// **От какого случая.** В заметках стояло «кнопка «Обновить» больше не нужна» — такой кнопки
+    /// в разделе НЕТ: человек ищет её глазами и не находит. Обещание, которого панель не выполнит
+    /// (паспорт §8 п. 3).
+    ///
+    /// ⚠️ Тело заметок живёт В КОДЕ КАДРА (`src\DshPanel\Program.cs`, `ShotUpdateControl.Body`) —
+    /// `const`, то есть исходник и есть артефакт кадра; проверять его через окно значило бы мерить
+    /// вёрстку, а не слова. Названа должна быть кнопка ЭТОГО кадра («Скачать и подготовить»):
+    /// кнопка замены в нём СКРЫТА и позвать к ней нельзя.
+    ///
+    /// Мутации, которые обязаны упасть здесь: «вернуть «Обновить»/“Refresh”/「刷新」 как имя кнопки» ·
+    /// «не назвать реальную кнопку» · «вернуть приглашение нажать» (см. тест ниже).
+    ///
+    /// ⚠️ ВТОРАЯ ПОЛОВИНА — В СОСЕДНЕМ ТЕСТЕ (`Заметки_кадра_обновления_не_зовут_нажать`): там слово
+    /// про то, что кнопка может быть ВЫКЛЮЧЕНА. Один тест — одна мысль.
+    /// </summary>
+    [Fact]
+    public void Заметки_кадра_обновления_называют_реальную_кнопку()
+    {
+        var root = SourceStringsTests.FindRepositoryRoot(AppContext.BaseDirectory);
+        Assert.False(string.IsNullOrEmpty(root), "не нашёл корень репозитория");
+
+        var body = UpdateShotBody(File.ReadAllText(Path.Combine(root!, "src", "DshPanel", "Program.cs")));
+
+        foreach (var language in new[] { "ru", "en", "zh" })
+        {
+            var section = Section(body, language);
+
+            // НАЗВАНА НАСТОЯЩАЯ КНОПКА — словами словаря, а не литералом проверки.
+            Assert.Contains(
+                Loc.TIn(language, nameof(PanelStrings.UpdatePrepareButton)),
+                section,
+                StringComparison.Ordinal);
+
+            // И НИ ОДНОГО ИМЕНИ КНОПКИ, КОТОРОЙ В КАДРЕ НЕТ.
+            foreach (var stale in new[] { "«Обновить»", "“Refresh”", "“刷新”", "「刷新」" })
+            {
+                Assert.DoesNotContain(stale, section, StringComparison.Ordinal);
+            }
+        }
+    }
+
+    /// <summary>
+    /// АБЗАЦ ЗАМЕТОК НЕ ЗОВЁТ НАЖАТЬ — КНОПКА В КАДРЕ МОЖЕТ БЫТЬ ВЫКЛЮЧЕНА (D3 §1.5, витрина 2.5.0).
+    ///
+    /// **От какого случая.** Было «Обновиться можно здесь же: нажмите «Скачать и подготовить» — …».
+    /// В кадре `settings-update` эта кнопка ВЫКЛЮЧЕНА («У вас последняя версия — обновляться не нужно»,
+    /// `UpdateLines` ⇒ `UpdateAlreadyLatest`), и приглашение нажать спорило с собственным кадром.
+    ///
+    /// **Как держится.** В абзаце нет повелительного наклонения и нет «можно здесь же», а кнопка
+    /// названа ПОДЛЕЖАЩИМ: «Кнопка «Скачать и подготовить» скачает…» / “The … button downloads…” /
+    /// 「…按钮会下载…」 — строка описывает, что кнопка делает, и остаётся правдой и у выключенной
+    /// кнопки (выключенный орган объясняет себя, `10-foundations` §1.8, AV-10).
+    ///
+    /// Мутация, которая обязана упасть здесь: вернуть старый абзац («нажмите …» / “press …” / 「点按…」).
+    /// </summary>
+    [Fact]
+    public void Заметки_кадра_обновления_не_зовут_нажать()
+    {
+        var root = SourceStringsTests.FindRepositoryRoot(AppContext.BaseDirectory);
+        Assert.False(string.IsNullOrEmpty(root), "не нашёл корень репозитория");
+
+        var body = UpdateShotBody(File.ReadAllText(Path.Combine(root!, "src", "DshPanel", "Program.cs")));
+
+        foreach (var language in new[] { "ru", "en", "zh" })
+        {
+            var section = Section(body, language);
+            var label = Loc.TIn(language, nameof(PanelStrings.UpdatePrepareButton));
+
+            // НИ ОДНОГО ПРИГЛАШЕНИЯ: повелительного наклонения и «можно здесь же» в абзаце нет.
+            foreach (var call in new[] { "нажмите", "нажать", "press", "点按", "обновиться можно здесь же", "you can update right here", "可以在这里直接更新" })
+            {
+                Assert.DoesNotContain(call, section, StringComparison.OrdinalIgnoreCase);
+            }
+
+            // А КНОПКА НАЗВАНА ПОДЛЕЖАЩИМ — форма D3, своя у каждого языка.
+            var named = language switch
+            {
+                "en" => label + "” button",
+                "zh" => label + "”按钮",
+                _ => "Кнопка «" + label + "»",
+            };
+
+            Assert.Contains(named, section, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>ТЕЛО ЗАМЕТОК КАДРА из исходника: от `const` до закрывающей точки с запятой.</summary>
+    private static string UpdateShotBody(string program)
+    {
+        var start = program.IndexOf("private const string Body", StringComparison.Ordinal);
+        Assert.True(start >= 0, "в Program.cs не нашлось тело заметок кадра (ShotUpdateControl.Body)");
+
+        var end = program.IndexOf("\";", start, StringComparison.Ordinal);
+        Assert.True(end > start, "тело заметок кадра не закрылось");
+
+        return program[start..end];
+    }
+
+    /// <summary>ОДИН ЯЗЫКОВОЙ БЛОК ТЕЛА: от `## RU/EN/ZH` до следующего блока.</summary>
+    private static string Section(string body, string language)
+    {
+        var mark = language switch
+        {
+            "en" => "## EN",
+            "zh" => "## ZH",
+            _ => "## RU",
+        };
+
+        var at = body.IndexOf(mark, StringComparison.Ordinal);
+        Assert.True(at >= 0, $"в теле заметок кадра нет блока «{mark}»");
+
+        var end = body.Length;
+
+        foreach (var other in new[] { "## RU", "## EN", "## ZH" }.Where(value => value != mark))
+        {
+            var next = body.IndexOf(other, at + mark.Length, StringComparison.Ordinal);
+
+            if (next >= 0 && next < end) end = next;
+        }
+
+        return body[at..end];
     }
 }

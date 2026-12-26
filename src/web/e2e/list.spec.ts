@@ -12,7 +12,7 @@ test.beforeEach(async ({ request }) => {
 test("строки: название, состояние словом, «в очереди», счёт", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Сессии" })).toBeVisible();
-  await expect(page.getByText("Сессий: 4")).toBeVisible();
+  await expect(page.getByText("4 сессии")).toBeVisible();
 
   const live = page.getByRole("link", { name: /Починить калитку/ });
   await expect(live).toContainText("Работает");
@@ -46,7 +46,7 @@ test("строки: название, состояние словом, «в оч
 test("blank с висящим вопросом остаётся и говорит «Ждёт ответа»", async ({ page, request }) => {
   await request.post("/__mock/scenario", { data: { list: "blankQuestion" } });
   await page.goto("/");
-  await expect(page.getByText("Сессий: 3")).toBeVisible();
+  await expect(page.getByText("3 сессии")).toBeVisible();
   const blank = page.getByRole("link", { name: /Без названия/ });
   await expect(blank, "вопрос — не пустота: строка остаётся").toHaveCount(1);
   await expect(blank).toContainText("Ждёт ответа");
@@ -56,7 +56,7 @@ test("blank с висящим вопросом остаётся и говори�
 test("все строки пустые: пустое состояние, а не пустой список", async ({ page, request }) => {
   await request.post("/__mock/scenario", { data: { list: "allBlank" } });
   await page.goto("/");
-  await expect(page.getByText("Сессий: 0")).toBeVisible();
+  await expect(page.getByText("0 сессий", { exact: true })).toBeVisible();
   await expect(page.getByText("Сессий нет")).toBeVisible();
   await expect(page.getByText(/Как только на компьютере появится сессия/)).toBeVisible();
   await expect(page.getByRole("link")).toHaveCount(0);

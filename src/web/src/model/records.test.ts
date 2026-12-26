@@ -9,7 +9,17 @@ import {
   parseSnapshot,
   prependPage,
   countMessages,
+  groupMore,
+  photoIdsOf,
+  PHOTO_GROUP_VISIBLE,
+  PHOTO_MAX_IN_RECORD,
   toFeedRows,
+  loadSteered,
+  pendingSteered,
+  saveSteered,
+  steeredRows,
+  STEERED_STORAGE_PREFIX,
+  STEERED_TTL_MS,
   type Draft,
 } from "./records";
 import { makeT } from "../words";
@@ -20,6 +30,13 @@ const t = makeT({
   PhoneWebToolRunningFormat: "Выполняет: {0}",
   PhoneWebToolDoneFormat: "{0} — готово",
   PhoneWebToolFailedFormat: "{0} — не вышло",
+  PhoneWebTurnSecondsFormat: "{0} с",
+  PhoneWebTurnMinutesFormat: "{0} м {1} с",
+  PhoneWebTurnCallsDone: "готово",
+  PhoneWebTurnCallsRunning: "выполняет",
+  PhoneWebTurnCallsFailed: "не вышло",
+  // DEF-279: подпись свёрнутого блока размышлений шага.
+  PhoneWebReasoning: "Размышления",
   PhoneWebAttachmentNote: "Вложение — посмотрите на компьютере",
 });
 
@@ -67,15 +84,17 @@ describe("записи ленты", () => {
         { type: "assistant", seq: 2, time: 2, text: "" },
         { type: "assistant", seq: 3, time: 3, text: "   " },
         { type: "assistant", seq: 4, time: 4, text: "Сейчас проверю логи." },
+        { type: "turn-end", seq: 5, time: 5, turn: 1, ok: true, reason: "completed" },
       ]),
       null,
       t,
     );
-    const assistant = rows.filter((row) => row.kind === "assistant");
-    expect(assistant.map((row) => (row.kind === "assistant" ? row.text : ""))).toEqual([
-      "Сейчас проверю логи.",
-    ]);
-    expect(assistant.map((row) => row.key)).toEqual(["assistant:4"]);
+    const blocks = rows.filter((row) => row.kind === "turn-block");
+    expect(blocks).toHaveLength(1);
+    const block = blocks[0]!;
+    // Последний текст хода — ГОТОВЫЙ ОТЧЁТ снаружи свёртки.
+    expect(block.kind === "turn-block" ? block.report?.text : null).toBe("Сейчас проверю логи.");
+    expect(block.kind === "turn-block" ? block.items : []).toEqual([]);
   });
 
   it("незнакомый вид, мусор и пустой снимок — null", () => {
@@ -84,26 +103,67 @@ describe("записи ленты", () => {
     expect(parseSnapshot({ header: {}, records: [] })).toBeNull();
   });
 
-  it("строки экрана: разделитель хода только при нескольких ходах", () => {
+  it("строки экрана: каждый ход — блок; два хода — два блока", () => {
     const oneTurn = toFeedRows(normalizeAll(snapshotRaw.records), null, t);
-    expect(oneTurn.some((row) => row.kind === "turn")).toBe(false);
+    expect(oneTurn.filter((row) => row.kind === "turn-block")).toHaveLength(1);
 
     const twoTurns = normalizeAll([
       ...snapshotRaw.records,
       { type: "turn", seq: 7, time: 7, turn: 2 },
     ]);
-    expect(toFeedRows(twoTurns, null, t).some((row) => row.kind === "turn")).toBe(true);
+    expect(toFeedRows(twoTurns, null, t).filter((row) => row.kind === "turn-block")).toHaveLength(
+      2,
+    );
   });
 
-  it("имя инструмента берётся из вызова, исход без вызова не показывается", () => {
+  it("вызовы группируются по имени, исход без вызова не показывается", () => {
     const rows = toFeedRows(normalizeAll(snapshotRaw.records), null, t);
-    expect(rows.some((row) => row.kind === "tool")).toBe(true);
-    expect(JSON.stringify(rows)).toContain("dotnet test — не вышло");
-
+    const block = rows.find((row) => row.kind === "turn-block");
+    expect(block).toBeDefined();
+    const groups =
+      block !== undefined && block.kind === "turn-block"
+        ? block.items.filter((item) => item.kind === "group")
+        : [];
+    expect(groups).toHaveLength(1);
+    expect(groups[0]!.kind === "group" ? groups[0]!.name : "").toBe("dotnet test");
+    // Сырых строк «Выполняет: …» больше нет — только группа.
+    expect(rows.some((row) => row.kind === "tool")).toBe(false);
     const orphan = normalizeAll([
       { type: "tool-result", seq: 1, time: 1, callId: "нет", failed: false },
     ]);
     expect(toFeedRows(orphan, null, t)).toHaveLength(0);
+  });
+
+  it("DEF-279: размышление — своя строка внутри хода, отчёт остаётся снаружи", () => {
+    const records = normalizeAll([
+      { type: "turn", seq: 1, time: 1, turn: 1 },
+      { type: "user", seq: 2, time: 2, text: "привет" },
+      { type: "reasoning", seq: 3, time: 3, text: "сверяю дубли" },
+      { type: "assistant", seq: 4, time: 4, text: "готовый отчёт" },
+      { type: "turn-end", seq: 5, time: 5, turn: 1, ok: true, reason: "completed" },
+    ]);
+    const rows = toFeedRows(records, null, t);
+    const block = rows.find((row) => row.kind === "turn-block");
+    expect(block).toBeDefined();
+    const items = block !== undefined && block.kind === "turn-block" ? block.items : [];
+    expect(items.map((item) => item.kind)).toEqual(["reasoning"]);
+    expect(items[0]!.kind === "reasoning" ? items[0]!.text : "").toBe("сверяю дубли");
+    // Готовый отчёт — по-прежнему последний текст и СНАРУЖИ свёртки (DEF-276 не сломан).
+    expect(block !== undefined && block.kind === "turn-block" ? block.report?.text : null).toBe(
+      "готовый отчёт",
+    );
+    // Размышление — не сообщение разговора: счёт «новых» считает слова, а не процесс.
+    expect(countMessages(rows)).toBe(2);
+  });
+
+  it("DEF-279: размышление вне хода не теряется — одиночная свёрнутая строка", () => {
+    const rows = toFeedRows(
+      normalizeAll([{ type: "reasoning", seq: 9, time: 9, text: "без хода" }]),
+      null,
+      t,
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.kind).toBe("reasoning");
   });
 
   it("ошибка хода — одна строка на ход, а не на кадр", () => {
@@ -183,9 +243,9 @@ describe("записи ленты", () => {
       null,
       t,
     );
-    // 5 строк: человек, ответ, вызов и исход инструмента, ошибка хода; сообщений — два:
-    // инструмент и ход ошибки — не разговор.
-    expect(rows).toHaveLength(5);
+    // DEF-276: строк теперь три — человек, блок хода (с отчётом) и ошибка хода; сообщений — два:
+    // человек и готовый отчёт хода (инструменты и ошибка — не разговор).
+    expect(rows).toHaveLength(3);
     expect(countMessages(rows)).toBe(2);
 
     // Недописанный ответ — тоже сообщение, и он же не считается вторым, когда станет готовым.
@@ -195,5 +255,189 @@ describe("записи ленты", () => {
       t,
     );
     expect(countMessages(withDraft)).toBe(1);
+  });
+});
+
+// ── ФОТО РЕПЛИКИ (S3b-UI, кадр `B-group`) ─────────────────────────────────────────────────────
+
+describe("вложения реплики: id фото и плитка «+N»", () => {
+  const id = (n: number) => `sha256:${"0123456789abcdef".repeat(4).slice(0, 63)}${n}`;
+
+  it("годные id берутся без повторов и не больше пяти: мусор — не фото", () => {
+    expect(photoIdsOf([id(1), id(2)])).toEqual([id(1), id(2)]);
+    expect(photoIdsOf([id(1), id(1), id(2)]), "повтор не второй снимок").toEqual([id(1), id(2)]);
+    expect(photoIdsOf([id(1), id(2), id(3), id(4), id(5), id(6)]), "предел 5").toHaveLength(
+      PHOTO_MAX_IN_RECORD,
+    );
+    // Форма двери вложения (t5): без `sha256:` или не 64 hex — это не вложение, а чужой мусор.
+    expect(photoIdsOf(["sha256:коротко", "abc", 42, null, { id: id(1) }])).toEqual([]);
+    expect(photoIdsOf("sha256:abc")).toEqual([]);
+    expect(photoIdsOf(undefined)).toEqual([]);
+  });
+
+  it("плитка «+N» считает СКРЫТЫЕ: 5 фото = 3 миниатюры + «+2» (кадр `B-group`)", () => {
+    expect(PHOTO_GROUP_VISIBLE).toBe(3);
+    expect(groupMore(0)).toBe(0);
+    expect(groupMore(1)).toBe(0);
+    expect(groupMore(2)).toBe(0);
+    expect(groupMore(3)).toBe(0);
+    expect(groupMore(4)).toBe(1);
+    expect(groupMore(5)).toBe(2);
+    // Мусор не даёт отрицательной плитки.
+    expect(groupMore(-2)).toBe(0);
+  });
+
+  it("строка ленты несёт id фото, а подпись «посмотрите на компьютере» остаётся только без фото", () => {
+    const withPhoto = toFeedRows(
+      normalizeAll([{ type: "user", seq: 2, time: 2, text: "", attachments: [id(1), id(2)] }]),
+      null,
+      t,
+    );
+    expect(withPhoto[0]?.kind).toBe("user");
+    if (withPhoto[0]?.kind !== "user") return;
+    expect(withPhoto[0].photos).toEqual([id(1), id(2)]);
+    expect(withPhoto[0].attachment, "фото видно — подписи про компьютер нет").toBeNull();
+
+    // Вложение, которое не фото (флага довольно) — по-прежнему строкой-подписью.
+    const note = toFeedRows(
+      normalizeAll([{ type: "user", seq: 3, time: 3, text: "", attachment: true }]),
+      null,
+      t,
+    );
+    if (note[0]?.kind !== "user") throw new Error("строка человека не собралась");
+    expect(note[0].photos).toEqual([]);
+    expect(note[0].attachment).toBe("Вложение — посмотрите на компьютере");
+  });
+});
+
+// ── t11: ВКЛИНИВАНИЕ ВИДНО СРАЗУ, БЕЗ ДУБЛЯ ─────────────────────────────────────────────────
+//
+// Владелец 15.11.2026: после «вклинить» сообщение в ленте появляется только после конца хода.
+// Правило экрана: строка ставится САМА по успеху двери steer и СНИМАЕТСЯ ровно тогда, когда
+// движок запишет её в журнал — сверка текст + те же фото, ОДИН-К-ОДНОМУ.
+
+describe("вклинившееся сообщение в ленте", () => {
+  /** id в форме двери вложения (64 шестнадцатеричных знака) — как его отдаёт журнал. */
+  const id = (n: number) => `sha256:${"0123456789abcdef".repeat(4).slice(0, 63)}${n}`;
+  const message = { id: "item-1", text: "Проверь логи.", photos: [id(7), id(8)], time: 500 };
+
+  it("до записи журнала — строка есть, и она обычная реплика человека (текст, фото, время)", () => {
+    const rows = steeredRows([], [message]);
+    expect(rows).toHaveLength(1);
+    const row = rows[0];
+    if (row?.kind !== "user") throw new Error("строка человека не собралась");
+    expect(row.text).toBe("Проверь логи.");
+    expect(row.photos).toEqual([id(7), id(8)]);
+    expect(row.time).toBe(500);
+    expect(row.key).toBe("user:steered:item-1");
+  });
+
+  it("пришла запись журнала — ровно ОДНА строка (локальная снята), а не две", () => {
+    const echo = normalizeAll([
+      { type: "user", seq: 9, time: 600, text: "Проверь логи.", attachments: [id(7), id(8)] },
+    ]);
+    expect(pendingSteered(echo, [message]), "сверка нашла запись").toEqual([]);
+    const rows = [...toFeedRows(echo, null, t), ...steeredRows(echo, [message])];
+    expect(
+      rows.filter((row) => row.kind === "user"),
+      "одна реплика, не две",
+    ).toHaveLength(1);
+  });
+
+  it("сверка терпима к пробелам и порядку фото — иначе был бы вечный дубль", () => {
+    const echo = normalizeAll([
+      { type: "user", seq: 9, time: 600, text: "  Проверь   логи. ", attachments: [id(8), id(7)] },
+    ]);
+    expect(pendingSteered(echo, [message])).toEqual([]);
+  });
+
+  it("чужая реплика того же текста НЕ гасит вклинившуюся: сверка — по фото тоже", () => {
+    const other = normalizeAll([
+      { type: "user", seq: 9, time: 600, text: "Проверь логи.", attachments: [id(1)] },
+    ]);
+    expect(pendingSteered(other, [message])).toHaveLength(1);
+    const textOnly = normalizeAll([{ type: "user", seq: 9, time: 600, text: "Проверь логи." }]);
+    expect(pendingSteered(textOnly, [message]), "без фото — не та запись").toHaveLength(1);
+  });
+
+  it("две одинаковые отправки гасятся ДВУМЯ записями, а не одной", () => {
+    const second = { ...message, id: "item-2" };
+    const one = normalizeAll([
+      { type: "user", seq: 9, time: 600, text: "Проверь логи.", attachments: [id(7), id(8)] },
+    ]);
+    expect(pendingSteered(one, [message, second]), "погашена одна").toHaveLength(1);
+    const two = normalizeAll([
+      { type: "user", seq: 9, time: 600, text: "Проверь логи.", attachments: [id(7), id(8)] },
+      { type: "user", seq: 10, time: 700, text: "Проверь логи.", attachments: [id(7), id(8)] },
+    ]);
+    expect(pendingSteered(two, [message, second]), "погашены обе").toEqual([]);
+  });
+});
+// ── ХРАНИЛИЩЕ ВКЛИНИВАНИЯ ЗА СЕССИЕЙ (t17) ────────────────────────────────────────────────────────
+//
+// Замечание живой приёмки 15.11.2026: «вклинить» → строка видна, но уход в список сессий и возврат
+// её теряли (строка жила в состоянии экрана). Теперь строки лежат в `sessionStorage` под ключом
+// сессии; здесь — сам склад: сохранение, восстановление, схлопывание (пусто = ключ снят),
+// разделение сессий, просроченное и битое.
+
+describe("хранилище вклинивания за сессией", () => {
+  const message = (id: string, time = Date.now()) => ({
+    id,
+    text: `Пункт ${id}`,
+    photos: [`sha256:${"a".repeat(64)}`],
+    time,
+  });
+  const key = (sessionId: string) => STEERED_STORAGE_PREFIX + sessionId;
+
+  it("сохранили и восстановили — те же строки, ключ свой у сессии", () => {
+    saveSteered("session-live", [message("item-1"), message("item-2")]);
+    expect(window.sessionStorage.getItem(key("session-live"))).not.toBeNull();
+    const back = loadSteered("session-live");
+    expect(back.map((entry) => entry.id)).toEqual(["item-1", "item-2"]);
+    expect(back[0]?.text).toBe("Пункт item-1");
+    expect(back[0]?.photos).toHaveLength(1);
+  });
+
+  it("схлопывание: пусто — ключ СНЯТ, а не пустой массив в хранилище", () => {
+    saveSteered("session-live", [message("item-1")]);
+    saveSteered("session-live", []);
+    expect(window.sessionStorage.getItem(key("session-live")), "ключа нет").toBeNull();
+    expect(loadSteered("session-live")).toEqual([]);
+  });
+
+  it("сессии не смешиваются: строки одной не видны другой и не переписываются её сохранением", () => {
+    saveSteered("session-a", [message("a-1")]);
+    saveSteered("session-b", [message("b-1")]);
+    expect(loadSteered("session-a").map((entry) => entry.id)).toEqual(["a-1"]);
+    expect(loadSteered("session-b").map((entry) => entry.id)).toEqual(["b-1"]);
+    expect(loadSteered("session-c")).toEqual([]);
+  });
+
+  it("просроченное снимается при чтении: строка живёт не дольше названного срока", () => {
+    const now = 1_000_000_000;
+    saveSteered("session-live", [
+      message("fresh", now - STEERED_TTL_MS + 1000),
+      message("stale", now - STEERED_TTL_MS - 1),
+    ]);
+    expect(loadSteered("session-live", now).map((entry) => entry.id)).toEqual(["fresh"]);
+  });
+
+  it("битое хранилище не роняет экран: мусор/не массив/чужая форма — пусто, ключ снят", () => {
+    window.sessionStorage.setItem(key("session-a"), "{не json");
+    expect(loadSteered("session-a")).toEqual([]);
+    expect(window.sessionStorage.getItem(key("session-a")), "битый ключ снят").toBeNull();
+
+    window.sessionStorage.setItem(key("session-b"), JSON.stringify({ rows: [] }));
+    expect(loadSteered("session-b"), "не массив — пусто").toEqual([]);
+    expect(window.sessionStorage.getItem(key("session-b"))).toBeNull();
+
+    window.sessionStorage.setItem(
+      key("session-c"),
+      JSON.stringify([{ id: "ok", text: "текст", photos: [], time: Date.now() }, { id: 7 }, null]),
+    );
+    expect(
+      loadSteered("session-c").map((entry) => entry.id),
+      "годная строка осталась",
+    ).toEqual(["ok"]);
   });
 });

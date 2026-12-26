@@ -422,6 +422,66 @@ public class BackupTests
             Cleanup(root);
         }
     }
+    /// <summary>
+    /// DEF-251 — ЖИВОЙ ПИСАТЕЛЬ НЕ ЛОМАЕТ КОПИЮ. 3.12.2026 авто-копия падала на
+    /// <c>state/engine-6168.log</c>: <c>ZipWriter</c> открывал каждый файл через <c>File.OpenRead</c>,
+    /// то есть <c>FileShare.Read</c>, а журнал с t32 держит открытым на запись сценарий-хост.
+    /// Отсюда <c>IOException … used by another process</c> — и весь архив не снимался.
+    ///
+    /// **Чем эмулирован живой писатель.** Дескриптор на запись с
+    /// <c>FileShare.ReadWrite | FileShare.Delete</c> — ровно так файл открывает libuv/Node
+    /// (так его держит хост). <c>FileShare.None</c> здесь не годится: он запрещает ЛЮБОЕ чтение,
+    /// включая исправленное, и проверка была бы красной при зелёном коде.
+    ///
+    /// **Мутация, которая обязана упасть:** вернуть <c>File.OpenRead</c> (<c>FileShare.Read</c>).
+    /// </summary>
+    [Fact]
+    public void Заблокированный_на_запись_файл_попадает_в_архив()
+    {
+        var root = TempRoots.For("zip-live-writer");
+        try
+        {
+            var source = Path.Combine(root, "src");
+            Directory.CreateDirectory(source);
+
+            var journal = Path.Combine(source, "engine-6168.log");
+            var content = System.Text.Encoding.UTF8.GetBytes(
+                "2026-12-03 23:00:00.000 out| строка, которую дописывает хост\n");
+            File.WriteAllBytes(journal, content);
+
+            var archive = Path.Combine(root, "copy.zip");
+
+            // Живой писатель: дескриптор открыт на запись и не закрывается, пока идёт копия.
+            using (var writer = new FileStream(journal, FileMode.Open, FileAccess.Write,
+                       FileShare.ReadWrite | FileShare.Delete))
+            {
+                writer.Write(content, 0, content.Length);
+                writer.Flush();
+
+                var result = ZipWriter.Write(archive, new[] { new BackupSource(source, "src") });
+
+                Assert.True(result.Ok, result.Error);
+                Assert.Equal(1, result.Files);
+            }
+
+            byte[] read;
+            using (var zip = ZipFile.OpenRead(archive))
+            {
+                var entry = Assert.Single(zip.Entries, item => item.FullName == "src/engine-6168.log");
+                using var stream = entry.Open();
+                using var memory = new MemoryStream();
+                stream.CopyTo(memory);
+                read = memory.ToArray();
+            }
+
+            // Байты сверены: файл попал в архив ЦЕЛИКОМ, а не пропущен и не урезан.
+            Assert.Equal(content, read);
+        }
+        finally
+        {
+            TempRoots.Remove(root);
+        }
+    }
 
     [Fact]
     public void Мусор_в_копию_не_попадает()

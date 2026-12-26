@@ -1,3 +1,4 @@
+using System.Globalization;
 using Avalonia.Threading;
 using DshPanel.Isolation;
 using DshPanel.Restore;
@@ -17,10 +18,11 @@ namespace DshPanel.Backup;
 /// было нечего. Нужна окну: человек, только что снявший копию, обязан видеть, что панель заодно
 /// убрала, а не узнать об этом из журнала.
 /// </param>
-public sealed record CopyOutcome(bool Ok, string Error, BackupRunResult? Result, string Rotation = "")
+public sealed record CopyOutcome(
+    bool Ok, string Error, BackupRunResult? Result, string Rotation = "", string Warning = "")
 {
     public string Summary() => Result is not null
-        ? Result.Summary()
+        ? Result.Summary() + (Warning.Length > 0 ? " · " + Warning : string.Empty)
         : (Error.Length > 0 ? Error : PanelStrings.BackupUnknown);
 }
 
@@ -53,6 +55,13 @@ public interface IBackupControl
 
     /// <summary>Почему список может быть неполным (пусто — всё в порядке).</summary>
     string ListProblem { get; }
+
+    /// <summary>
+    /// Что сказано про БРОШЕННЫЕ недоделанные архивы при последнем чтении папки (S10):
+    /// «прошлая копия не завершилась, файл …, размер …, убран/не убран». Пусто — таких нет.
+    /// Слова собираются доменом: окно их только показывает, второй формулировки не будет.
+    /// </summary>
+    string OrphanNote { get; }
 
     /// <summary>Версия движка, который стоит на машине сейчас (для показа перед накатом, находка В5).</summary>
     string InstalledEngineVersion { get; }
@@ -353,6 +362,36 @@ public sealed class BackupController : IBackupControl, IDisposable
 
     public string ListProblem { get; private set; } = string.Empty;
 
+    /// <summary>
+    /// Что сказано про брошенные недоделанные архивы при последнем чтении папки (S10).
+    /// Пусто — таких нет. Окну этот текст не надо собирать самому.
+    /// </summary>
+    public string OrphanNote { get; private set; } = string.Empty;
+
+    /// <summary>
+    /// ПОДПИСЬ двери «убрать недоделанный файл» (S10): одно место на панель, как у пометок списка.
+    /// Окно берёт её отсюда, чтобы слова не завелись вторым экземпляром.
+    /// </summary>
+    public static string OrphanRemoveButton => PanelStrings.BackupOrphanPartRemoveButton;
+
+    /// <summary>
+    /// Свободное место в папке копий — СЛОВАМИ (S09): перед копией человек видит, сколько есть,
+    /// а не только сколько займёт. Пусто — посчитать не удалось (тогда и строки нет: врать нечем).
+    /// </summary>
+    public string FreeSpaceText
+    {
+        get
+        {
+            var free = DiskSpace.Free(Folder);
+
+            return free is null
+                ? string.Empty
+                : string.Format(
+                    CultureInfo.CurrentCulture, PanelStrings.BackupScopeFreeFormat,
+                    DiskSpace.DriveName(Folder), BackupFormat.Size(free.Value));
+        }
+    }
+
     public string Folder => BackupNaming.Folder(_settings().BackupFolder);
 
     public bool FolderFromDefault => BackupNaming.IsDefault(_settings().BackupFolder);
@@ -444,7 +483,7 @@ public sealed class BackupController : IBackupControl, IDisposable
             var plan = BuildPlan(_settings(), _locateEngine(), scope, shareable: false);
             if (!plan.Ok) return new BackupEstimate(false, 0);
 
-            return new BackupEstimate(true, ZipWriter.EstimateBytes(plan.Sources));
+            return new BackupEstimate(true, ZipWriter.EstimateBytes(plan.Sources), DiskSpace.Free(Folder));
         }
         catch
         {
@@ -535,8 +574,54 @@ public sealed class BackupController : IBackupControl, IDisposable
         var list = BackupFolder.List(Folder);
         Entries = list.Entries;
         ListProblem = list.Problem;
-    }
 
+        // Брошенные `.part` называются и убираются при КАЖДОМ чтении папки: именно тогда человек
+        // открывает окно и может понять, что место занимает вчерашний сбой (S10).
+        SweepParts();
+    }
+    /// <summary>
+    /// БРОШЕННЫЕ НЕДОДЕЛАННЫЕ АРХИВЫ (S10): называем и убираем при каждом чтении папки.
+    ///
+    /// Почему убираем сами: файл с хвостом `.part` — доказанно недоделанная копия, а не чья-то
+    /// работа; место он занимает, ротацией не трогается, и человек о нём никогда не узнал бы.
+    /// Почему НЕ когда идёт копия: у живой записи тоже есть `.part`, и убрать его значило бы
+    /// сломать только что начатую копию.
+    /// </summary>
+    private void SweepParts()
+    {
+        OrphanNote = string.Empty;
+
+        if (Busy) return;
+
+        var parts = BackupFolder.FindParts(Folder);
+        if (parts.Count == 0) return;
+
+        var lines = new List<string>();
+
+        foreach (var part in parts)
+        {
+            lines.Add(string.Format(
+                CultureInfo.CurrentCulture, PanelStrings.BackupOrphanPartFormat,
+                part.Name, BackupFormat.Size(part.Bytes)));
+
+            try
+            {
+                File.Delete(part.Path);
+                lines.Add(string.Format(
+                    CultureInfo.CurrentCulture, PanelStrings.BackupOrphanPartRemovedFormat, part.Name));
+            }
+            catch (Exception error)
+            {
+                // Отказ не оставляет человека без пути: файл назван, причиной — слова системы.
+                lines.Add(string.Format(
+                    CultureInfo.CurrentCulture, PanelStrings.BackupOrphanPartRemoveFailedFormat,
+                    error.Message, part.Name));
+            }
+        }
+
+        OrphanNote = string.Join(" · ", lines);
+        _log(OrphanNote);
+    }
     /// <summary>
     /// Изменить разрешение на ключи. Значение уходит владельцу настроек — то есть в файл, —
     /// поэтому второго места правды не появляется: и окно настроек, и окно копий показывают
@@ -655,6 +740,14 @@ public sealed class BackupController : IBackupControl, IDisposable
             // Режим объёма и лишние имена приходят ИЗ НАСТРОЕК и передаются в план: состав копии —
             // ЧИСТОЕ решение, а настройки читает вызывающий. Передача — наоборот, решение этого
             // вызова: она приходит параметром и в настройках не живёт вовсе.
+            // НАЧАЛО КОПИИ — СТРОКОЙ (t8): вид, работает ли сервер, куда и объём плана. Без этого
+            // «копия не снялась» начинается с тишины, и непонятно, что вообще происходило.
+            _log(LogEvent.Info(LogCode.BackupStart, "снимаю копию")
+                .With("kind", shareable ? "shareable" : "own")
+                .With("live", serverRunning)
+                .With("path", DisplayMask.Path(archivePath))
+                .Format(_clock()));
+
             var plan = BuildPlan(settings, engine, BackupScopeDecisions.Parse(settings.BackupScope), shareable);
 
             var result = BackupEngine.Run(
@@ -669,12 +762,81 @@ public sealed class BackupController : IBackupControl, IDisposable
             // путь один (см. комментарий класса).
             var rotation = result.Ok ? Rotate(archivePath) : string.Empty;
 
-            return new CopyOutcome(result.Ok, result.Error, result, rotation);
+            // ЧТО НА САМОМ ДЕЛЕ ЛЕЖИТ В АРХИВЕ (S05): читаем ГОТОВУЮ опись, а не свои надежды.
+            // Снятая после поломки копия — не спасение, и это говорится сразу, а не через день.
+            var warning = result.Ok ? DescribeHealth(result.ArchivePath) : string.Empty;
+
+            // ИТОГ КОПИИ — С ЧИСЛАМИ (t8): размеры, файлы, длительность и чем проверено.
+            // Человеческая строка (сводка) ниже остаётся — её читают глазами, эти поля — грепом.
+            if (result.Ok)
+            {
+                var done = LogEvent.Info(LogCode.BackupOk, "копия снята")
+                    .With("bytes", result.Bytes)
+                    .With("files", result.Files)
+                    .With("source", result.SourceBytes)
+                    .With("dur", result.Took)
+                    .With("verify", result.Verified is { } ok ? (ok ? "passed" : "failed") : "none")
+                    .With("rights", result.Restricted ? "owner-only" : "open");
+
+                _log(done.Format(_clock()));
+            }
+            else
+            {
+                _log(LogEvent.Error(LogCode.BackupFail, "копия не снята")
+                    .With("reason", result.Error)
+                    .With("step", "archive")
+                    .With("dur", result.Took)
+                    .Format(_clock()));
+            }
+
+            return new CopyOutcome(result.Ok, result.Error, result, rotation, warning);
+        }
+        catch (Exception error) when (DiskSpace.IsFull(error))
+        {
+            // СВОИ СЛОВА ВМЕСТО ТЕКСТА СИСТЕМЫ (S09): «не хватило места» + что делать.
+            // Недописанный файл уже убран гарантией движка копии (`finally`).
+            var text = DiskSpace.NoSpaceCopyText(archivePath);
+            _log(LogEvent.Error(LogCode.BackupFail, "копия не снята: не хватило места")
+                .With("reason", "no-space")
+                .With("path", DisplayMask.Path(archivePath))
+                .Format(_clock()));
+
+            _log(text);
+            return new CopyOutcome(false, text, null);
         }
         finally
         {
             End();
         }
+    }
+
+    /// <summary>
+    /// Здоровье сервера DSH из ГОТОВОЙ описи — словами для человека (S05). Три пометки — три
+    /// разных правды: «снята после поломки — не спасение», «сервер не проверен — из установки
+    /// на машине», «снята на ходу». Первые две сюда, третья живёт в описи и в отчёте движка.
+    /// </summary>
+    private static string DescribeHealth(string archivePath)
+    {
+        var manifest = ZipReader.ReadManifestOnly(archivePath).Manifest;
+        if (manifest is null) return string.Empty;
+
+        var parts = new List<string>();
+
+        if (manifest.EngineBroken)
+        {
+            parts.Add(string.Format(
+                CultureInfo.CurrentCulture,
+                PanelStrings.BackupTakenAfterBreakFormat,
+                string.Format(
+                    CultureInfo.CurrentCulture, PanelStrings.BackupHealthMissingFormat,
+                    manifest.EngineMissing)));
+
+            parts.Add(PanelStrings.BackupNotRescueNote);
+        }
+
+        if (manifest.EngineForeign) parts.Add(PanelStrings.BackupForeignEngineNote);
+
+        return string.Join(" · ", parts);
     }
 
     /// <summary>
@@ -785,13 +947,85 @@ public sealed class BackupController : IBackupControl, IDisposable
 
             var result = RestoreEngine.Run(plan, options, _paths, _locateEngine(), progress);
 
-            return new RestoreOutcome(result.Ok, result.Error, result);
+            // ЖИВОЙ ПОДЪЁМ ПОСЛЕ НАКАТА (S15, §5 п. 5): в ПРОДУКТЕ, а не только в самотесте.
+            // «Копия разложена» без ответа сервера — не «восстановлено», и так и говорится.
+            // Версия, которой снята копия, идёт в итог живой проверки: словом «Сервер DSH {версия}
+            // поднялся и ответил» (words-c: прежняя строка называла порт, а он человеку не нужен).
+            return WithLiveCheck(
+                result, serverRunning, plan.WorkingDirectory, plan.CopyEngineVersion);
         }
         finally
         {
             End();
         }
     }
+
+    /// <summary>
+    /// Довести итог наката живой пробой: поднять сервер DSH на ВОССТАНОВЛЕННОМ профиле и дождаться
+    /// ответа (S15). Три исхода — три разных слова, и средний не выдаётся за успех:
+    ///  * ответила — «восстановлено» + ВЕРСИЯ сервера, которым проверили (не порт: порт
+    ///    в итоге ничего не решает, а «откроются ли сессии из копии» решает версия);
+    ///  * не ответила — накат НЕ успешен, данные легли, причина — в журнале;
+    ///  * проверять было нечем (или накат шёл на ходу) — отдельная оговорка, успех не отменяется.
+    ///
+    /// Шов <see cref="LiveCheck"/> существует только для проверок: настоящая дверь — RestoreLive.
+    /// </summary>
+    private RestoreOutcome WithLiveCheck(
+        RestoreRunResult result, bool serverRunning, string working, string copyVersion)
+    {
+        if (!result.Ok)
+        {
+            // Накат не сделан — проверять нечего: причина уже названа им самим.
+            return new RestoreOutcome(false, result.Error, result);
+        }
+
+        // Накат «на ходу»: сервер работает и держит профиль; второй подъём рядом с ним
+        // проверял бы не то, что человек получил, а гонку двух процессов. Оговорка — словами.
+        if (serverRunning) return Succeeded(result, PanelStrings.RestoreDoneUnverifiedNote);
+
+        var probe = LiveCheck(_paths, working, _locateEngine());
+
+        if (!probe.Attempted)
+        {
+            // Проба не выполнялась — это НЕ «не ответил»: данные легли, и успех не отменяется.
+            _log(PanelStrings.RestoreDoneUnverifiedNote);
+            return Succeeded(result, PanelStrings.RestoreDoneUnverifiedNote);
+        }
+
+        if (probe.Answered)
+        {
+            // ВЕРСИЯ, А НЕ ПОРТ (words-c, B-8): человеку в итоге нужна версия — с ней связано
+            // «откроются ли сессии из копии», а номер порта в строке итога ничего не решает.
+            // Берётся СТОЯЩАЯ сейчас (её и поднимала проба); нет записи — версия из описи копии.
+            var version = BackupEngine.InstalledVersion(_locateEngine());
+
+            if (version.Length == 0) version = copyVersion;
+            if (version.Length == 0) version = PanelStrings.BackupUnknown;
+
+            return Succeeded(result, string.Format(
+                System.Globalization.CultureInfo.CurrentCulture,
+                PanelStrings.RestoreDoneServerUpFormat, version));
+        }
+
+        // Не ответил — накат НЕ объявляется успешным, и человеку сказано, что делать.
+        var answer = string.Format(
+            System.Globalization.CultureInfo.CurrentCulture, PanelStrings.RestoreDoneServerDownFormat);
+        _log(answer + " " + probe.Detail);
+
+        var notes = new List<string>(result.Notes) { PanelStrings.RestoreDoneServerDownNote };
+        return new RestoreOutcome(false, answer, result with { Ok = false, Error = answer, Notes = notes });
+    }
+
+    /// <summary>Успешный итог с добавленной оговоркой: дописываем, не теряя уже сказанное.</summary>
+    private static RestoreOutcome Succeeded(RestoreRunResult result, string note) =>
+        new(true, string.Empty, result with { Notes = new List<string>(result.Notes) { note } });
+
+    /// <summary>
+    /// Живая проба восстановленного профиля. Шов ТОЛЬКО для проверок: настоящая дверь —
+    /// <see cref="RestoreLive.Check"/>; подменять её в продукте нечем и незачем.
+    /// </summary>
+    internal Func<AppPaths, string, DshEngine?, RestoreLiveResult> LiveCheck { get; set; } =
+        (paths, working, engine) => RestoreLive.Check(paths, working, engine);
 
     // --- расписание автокопий (v2.2) -----------------------------------------
     //
@@ -817,6 +1051,10 @@ public sealed class BackupController : IBackupControl, IDisposable
             _log(PanelStrings.BackupNotAllowed);
             return;
         }
+
+        // Старт панели — второе место, где брошенный `.part` обязан назваться (S10): окно может
+        // и не открыться, а файл остался от прерванной копии и место занимает.
+        SweepParts();
 
         if (!IsolationRules.ShouldRunScheduledWork(IsolatedRun))
         {

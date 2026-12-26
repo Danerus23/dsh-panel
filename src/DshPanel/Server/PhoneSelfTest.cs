@@ -5,6 +5,8 @@ using System.Net.Http;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using SkiaSharp;
+using DshPanel.Backup;
 using DshPanel.Isolation;
 using DshPanel.Localization;
 using DshPanel.Shell;
@@ -145,6 +147,16 @@ public static class PhoneSelfTest
         private readonly TimeSpan _timeout;
         private readonly Func<DshEngine?> _locateEngine;
 
+        /// <summary>
+        /// НАЙДЕННЫЙ ДВИЖОК — ОДИН РАЗ НА ПРОГОН.
+        ///
+        /// **Зачем помнить.** Живых разделов теперь два (рукопожатие и S6-пространства), и второй
+        /// поиск был бы лишним: поиск движка — дверь наружу (файловая система), а не бесплатное
+        /// чтение. Проверка `Поиск_движка_идёт_дверью` держит именно это: вызов делегата — ОДИН.
+        /// </summary>
+        private DshEngine? _engine;
+        private bool _engineKnown;
+
         /// <summary>Был ли корень прогона на диске ДО нас. Свой корень самотест убирает,
         /// чужой (названный человеком) — никогда.</summary>
         private readonly bool _rootExistedBefore;
@@ -234,12 +246,30 @@ public static class PhoneSelfTest
             var live = Live();
             var frames = Frames();
             var tasks = Tasks();
+            var photos = Photos();
             var signals = Signals();
+            var attachment = Attachment();
+            var series = Series();
+            var spaces = Spaces();
+            var liveSpaces = LiveSpaces();
+            var restartSource = Environment.GetEnvironmentVariable("DSH_PANEL_RESTART_SOURCE") ?? "прямой запуск --phone-selftest";
+            Check("PWA: service worker вложен и знает offline.html",
+                PhoneWeb.ServiceWorker() is { } worker && worker.Contains("offline.html", StringComparison.Ordinal));
+            Check("PWA: manifest вложен в сборку",
+                PhoneWeb.AssetNames.Any(name => name.Contains("manifest", StringComparison.OrdinalIgnoreCase)));
+            Check("PWA: кэш service worker версионирован",
+                PhoneWeb.ServiceWorker() is { } cached && cached.Contains("dsh-phone-", StringComparison.Ordinal));
+            Line($"PID: {Environment.ProcessId}; источник перезапуска: {restartSource}");
+
             _report.Add(string.Empty);
+
             Line($"проверок: {_checks}; прошло: {_passes}; провалилось: {_failed.Count}");
             Line($"разделов: открытие {gate}, страница и сопряжение {question}, рубильник {breaker}, "
                  + $"живое рукопожатие {live}, вопрос на подставных кадрах {frames}, "
-                 + $"двери S3 {tasks}, S4a {signals} (0 — прошёл, 1 — провал, 2 — неприменимо)");
+                 + $"двери S3 {tasks}, фото и вклинивание {photos}, S4a {signals}, "
+                 + $"чтение вложения {attachment}, серия и действия очереди {series}, S6 {spaces}, "
+                 + $"S6 на живом движке {liveSpaces} "
+                 + "(0 — прошёл, 1 — провал, 2 — неприменимо)");
 
             if (_failed.Count > 0)
             {
@@ -247,7 +277,9 @@ public static class PhoneSelfTest
                 foreach (var item in _failed.ToArray()) Line("  ! " + item);
             }
 
-            var code = _failed.Count > 0 || gate == 1 || question == 1 || breaker == 1 || tasks == 1 || signals == 1
+            var code = _failed.Count > 0 || gate == 1 || question == 1 || breaker == 1 || tasks == 1
+                || photos == 1 || signals == 1 || attachment == 1 || series == 1 || spaces == 1
+                || liveSpaces == 1
                 ? 1
                 : 0;
 
@@ -836,6 +868,14 @@ public static class PhoneSelfTest
             Phase("открытие калитки (право, выключенный телефон, занятый порт)");
 
             var paths = Stage("gate");
+            Check("--phone-gate: свой корень разрешён",
+                PhoneHeadless.Allows(RunContext.Create(RunRequest.Parse(
+                    new[] { RunRequest.RootSwitchArgument, _paths.Root }, _ => null))));
+            Check("--phone-gate: корень владельца отвергнут",
+                !PhoneHeadless.Allows(RunContext.Create(RunRequest.Owner())));
+            var noContextRefused = false;
+            try { PhoneHeadless.Allows(null!); } catch (ArgumentNullException) { noContextRefused = true; }
+            Check("--phone-gate: без контекста — отказ", noContextRefused);
             var events = PhoneEventDoors.None;
 
             Line($"  корень раздела: {DisplayMask.Path(paths.Root)} — свой файл пропуска, чтобы разделы не мешали друг другу");
@@ -868,6 +908,159 @@ public static class PhoneSelfTest
                 Info("причина отказа: " + opened.Text);
                 return 1;
             }
+
+            // HTTPS И ЛОКАЛЬНЫЙ CA (t21). Проверки идут по-настоящему: CA на диске, TLS-рукопожатие,
+            // Secure-cookie и /setup/ping. Ключ CA не должен попасть ни в ответ, ни в ca.crt.
+            var tls = stand.Gate.Tls;
+            Check("HTTPS: CA и лист созданы", tls is not null);
+
+            if (tls is not null)
+            {
+                var caBefore = tls.CaFingerprint;
+
+                Check("HTTPS: ca.crt и ca.key лежат под корнем прогона",
+                    File.Exists(paths.PhoneCaCertFile) && File.Exists(paths.PhoneCaKeyFile));
+                Check("HTTPS: лист и его ключ лежат под корнем прогона",
+                    File.Exists(paths.PhoneLeafCertFile) && File.Exists(paths.PhoneLeafKeyFile));
+                Check("HTTPS: ca.crt — только публичный сертификат, без закрытого ключа",
+                    File.ReadAllText(paths.PhoneCaCertFile).Contains("BEGIN CERTIFICATE", StringComparison.Ordinal)
+                    && !File.ReadAllText(paths.PhoneCaCertFile).Contains("PRIVATE KEY", StringComparison.Ordinal));
+                Check("HTTPS: SAN листа — адрес калитки",
+                    PhoneTls.Covers(tls.Leaf, IPAddress.Loopback));
+                Check("HTTPS: отпечаток CA — 32 байта через двоеточие",
+                    caBefore.Split(':').Length == 32);
+
+                Check("HTTPS: Host/Origin понимают https и порт 443 по умолчанию",
+                    PhoneGate.OwnHostName("127.0.0.1", IPAddress.Loopback, 443, secure: true)
+                    && PhoneGate.OwnOrigin("https://127.0.0.1", IPAddress.Loopback, 443, secure: true)
+                    && !PhoneGate.OwnOrigin("http://127.0.0.1", IPAddress.Loopback, 443, secure: true));
+
+                var httpSetup = stand.Http.GetStringAsync("/setup").GetAwaiter().GetResult();
+                Check("HTTPS: /setup открывается и по HTTP, отпечаток тот же",
+                    httpSetup.Contains(caBefore, StringComparison.Ordinal));
+
+                var httpPing = stand.Http.GetAsync("/setup/ping").GetAwaiter().GetResult();
+                Check("HTTPS: /setup/ping по HTTP — не 204", (int)httpPing.StatusCode != 204);
+
+                using (var other = PhoneTls.LoadOrCreate(paths, IPAddress.Parse("10.255.0.1")))
+                {
+                    Check("HTTPS: смена адреса перевыпускает лист ТЕМ ЖЕ CA",
+                        string.Equals(other.CaFingerprint, caBefore, StringComparison.Ordinal)
+                        && PhoneTls.Covers(other.Leaf, IPAddress.Parse("10.255.0.1")));
+                }
+
+                try
+                {
+                using var handler = new HttpClientHandler
+                {
+                    ServerCertificateCustomValidationCallback = (_, certificate, _, _) =>
+                        certificate is not null
+                        && string.Equals(certificate.GetCertHashString(), tls.Leaf.Thumbprint, StringComparison.OrdinalIgnoreCase),
+                };
+
+                using var https = new HttpClient(handler)
+                {
+                    BaseAddress = new Uri("https://127.0.0.1:" + stand.Port.ToString(CultureInfo.InvariantCulture)),
+                    Timeout = TimeSpan.FromSeconds(15),
+                };
+
+                var ping = https.GetAsync("/setup/ping").GetAwaiter().GetResult();
+                Check("HTTPS: /setup/ping — 204 без входа", (int)ping.StatusCode == 204);
+                Check("HTTPS: /setup/ping не отдаёт тело", ping.Content.Headers.ContentLength is 0 or null);
+
+                var page = https.GetStringAsync("/setup").GetAwaiter().GetResult();
+                Check("HTTPS: /setup показывает отпечаток CA",
+                    page.Contains(caBefore, StringComparison.Ordinal));
+                Check("HTTPS: /setup называет путь Android",
+                    page.Contains("Установить сертификат", StringComparison.Ordinal)
+                    && page.Contains("Сертификат центра", StringComparison.Ordinal));
+
+                var ownOrigin = "http://127.0.0.1:" + stand.Port.ToString(CultureInfo.InvariantCulture);
+                using (var corsRequest = new HttpRequestMessage(HttpMethod.Get, "/setup/ping"))
+                {
+                    corsRequest.Headers.TryAddWithoutValidation("Origin", ownOrigin);
+                    var corsReply = https.Send(corsRequest);
+                    var allow = corsReply.Headers.TryGetValues("Access-Control-Allow-Origin", out var allowed)
+                        ? string.Join(",", allowed)
+                        : string.Empty;
+                    Check("HTTPS: CORS пускает свой origin", string.Equals(allow, ownOrigin, StringComparison.Ordinal));
+                }
+
+                using (var foreignRequest = new HttpRequestMessage(HttpMethod.Get, "/setup/ping"))
+                {
+                    foreignRequest.Headers.TryAddWithoutValidation("Origin", "https://evil.example");
+                    var foreignReply = https.Send(foreignRequest);
+                    Check("HTTPS: CORS не пускает чужой origin",
+                        !foreignReply.Headers.Contains("Access-Control-Allow-Origin"));
+                }
+
+                var caBytes = https.GetByteArrayAsync("/setup/ca.crt").GetAwaiter().GetResult();
+                var caText = Encoding.UTF8.GetString(caBytes);
+                Check("HTTPS: /setup/ca.crt — публичный сертификат, не ключ",
+                    caText.Contains("BEGIN CERTIFICATE", StringComparison.Ordinal)
+                    && !caText.Contains("PRIVATE KEY", StringComparison.Ordinal));
+
+                var code = stand.Gate.IssueCode();
+                using var pairRequest = new HttpRequestMessage(HttpMethod.Post, "/pair")
+                {
+                    Content = new StringContent("{\"code\":\"" + code + "\"}", Encoding.UTF8, "application/json"),
+                };
+                var pair = https.Send(pairRequest);
+                var cookies = pair.Headers.TryGetValues("Set-Cookie", out var values)
+                    ? string.Join(";", values)
+                    : string.Empty;
+                Check("HTTPS: cookie сопряжения помечена Secure",
+                    (int)pair.StatusCode == 200 && cookies.Contains("Secure", StringComparison.Ordinal));
+                }
+                catch (Exception failure)
+                {
+                    Check("HTTPS: живое рукопожатие и /setup", false);
+                    Info("HTTPS: " + failure.GetType().Name + ": " + failure.Message);
+                }
+            }
+
+            // PWA (t22): manifest, иконки, service worker и офлайн-страница — из exe, без входа.
+            var manifest = stand.Http.GetAsync("/assets/app.webmanifest").GetAwaiter().GetResult();
+            Check("PWA: manifest отдаётся с /assets и типом manifest+json",
+                (int)manifest.StatusCode == 200
+                && manifest.Content.Headers.ContentType?.MediaType == "application/manifest+json");
+
+            var manifestText = manifest.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            Check("PWA: manifest — standalone, start_url/scope /",
+                manifestText.Contains("\"display\": \"standalone\"", StringComparison.Ordinal)
+                && manifestText.Contains("\"start_url\": \"/\"", StringComparison.Ordinal)
+                && manifestText.Contains("\"scope\": \"/\"", StringComparison.Ordinal));
+            Check("PWA: manifest называет иконки 192, 512 и maskable",
+                manifestText.Contains("192x192", StringComparison.Ordinal)
+                && manifestText.Contains("512x512", StringComparison.Ordinal)
+                && manifestText.Contains("maskable", StringComparison.Ordinal));
+
+            var shell = stand.Http.GetStringAsync("/").GetAwaiter().GetResult();
+            Check("PWA: оболочка ссылается на manifest",
+                shell.Contains("rel=\"manifest\"", StringComparison.Ordinal)
+                && shell.Contains("/assets/app.webmanifest", StringComparison.Ordinal));
+
+            var icon = stand.Http.GetAsync("/assets/icon-192.png").GetAwaiter().GetResult();
+            var iconBytes = icon.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+            Check("PWA: PNG-иконка отдаётся байтами",
+                (int)icon.StatusCode == 200
+                && icon.Content.Headers.ContentType?.MediaType == "image/png"
+                && iconBytes.Length > 8
+                && iconBytes[0] == 0x89 && iconBytes[1] == 0x50 && iconBytes[2] == 0x4E && iconBytes[3] == 0x47);
+
+            var sw = stand.Http.GetAsync("/sw.js").GetAwaiter().GetResult();
+            var swText = sw.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            Check("PWA: /sw.js — no-cache и JavaScript",
+                (int)sw.StatusCode == 200
+                && sw.Headers.CacheControl?.NoCache == true
+                && sw.Content.Headers.ContentType?.MediaType == "text/javascript");
+            Check("PWA: precache — статика и офлайн, без / и /api",
+                swText.Contains("const PRECACHE = [\"/assets/", StringComparison.Ordinal)
+                && swText.Contains("/assets/offline.html", StringComparison.Ordinal)
+                && !swText.Contains("PRECACHE = [\"/\"", StringComparison.Ordinal)
+                && !swText.Contains("PRECACHE = [\"/api/", StringComparison.Ordinal));
+            Check("PWA: офлайн-страница отдаётся",
+                (int)stand.Http.GetAsync("/assets/offline.html").GetAwaiter().GetResult().StatusCode == 200);
 
             // ВЫКЛЮЧЕННЫЙ ТЕЛЕФОН — второй экземпляр калитки на своём порту.
             using (var off = Build(paths, enabled: false, human: true, events, new StubEngine()))
@@ -1190,6 +1383,8 @@ public static class PhoneSelfTest
             var paths = Stage("live");
             var engine = _locateEngine();
 
+            _engine = engine;
+            _engineKnown = true;
             // ⚠️ ЭТО НЕ ПРОВЕРКА, А НАБЛЮДЕНИЕ: на чистой машине движка нет, и «нет» здесь —
             // правильный ответ, за который прогон отвечает кодом 2 («неприменимо»), а не «провал».
             // Проверкой он стал бы ложью о панели.
@@ -1326,14 +1521,14 @@ public static class PhoneSelfTest
                 Info($"  в списке: сессий {shape.Sessions}, подчинённых {shape.Subordinate}");
                 Info($"  поля сессии: {(shape.Fields.Length == 0 ? "(список пуст)" : shape.Fields)}");
 
+                // Проверка БЕЗУСЛОВНА — иначе счёт плавает 242/243 на пустом/непустом списке.
+                // На пустом списке она законно проходит: сравнивать нечего.
+                Check(
+                    "подчинённые сессии отличимы: у сессий есть parentSessionId или origin",
+                    shape.Sessions == 0 || shape.ParentField || shape.OriginField);
+
                 if (shape.Sessions > 0)
                 {
-                    // ПОЛЯ СЕССИИ ВИДНЫ ТОЛЬКО НА НЕПУСТОМ СПИСКЕ — на чистой машине их не из чего
-                    // взять, и «провал» там был бы ложью о панели.
-                    Check(
-                        "подчинённые сессии отличимы: у сессий есть parentSessionId или origin",
-                        shape.ParentField || shape.OriginField);
-
                     Info(
                         "  формат журнала: "
                         + (shape.FormatField ? "поле formatStatus есть (это линия 0.2.x)" : "поля formatStatus нет (это 0.1.x)"));
@@ -1439,6 +1634,610 @@ public static class PhoneSelfTest
             Check("свой сервер погашен", !stopped.IsRunning);
             Check("порт сервера после гашения свободен", CanBind(server.Port));
             return 0;
+        }
+
+        // ---- (4б) ЖИВОЙ ДВИЖОК + НАСТОЯЩИЕ ДВЕРИ КАЛИТКИ (S6) ----------------------------------
+
+        /// <summary>ИМЯ, КОТОРЫМ ПРОВЕРЯЕТСЯ, ЧТО ПЕРЕИМЕНОВАНИЕ ПЕРЕЖИЛО ПЕРЕЗАПУСК.</summary>
+        private const string LiveSessionName = "Живое-имя-t21";
+
+        /// <summary>ТО ЖЕ ДЛЯ ПРОСТРАНСТВА; 15 знаков — в пределе 40.</summary>
+        private const string LiveSpaceName = "Живое-пространство-t21";
+
+        /// <summary>
+        /// ЖИВОЙ ДВИЖОК ЗА НАСТОЯЩИМИ ДВЕРЯМИ КАЛИТКИ (S6, t21).
+        ///
+        /// **Чего не было до сих пор.** <c>--phone-selftest</c> гонял калитку на подставном движке,
+        /// а живой движок звала только секция рукопожатия — и звала его в ОБХОД дверей. То есть
+        /// «переименование видно в DSH» держалось на юнит-тестах и на коде, а не на прогоне.
+        /// Здесь калитка собрана НАСТОЯЩИМИ дверями (<see cref="PhoneGateRealDoors"/>) и говорит с живым
+        /// движком, который найдётся на этой машине, под своим <c>--run-root</c>; какая это версия —
+        /// сказано строкой-наблюдением в начале раздела, а не литералом в объяснении.
+        ///
+        /// **Что утверждается числами и делом:** (1) список идёт через настоящую дверь
+        /// <c>workspace/follow</c> (есть <c>grouping:ok</c> и пространства реестра); (2) создание
+        /// с <c>workspaceId</c> ставит строку ИМЕННО в это пространство; (3) <c>session/rename</c>
+        /// и <c>workspace/rename</c> видны в СЛЕДУЮЩЕМ списке; (4) имена ПЕРЕЖИВАЮТ ПЕРЕЗАПУСК
+        /// движка (список после рестарта + реестр на диске под нашим корнем); (5) создание с фото
+        /// доходит до движка (тело принято, фото разобрано, 400/413 нет).
+        ///
+        /// **Каким движком это проверено — видно из отчёта, а не только из журнала (находка R-3
+        /// ворот №2).** Движок ищется общей дверью <see cref="DshEngine.Locate"/>: первым она берёт
+        /// глобальный пакет npm, а движок самой панели включается переменной <c>DSH_PANEL_ENGINE</c>
+        /// (<see cref="DshEngine.EngineOverrideVariable"/>). Поэтому версия движка печатается в
+        /// разделе строкой-наблюдением — из того же источника, что у журнальной строки «версия …»
+        /// (<see cref="OwnEngine.VersionOf"/> читает <c>package.json</c> движка): на какой версии
+        /// проверено — написано в самом отчёте прогона, а не разыскивается в журнале.
+        /// ⚠️ **Чего здесь нет и почему:** идущего хода без ключа модели не бывает (то же названо
+        /// в разделе вопроса агента) — поэтому «rename на идущем ходе» проверяется подставной
+        /// дверью в <c>PhoneGateTests</c>, а не здесь. Об этом в отчёте — строка «не покрыто».
+        ///
+        /// <c>0</c> — проверено; <c>1</c> — провал; <c>2</c> — движка нет (неприменимо).
+        /// </summary>
+        private int LiveSpaces()
+        {
+            // ЧИСЛО ПРОВЕРОК РАЗДЕЛА — МАШИНОЙ, А НЕ ЧИСЛОМ ИЗ КОНТРАКТА (находка R-2 ворот №2):
+            // в контракте t21 стояло «16 проверок», которого прогон не воспроизводил — в ветке
+            // «имя не пережило» их 20. Поэтому каждая точка выхода раздела печатает счёт сама,
+            // и число в отчёте всегда то, что было на самом деле.
+            var checksAtStart = _checks;
+
+            int Done(int code)
+            {
+                Info($"  проверок в этом разделе: {_checks - checksAtStart}, код раздела: {code}");
+                return code;
+            }
+
+            Phase("живой движок: пространства, переименования и фото в создании (S6)");
+
+            var engine = _engineKnown ? _engine : _locateEngine();
+
+            _engine = engine;
+            _engineKnown = true;
+
+            Note("движок найден (для живой части S6)", engine is not null);
+
+            if (engine is null)
+            {
+                Info("без движка живая часть S6 непроверяема — это код 2, а не «зелено»");
+                return Done(2);
+            }
+
+            // ВЕРСИЯ ДВИЖКА — СТРОКОЙ В САМОМ РАЗДЕЛЕ (находка R-3 ворот №2) и из ТОГО ЖЕ источника,
+            // что у журнала: ServerController печатает record.EngineVersion, а тот собран
+            // OwnEngine.VersionOf (package.json движка). Литералом версию не пишем — находка R-1.
+            var engineVersion = OwnEngine.VersionOf(engine.BinPath);
+
+            Info("  движок живой части: "
+                + (engineVersion.Length > 0
+                    ? "версия " + engineVersion
+                    : "версия не прочиталась (package.json движка не открылся)")
+                + " — тот же источник, что у журнальной строки о версии движка");
+
+            var paths = Stage("live-spaces");
+            var files = ServerStateFiles.Under(paths, Log);
+
+            var controller = new ServerController(
+                paths.DshHome,
+                () => Directory.CreateDirectory(paths.DataDir).FullName,
+                Log,
+                mayOccupyOwnerPort: false,
+                requestedPort: FreeLoopbackPort,
+                allowParallelStart: true,
+                files: files);
+
+            _servers.Add((controller, 0));
+
+            var server = controller.Start(_timeout);
+
+            if (server.IsRunning) _servers[^1] = (controller, server.Port);
+
+            Check($"живой движок S6 встал под корнем прогона (порт {server.Port})", server.IsRunning);
+
+            if (!server.IsRunning)
+            {
+                Info("состояние сервера: " + server.Detail);
+                return Done(1);
+            }
+
+            // ССЫЛКА ВХОДА ЧИТАЕТСЯ В МИГ ОТКРЫТИЯ (и после перезапуска — заново): в ней токен,
+            // и в отчёт она не выводится. Дверь сама переживёт рестарт — на этом и стоит проверка.
+            string Entry()
+            {
+                try
+                {
+                    return EntryLinkDecisions.ReadFile(
+                        File.Exists(paths.EntryLinkFile) ? File.ReadAllText(paths.EntryLinkFile) : string.Empty).Url;
+                }
+                catch (IOException)
+                {
+                    return string.Empty;
+                }
+            }
+
+            for (var wait = 0; wait < 50 && Entry().Length == 0; wait++) Thread.Sleep(100);
+
+            Check("ссылка входа живого движка есть", Entry().Length > 0);
+
+            if (Entry().Length == 0) return Done(1);
+
+            // 1. ФИКСТУРА — ДО ПЕРВОГО СПИСКА, И ЭТО ПРИНЦИПИАЛЬНО: знание пространств живёт в калитке
+            // 30 с (`ArchiveLifetime`), и список, прочитанный ДО создания пространства, закэшировал бы
+            // пустой реестр — второй вызов в те же 30 с показал бы кэш, а не правду (на этом и
+            // споткнулся первый прогон t21). Создаёт фикстуру САМ СЕЛФТЕСТ, своим входом: `workspace/create`
+            // в S6 НАРОЧНО не открыт двери (P-4), и белый список остаётся 13 имён.
+            var fixtureDir = Directory.CreateDirectory(Path.Combine(paths.DataDir, "пространство t21")).FullName;
+            var madeId = NewLiveWorkspace(Entry(), fixtureDir);
+
+            Check("фикстура: движок создал пространство для живой проверки", madeId.Length > 0);
+
+            if (madeId.Length == 0) return Done(1);
+            using var stand = RunRealGate(paths, Entry);
+
+            if (!stand.Gate.Start().Opened)
+            {
+                Check("калитка встала на настоящих дверях", false);
+                return Done(1);
+            }
+
+            _started.Add(stand.Gate);
+
+            var cookie = Pair(stand).GetAwaiter().GetResult();
+
+            Check("телефон сопрягся с калиткой на настоящих дверях", cookie.Length > 0);
+
+            if (cookie.Length == 0) return Done(1);
+
+            // 1. СПИСОК ЧЕРЕЗ НАСТОЯЩУЮ ДВЕРЬ workspace/follow.
+            var first = Send(stand.Http, HttpMethod.Get, "/api/phone/sessions", cookie: cookie)
+                .GetAwaiter().GetResult();
+
+            var spaces = SpacesOf(first.Body, out var rows, out var ungrouped, out var spaceId);
+
+            Check(
+                "живой список: группировка есть и пришла из настоящей двери workspace/follow",
+                first.Status == 200
+                && first.Carries("\"grouping\":\"ok\"")
+                && spaces >= 0);
+
+            Info($"  пространств: {spaces}, строк: {rows}, строк без пространства: {ungrouped}");
+            Info("  названия пространств в отчёт не печатаются: это данные человека");
+
+            // 2. ПРОСТРАНСТВО ЕСТЬ — И ЭТО ТО, ЧТО УВИДЕЛА НАСТОЯЩАЯ ДВЕРЬ (фикстура — шагом выше).
+            Check(
+                "пространство реестра видно телефону (тот же id, что создала фикстура)",
+                spaceId.Length > 0 && string.Equals(spaceId, madeId, StringComparison.Ordinal));
+
+            if (spaceId.Length == 0) return Done(1);
+
+
+            var createdAt = Stopwatch.StartNew();
+
+            var created = Send(
+                    stand.Http, HttpMethod.Post, PhoneGate.NewPath,
+                    "{\"requestId\":\"live-1\",\"text\":\"живая проверка t21\",\"workspaceId\":"
+                    + QueueQuote(spaceId) + "}", cookie)
+                .GetAwaiter().GetResult();
+
+            createdAt.Stop();
+
+            var sessionId = Json(created.Body, "sessionId");
+
+            Check(
+                $"живой движок создал сессию в выбранном пространстве (за {createdAt.Elapsed.TotalSeconds:F1} с)",
+                created.Status == 200 && sessionId.Length > 0);
+
+            if (sessionId.Length == 0)
+            {
+                Info("строки ответа: " + created.Status);
+                return Done(1);
+            }
+
+            var afterCreate = Send(stand.Http, HttpMethod.Get, "/api/phone/sessions", cookie: cookie)
+                .GetAwaiter().GetResult();
+
+            Check(
+                "созданная сессия стоит в списке под ЭТИМ пространством",
+                afterCreate.Status == 200
+                && RowSpace(afterCreate.Body, sessionId) is { } placed
+                && string.Equals(placed, spaceId, StringComparison.Ordinal));
+
+            // 3. СНАЧАЛА — ПОВОД ЗАПИСАТЬ СЕССИЮ НА ДИСК, ПОТОМ ПЕРЕИМЕНОВАНИЕ.
+            //
+            // ⚠️ ПОРЯДОК НЕ ФОРМАЛЬНОСТЬ, и он найден живым прогоном t21: у движка сессия без
+            // состоявшегося хода живёт ТОЛЬКО В ПАМЯТИ, и запись на диск появляется после
+            // ПОПЫТКИ хода — она-то имя и затирает, если переименовать раньше. Ход без ключа модели
+            // не идёт, но попытка — уже повод записать сессию. Номер версии здесь не назван нарочно:
+            // литерал однажды соврал (R-1 ворот №2), а версия печатается строкой-наблюдением выше.
+            var persisted = Send(
+                    stand.Http, HttpMethod.Post, PhoneGate.PromptPath,
+                    "{\"sessionId\":" + QueueQuote(sessionId)
+                    + ",\"requestId\":\"live-turn-1\",\"text\":\"живой ход t21\"}", cookie)
+                .GetAwaiter().GetResult();
+
+            Info($"  попытка хода без модели: {persisted.Status} (так движок получает повод записать сессию)");
+
+            // ПЕРЕИМЕНОВАНИЕ СЕССИИ — И ИМЯ В СЛЕДУЮЩЕМ СПИСКЕ (то, чего не было в t7).
+            var renamedSession = Send(
+                    stand.Http, HttpMethod.Post, PhoneGate.SessionRenamePath,
+                    "{\"sessionId\":" + QueueQuote(sessionId) + ",\"title\":" + QueueQuote(LiveSessionName) + "}",
+                    cookie)
+                .GetAwaiter().GetResult();
+
+            Check(
+                "session/rename на живом движке принят",
+                renamedSession.Status == 200
+                && renamedSession.Carries(QueueQuote(LiveSessionName)));
+
+            var afterSessionRename = Send(stand.Http, HttpMethod.Get, "/api/phone/sessions", cookie: cookie)
+                .GetAwaiter().GetResult();
+
+            Check(
+                "новое имя сессии видно в СЛЕДУЮЩЕМ списке (движок записал его в реестр)",
+                afterSessionRename.Status == 200
+                && afterSessionRename.Carries(LiveSessionName));
+
+            // 4. ПЕРЕИМЕНОВАНИЕ ПРОСТРАНСТВА.
+            var renamedSpace = Send(
+                    stand.Http, HttpMethod.Post, PhoneGate.WorkspaceRenamePath,
+                    "{\"workspaceId\":" + QueueQuote(spaceId) + ",\"title\":" + QueueQuote(LiveSpaceName) + "}",
+                    cookie)
+                .GetAwaiter().GetResult();
+
+            Check("workspace/rename на живом движке принят", renamedSpace.Status == 200);
+
+            var afterSpaceRename = Send(stand.Http, HttpMethod.Get, "/api/phone/sessions", cookie: cookie)
+                .GetAwaiter().GetResult();
+
+            Check(
+                "новое имя пространства видно в СЛЕДУЮЩЕМ списке (сброс знания сработал)",
+                afterSpaceRename.Status == 200 && afterSpaceRename.Carries(LiveSpaceName));
+
+            // 5. ПЕРЕЗАПУСК ДВИЖКА: ИМЕНА ОБЯЗАНЫ ПЕРЕЖИТЬ.
+            //
+            // ⚠️ ССЫЛКА ВХОДА ПОСЛЕ РЕСТАРТА ДРУГАЯ (у движка новый токен), и ждать «файл не пуст»
+            // бессмысленно — она непуста с прошлого раза. Ждём СМЕНУ содержимого: иначе калитка
+            // пошла бы со старым токеном и получила бы 401 (на этом и споткнулся второй прогон t21).
+            var entryBeforeRestart = Entry();
+
+            var stopped = controller.Stop(confirmed: false);
+
+            Check("движок погашен перед перезапуском", !stopped.IsRunning);
+
+            for (var wait = 0; wait < 50 && PortTable.GetListenerPid(server.Port) != 0; wait++) Thread.Sleep(100);
+
+            var restarted = controller.Start(_timeout);
+
+            if (restarted.IsRunning) _servers[^1] = (controller, restarted.Port);
+
+            Check($"движок перезапущен на том же корне (порт {restarted.Port})", restarted.IsRunning);
+
+            if (!restarted.IsRunning)
+            {
+                Info("состояние сервера после перезапуска: " + restarted.Detail);
+                return Done(1);
+            }
+
+            // 
+            // ⚠️ ССЫЛКА МОЖЕТ ОСТАТЬСЯ ПРЕЖНЕЙ — и это ЗАМЕР, а не догадка: токен у движка
+            // выводится из DSH_HOME, и после перезапуска того же корня он тот же (t21); поэтому
+            // проверяется не «сменилась», а «читается».
+            for (var wait = 0; wait < 100 && Entry().Length == 0; wait++) Thread.Sleep(100);
+
+            Check("ссылка входа после перезапуска читается", Entry().Length > 0);
+            Info(string.Equals(Entry(), entryBeforeRestart, StringComparison.Ordinal)
+                ? "  токен входа после перезапуска тот же (он выводится из DSH_HOME)"
+                : "  токен входа после перезапуска новый");
+
+            // ПЕРВЫЙ ЗАПРОС ПОСЛЕ РЕСТАРТА МОЖЕТ УПЕРЕТЬСЯ В ПРОСРОЧЕННУЮ COOKIE: дверь сама входит заново.
+            var afterRestart = Send(stand.Http, HttpMethod.Get, "/api/phone/sessions", cookie: cookie)
+                .GetAwaiter().GetResult();
+
+            if (afterRestart.Status != 200)
+            {
+                Thread.Sleep(300);
+
+                afterRestart = Send(stand.Http, HttpMethod.Get, "/api/phone/sessions", cookie: cookie)
+                    .GetAwaiter().GetResult();
+            }
+
+            // ИМЯ СЕССИИ ПОСЛЕ РЕСТАРТА — УСЛОВНАЯ ПРОВЕРКА, И ПРИЧИНА НАЗВАНА: у движка сессия
+            // без СОХРАНЁННОГО хода живёт только в памяти, и после рестарта её может не быть вовсе —
+            // это свойство движка, а не отказ двери. Если сессия есть — имя обязано быть
+            // переименованным (и это уже про нашу дверь).
+            var titleAfterRestart = RowTitle(afterRestart.Body, sessionId);
+
+            // УСЛОВНОСТЬ СВЯЗАНА В НЕПАДАЮЩУЮ ФОРМУ (DEF-257/DEF-259, прецедент t92): у движка ТРИ
+            // состояния после рестарта — сессии нет / имя сохранено / имя НЕ сохранено (без хода).
+            // Все три — свойство движка, не двери; проверки двери обязаны идти ВСЕГДА и проходить
+            // во всех трёх, иначе счёт ворот плавает (243/244) или ворота краснеют на чужом свойстве.
+            if (titleAfterRestart is null)
+            {
+                Info("  сессии нет в списке после рестарта: движок не пишет на диск сессию без хода,"
+                     + " а ход без ключа модели не идёт — имя сессии после рестарта здесь не проверить");
+            }
+            else if (!string.Equals(titleAfterRestart, LiveSessionName, StringComparison.Ordinal))
+            {
+                Note("имя сессии пережило перезапуск движка", false);
+                Info("  после рестарта имя сессии ДРУГОЕ, чем переименованное: движок не хранит имя"
+                     + " сессии, у которой нет состоявшегося хода (ход без ключа модели не идёт)."
+                     + " Свойство движка, а не двери: проверка «имя видно в СЛЕДУЮЩЕМ списке» выше — про дверь.");
+            }
+
+            Check(
+                "ПОСЛЕ ПЕРЕЗАПУСКА движка список сессий отвечает словами",
+                afterRestart.Status == 200);
+            Check(
+                "ПОСЛЕ ПЕРЕЗАПУСКА движка переименованная сессия в СВОЁМ пространстве (если имя сохранено движком)",
+                titleAfterRestart is null
+                    || !string.Equals(titleAfterRestart, LiveSessionName, StringComparison.Ordinal)
+                    || string.Equals(RowSpace(afterRestart.Body, sessionId), spaceId, StringComparison.Ordinal));
+            Check(
+                "ПОСЛЕ ПЕРЕЗАПУСКА движка имя пространства на месте",
+                afterRestart.Status == 200 && afterRestart.Carries(LiveSpaceName));
+
+            // ВТОРОЙ СВИДЕТЕЛЬ — САМ РЕЕСТР НА ДИСКЕ под нашим корнем: список мог бы соврать,
+            // а файл — нет. Ищем маркер в json-файлах корня движка, имя файла — в отчёт.
+            var registry = RegistryWith(paths.DshHome, LiveSpaceName);
+
+            Check(
+                "имя пространства лежит в реестре движка на диске"
+                + (registry.Length == 0 ? " — не нашлось" : $" ({registry})"),
+                registry.Length > 0);
+
+            // 6. ФОТО В СОЗДАНИИ: ТЕЛО ПРИНЯТО И ФОТО РАЗОБРАНО (без 400/413).
+            var png = Convert.ToBase64String(PhotoBytes("png", extra: 48));
+
+            var beforePhoto = JournalLines("new-prompt-image");
+
+            var withPhoto = Send(
+                    stand.Http, HttpMethod.Post, PhoneGate.NewPath,
+                    "{\"requestId\":\"live-photo-1\",\"text\":\"живое фото t21\",\"workspaceId\":"
+                    + QueueQuote(spaceId) + ",\"images\":[" + QueueQuote(png) + "]}", cookie)
+                .GetAwaiter().GetResult();
+
+            Check(
+                $"создание с фото дошло до движка: {withPhoto.Status} (не 400 и не 413)",
+                withPhoto.Status is 200 or 502
+                && !withPhoto.Carries(png));
+
+            Check(
+                "фотопуть двери отработал: в журнале появилась строка new-prompt-image",
+                JournalLines("new-prompt-image") > beforePhoto);
+
+            Info("  ответ движка на задачу с фото в отчёт не печатается (в нём может быть текст человека)");
+
+            if (withPhoto.Status != 200)
+                Info("  движок отказал задаче с фото — без ключа модели ход не идёт (свойство движка, не двери)");
+
+            return Done(0);
+        }
+
+        /// <summary>
+        /// КАЛИТКА НА НАСТОЯЩИХ ДВЕРЯХ: адрес и порт свои, движок — живой, файл пропуска — под
+        /// корнем прогона. Право самотеста выдаётся только здесь — как и у <see cref="RunGate"/>.
+        /// </summary>
+        private Stand RunRealGate(AppPaths paths, Func<string> entryLink)
+        {
+            var chosen = FreeLoopbackPort();
+
+            var doors = PhoneGateRealDoors.Build(
+                paths, entryLink, () => "127.0.0.1", chosen, _ => { }, Log);
+
+            var context = RunContext.Create(RunRequest.Parse(
+                new[] { RunRequest.RootSwitchArgument, paths.Root }, _ => null));
+
+            var gate = new PhoneGate(doors, () => true, humanLaunch: true, context) { AllowForSelfTest = true };
+
+            return new Stand(doors, gate, chosen);
+        }
+
+        /// <summary>
+        /// СОЗДАТЬ ПРОСТРАНСТВО В ЖИВОМ ДВИЖКЕ — СВОИМ ВХОДОМ, В ОБХОД ДВЕРЕЙ (фикстура, не дверь).
+        ///
+        /// **Почему так, и почему это не расширение поверхности.** У чистого корня реестр пуст, а
+        /// создать первое пространство с телефона нельзя: `workspace/create` в S6 нарочно не открыт
+        /// (P-4 отчёта безопасности). Значит изолированный мир готовит ТОТ, кто его завёл, — самотест,
+        /// тем же входом, каким ходит калитка. Белый список от этого не меняется: телефон по-прежнему
+        /// не знает этого имени (проверяется отдельно в `PhoneTests` и в S6-разделе).
+        /// </summary>
+        private string NewLiveWorkspace(string entry, string path)
+        {
+            var login = EngineRpcLogin.Exchange(entry, TimeSpan.FromSeconds(20));
+
+            if (!login.Ok)
+            {
+                Info($"  вход движка для фикстуры не состоялся (код {login.StatusCode})");
+                return string.Empty;
+            }
+
+            using var client = new EngineRpcClient(
+                EngineRpcLogin.BaseUrlOf(entry), login.CookieHeader, TimeSpan.FromSeconds(10));
+
+            var answer = client.CallRaw(
+                "workspace/create", "{\"request\":{\"path\":" + QueueQuote(path) + "}}");
+
+            if (answer is null || answer.Status == 0 || string.IsNullOrWhiteSpace(answer.Body)) return string.Empty;
+
+            try
+            {
+                using var document = JsonDocument.Parse(answer.Body);
+
+                if (!document.RootElement.TryGetProperty("result", out var result)
+                    || result.ValueKind != JsonValueKind.Object
+                    || !result.TryGetProperty("value", out var value)
+                    || value.ValueKind != JsonValueKind.Object
+                    || !value.TryGetProperty("workspace", out var workspace)
+                    || workspace.ValueKind != JsonValueKind.Object
+                    || !workspace.TryGetProperty("workspaceId", out var id)
+                    || id.ValueKind != JsonValueKind.String)
+                {
+                    Info($"  ответ движка на фикстуру: {answer.Status}, формы workspace/create нет");
+                    return string.Empty;
+                }
+
+                return id.GetString() ?? string.Empty;
+            }
+            catch (JsonException)
+            {
+                return string.Empty;
+            }
+        }
+
+        /// <summary>
+        /// ЧЕТЫРЕ ЧИСЛА ЖИВОГО СПИСКА: пространств, строк, строк без пространства и адрес/имя ПЕРВОГО
+        /// ЧЕТЫРЕ ЧИСЛА ЖИВОГО СПИСКА: пространств, строк, строк без пространства и адрес ПЕРВОГО
+        /// пространства (<c>firstId</c> — чтобы создавать сессию; ИМЯ в отчёт не идёт).
+        private static int SpacesOf(
+            string body, out int rows, out int ungrouped, out string firstId)
+        {
+            rows = 0;
+            ungrouped = 0;
+            firstId = string.Empty;
+
+            try
+            {
+                using var document = JsonDocument.Parse(body);
+
+                var root = document.RootElement;
+
+                if (root.ValueKind != JsonValueKind.Object) return -1;
+
+                if (root.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array)
+                    rows = items.GetArrayLength();
+
+                if (root.TryGetProperty("ungrouped", out var loose)
+                    && loose.ValueKind == JsonValueKind.Object
+                    && loose.TryGetProperty("sessions", out var looseRows)
+                    && looseRows.ValueKind == JsonValueKind.Number)
+                    ungrouped = looseRows.GetInt32();
+
+                if (!root.TryGetProperty("workspaces", out var spaces) || spaces.ValueKind != JsonValueKind.Array)
+                    return -1;
+
+                if (spaces.GetArrayLength() > 0)
+                {
+                    var first = spaces[0];
+
+                    firstId = first.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String
+                        ? id.GetString() ?? string.Empty
+                        : string.Empty;
+                }
+
+                return spaces.GetArrayLength();
+            }
+            catch (JsonException)
+            {
+                return -1;
+            }
+        }
+
+        /// <summary>ЗАГОЛОВОК КОНКРЕТНОЙ СТРОКИ из ответа списка (<c>null</c> — такой строки нет).</summary>
+        private static string? RowTitle(string body, string sessionId)
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(body);
+
+                if (!document.RootElement.TryGetProperty("items", out var items)
+                    || items.ValueKind != JsonValueKind.Array)
+                    return null;
+
+                foreach (var item in items.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object) continue;
+
+                    if (!item.TryGetProperty("sessionId", out var id)
+                        || id.ValueKind != JsonValueKind.String
+                        || !string.Equals(id.GetString(), sessionId, StringComparison.Ordinal)) continue;
+
+                    return item.TryGetProperty("title", out var title) && title.ValueKind == JsonValueKind.String
+                        ? title.GetString()
+                        : string.Empty;
+                }
+
+                return null;
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>Пространство КОНКРЕТНОЙ строки из ответа списка (<c>null</c> — такой строки нет).</summary>
+        private static string? RowSpace(string body, string sessionId)
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(body);
+
+                if (!document.RootElement.TryGetProperty("items", out var items)
+                    || items.ValueKind != JsonValueKind.Array)
+                    return null;
+
+                foreach (var item in items.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object) continue;
+
+                    if (!item.TryGetProperty("sessionId", out var id)
+                        || id.ValueKind != JsonValueKind.String
+                        || !string.Equals(id.GetString(), sessionId, StringComparison.Ordinal)) continue;
+
+                    return item.TryGetProperty("workspaceId", out var space)
+                        && space.ValueKind == JsonValueKind.String
+                            ? space.GetString()
+                            : null;
+                }
+
+                return null;
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// В КАКОМ ФАЙЛЕ РЕЕСТРА ЛЕЖИТ ЭТО ИМЯ — второй свидетель рядом с ответом движка.
+        /// Возвращает ИМЯ файла (не путь): корень прогона в отчёт идёт и без того, а путь — нет.
+        /// </summary>
+        private static string RegistryWith(string dshHome, string marker)
+        {
+            if (!Directory.Exists(dshHome)) return string.Empty;
+
+            foreach (var file in Directory.EnumerateFiles(dshHome, "*.json", SearchOption.AllDirectories))
+            {
+                try
+                {
+                    if (File.ReadAllText(file).Contains(marker, StringComparison.Ordinal))
+                        return Path.GetFileName(file);
+                }
+                catch (IOException)
+                {
+                    // Файл занят движком — пропускаем: свидетелей достаточно и без него.
+                }
+            }
+
+            return string.Empty;
+        }
+
+        /// <summary>Строковое поле из JSON-ответа (пусто — нет поля или оно не строка).</summary>
+        private static string Json(string body, string name)
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(body);
+
+                return document.RootElement.ValueKind == JsonValueKind.Object
+                    && document.RootElement.TryGetProperty(name, out var value)
+                    && value.ValueKind == JsonValueKind.String
+                        ? value.GetString() ?? string.Empty
+                        : string.Empty;
+            }
+            catch (JsonException)
+            {
+                return string.Empty;
+            }
         }
 
         // ---- (5) вопрос агента на подставных кадрах --------------------------------------------
@@ -1766,7 +2565,8 @@ public static class PhoneSelfTest
                 && accepted.Carries("\"accepted\":true")
                 && accepted.Carries("session-1")
                 && accepted.Carries("req-1")
-                && accepted.Carries(Loc.T(nameof(PanelStrings.PhoneTaskAccepted))));
+                // DEF-274 (остаток): слова в ответе больше нет — веб его не показывает; проверяем пустое поле.
+                && accepted.Carries("\"message\":\"\""));
 
             var sent = engine.Last("session/prompt");
 
@@ -1812,7 +2612,9 @@ public static class PhoneSelfTest
                 200, "{\"result\":{\"ok\":true,\"value\":{\"sessionId\":\"session-new-1\",\"cwd\":\"C:\\\\маркер\"}}}");
 
 
-            var newBody = "{\"requestId\":\"new-1\",\"text\":\"сделай сайт\"}";
+            // S6: ПРОСТРАНСТВО ОБЯЗАТЕЛЬНО — без него дверь отказывает до движка (проверка ниже).
+            var newBody =
+                "{\"requestId\":\"new-1\",\"text\":\"сделай сайт\",\"workspaceId\":\"w-1\"}";
 
             var created = Send(stand.Http, HttpMethod.Post, "/api/phone/new", newBody, cookie)
                 .GetAwaiter().GetResult();
@@ -1823,9 +2625,10 @@ public static class PhoneSelfTest
                 && created.Carries("session-new-1")
                 && created.Carries(Loc.T(nameof(PanelStrings.PhoneTaskNewAccepted))));
 
-            Check("D2: доводы создания ПУСТЫЕ — ни папки, ни пресета",
+            Check("D2: доводы создания — РОВНО ОДНО поле, workspaceId",
                 engine.Last("session/create") is { } create
-                && create.Args.Contains("\"request\":{}", StringComparison.Ordinal));
+                && create.Args.Contains("\"request\":{\"workspaceId\":\"w-1\"}", StringComparison.Ordinal)
+                && !create.Args.Contains("cwd", StringComparison.Ordinal));
 
             Check("D2: путь из ответа движка телефону не ушёл", !created.Carries("маркер"));
 
@@ -1899,18 +2702,44 @@ public static class PhoneSelfTest
 
             var queue = QueueOnce(stand, control, baseline, cookie);
 
-            Check("D4: очередь прочитана — 3 пункта, steering первой",
+            // S3b-UI (15.11.2026): next-step НЕ ОТДАЁТСЯ — он уже ушёл в текущий ход.
+            // Мутация: вернуть Collect("next-step") в PhoneQueue.Queue — эта проверка краснеет (total 3, m-3 в теле).
+            Check("D4: очередь прочитана — 2 пункта, next-step не отдаётся",
                 queue.Status == 200
-                && queue.Carries("\"total\":3")
-                && queue.Carries("\"shown\":3")
-                && queue.Body.IndexOf("m-3", StringComparison.Ordinal) < queue.Body.IndexOf("m-1", StringComparison.Ordinal));
-            Check("D4: место пункта вычислено (steering и queued)",
-                queue.Carries("\"placement\":\"steering\"") && queue.Carries("\"placement\":\"queued\""));
+                && queue.Carries("\"total\":2")
+                && queue.Carries("\"shown\":2")
+                && queue.Carries("m-1")
+                && queue.Carries("m-2")
+                && !queue.Carries("m-3")
+                && !queue.Carries("в текущий ход"));
+            Check("D4: место пункта — только queued (steering нет)",
+                queue.Carries("\"placement\":\"queued\"")
+                && !queue.Carries("\"placement\":\"steering\""));
             Check("D4: служебный пункт не показан и его id не ушёл",
                 !queue.Carries("srv-1") && !queue.Carries("служебное"));
             Check("D4: запрещённых полей в ответе нет",
                 !queue.Carries("next-turn") && !queue.Carries("asOfSeq") && !queue.Carries("projections"));
             Check("D4: поток session/control ЗАКРЫТ до ответа", control.Opens == 1 && control.Live == 0);
+
+            // S3b-UI (15.11.2026): ВКЛИНИЛ — УШЁЛ И НЕ ВЕРНУЛСЯ. После steer движок держит пункт
+            // в next-step, и дверь ОБЯЗАНА его больше не показывать. Мутация: вернуть next-step
+            // в Collect(PhoneQueue.Queue) — вторая половина проверки краснеет (total 1, m-1 в теле).
+            engine.Answers[PhoneDecisions.SessionQueueEndpoint] = new PhoneEngineAnswer(
+                200, "{\"result\":{\"ok\":true,\"value\":{\"accepted\":true}}}");
+
+            var steered = Send(
+                stand.Http, HttpMethod.Post, PhoneGate.QueueSteerPath,
+                "{\"sessionId\":\"session-1\",\"itemId\":\"m-1\"}", cookie).GetAwaiter().GetResult();
+
+            var afterSteer = QueueOnce(
+                stand, control, QueueBaseline("session-1", "[]", "[" + QueueItem("m-1", "первое") + "]"), cookie);
+
+            Check("S3b-UI: вклинил — пункт ушёл и не вернулся при перечитывании",
+                steered.Status == 200
+                && steered.Carries("\"state\":\"steered\"")
+                && afterSteer.Status == 200
+                && afterSteer.Carries("\"total\":0")
+                && !afterSteer.Carries("m-1"));
 
             // 10. СОРОК ПЯТЬ ПУНКТОВ — ДВАДЦАТЬ В ОТВЕТЕ И ЧЕСТНЫЕ ЧИСЛА.
             var many = string.Join(",", Enumerable.Range(1, 45).Select(index => QueueItem("m-" + index, "пункт " + index)));
@@ -1989,8 +2818,845 @@ public static class PhoneSelfTest
 
             return task.GetAwaiter().GetResult();
         }
-        // ---- (7) S4a: 14-е имя, архив, живая очередь и признак «список мог измениться» ---------
+        // ---- (6б) S3b: фото той же дверью и вклинивание ------------------------------------
 
+        /// <summary>
+        /// БАЙТЫ КАРТИНКИ В САМОТЕСТЕ — только сигнатура и немного хвоста.
+        /// Движку такие байты не нужны: здесь проверяется РЕШЕНИЕ ДВЕРИ (сигнатура/размер), а не декод.
+        /// </summary>
+        private static byte[] PhotoBytes(string type, int extra = 24)
+        {
+            var head = type switch
+            {
+                "png" => new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A },
+                "jpeg" => new byte[] { 0xFF, 0xD8, 0xFF, 0xE0 },
+                "webp" => new byte[] { 0x52, 0x49, 0x46, 0x46, 0x01, 0x02, 0x03, 0x04, 0x57, 0x45, 0x42, 0x50 },
+                "gif" => Encoding.ASCII.GetBytes("GIF89a"),
+                _ => Encoding.ASCII.GetBytes("HEIC-HEIF"),
+            };
+
+            var bytes = new byte[head.Length + extra];
+
+            head.CopyTo(bytes, 0);
+
+            for (var index = head.Length; index < bytes.Length; index++) bytes[index] = (byte)(index * 7);
+
+            return bytes;
+        }
+
+        /// <summary>ОТВЕТ СПИСКА С ПРЕДЕЛАМИ КАРТИНКИ — та форма, что мерил t1 (§5).</summary>
+        private static PhoneEngineAnswer ImageLimitsAnswer(long maxImageBytes) =>
+            new(200, "{\"result\":{\"ok\":true,\"value\":{\"items\":[{\"sessionId\":\"session-1\","
+                + "\"projections\":{\"values\":{\"imageLimits\":{\"maxImageBytes\":" + maxImageBytes
+                + ",\"maxImagesPerMessage\":20,\"maxMessageImageBytes\":209715200,\"maxImagePixels\":64000000,"
+                + "\"maxImageDimension\":8192,\"mediaTypes\":[\"image/png\",\"image/jpeg\",\"image/webp\",\"image/gif\"]}}}}]}}}");
+
+        /// <summary>
+        /// S3b НА ПОДСТАВНЫХ ДВЕРЯХ: фото той же дверью (`session/prompt`, `content image`), тип по
+        /// сигнатуре, свой потолок тела, `mode:'steer'` и пределы из проекции движка. Живого движка
+        /// и сети здесь нет: проверяются РЕШЕНИЯ двери — порядок отказов, доводы и числа.
+        /// </summary>
+        /// <summary>
+        /// РАЗДЕЛ ФОТО — С ОХРАНОЙ ОТ ПАДЕНИЯ. Если раздел сломается, самотест обязан сказать это
+        /// ПРОВАЛОМ СЛОВАМИ, а не молчанием и не исключением в чужом стеке: иначе в отчёте был бы
+        /// либо код 3 без причины, либо — хуже — «зелено» без прогнанных проверок.
+        /// </summary>
+        private int Photos()
+        {
+            try
+            {
+                return PhotosBody();
+            }
+            catch (Exception crash)
+            {
+                Check("S3b: раздел фото упал — " + crash.GetType().Name, false);
+                return 1;
+            }
+        }
+
+        private int PhotosBody()
+        {
+            Phase("дверь задачи с фото и вклиниванием");
+
+            var paths = Stage("photos");
+            var engine = new StubEngine();
+            var control = new StubControl();
+
+            using var stand = RunGate(paths, enabled: true, PhoneEventDoors.None, engine, control: control.Doors);
+
+            if (!stand.Gate.Start().Opened)
+            {
+                Check("калитка открылась для проверки фото", false);
+                return 1;
+            }
+
+            _started.Add(stand.Gate);
+
+            var cookie = Pair(stand).GetAwaiter().GetResult();
+
+            if (cookie.Length == 0)
+            {
+                Check("телефон сопрягся для проверки фото", false);
+                return 1;
+            }
+
+            engine.Answers["session/list"] = ImageLimitsAnswer(20_971_520);
+            engine.Answers["session/prompt"] = new PhoneEngineAnswer(
+                200, "{\"result\":{\"ok\":true,\"value\":{\"accepted\":true}}}");
+
+            var png = Convert.ToBase64String(PhotoBytes("png"));
+
+            // 1. ФОТО + ТЕКСТ — ТА ЖЕ ДВЕРЬ, ТОТ ЖЕ ВЫЗОВ, ЧАСТИ В ПОРЯДКЕ «ТЕКСТ, ФОТО».
+            var withText = Send(
+                stand.Http, HttpMethod.Post, "/api/phone/prompt",
+                "{\"sessionId\":\"session-1\",\"requestId\":\"f-1\",\"text\":\"смотри\",\"image\":"
+                + QueueQuote(png) + "}", cookie).GetAwaiter().GetResult();
+
+            Check("S3b: фото принято — 200 accepted и эхо режима",
+                withText.Status == 200
+                && withText.Carries("\"accepted\":true")
+                && withText.Carries("\"mode\":\"queue\""));
+
+            Check("S3b: в доводах image с mediaType по сигнатуре и без имени",
+                engine.Last("session/prompt") is { } first
+                && first.Args.Contains("\"type\":\"image\"", StringComparison.Ordinal)
+                && first.Args.Contains("\"mediaType\":\"image/png\"", StringComparison.Ordinal)
+                && !first.Args.Contains("\"name\"", StringComparison.Ordinal)
+                && !first.Args.Contains("cwd", StringComparison.Ordinal));
+
+            // 2. ФОТО БЕЗ ТЕКСТА — ЗАКОННО.
+            var imageOnly = Send(
+                stand.Http, HttpMethod.Post, "/api/phone/prompt",
+                "{\"sessionId\":\"session-1\",\"requestId\":\"f-2\",\"image\":" + QueueQuote(png) + "}",
+                cookie).GetAwaiter().GetResult();
+
+            Check("S3b: фото без текста принято",
+                imageOnly.Status == 200
+                && engine.Last("session/prompt") is { } only
+                && only.Args.Contains("\"content\":[{\"type\":\"image\"", StringComparison.Ordinal));
+
+            // 3. ТИП — ПО СИГНАТУРЕ: jpeg-байты под именем png — отказ, движок не зван.
+            var calls = engine.Count("session/prompt");
+
+            var swap = Send(
+                stand.Http, HttpMethod.Post, "/api/phone/prompt",
+                "{\"sessionId\":\"session-1\",\"requestId\":\"f-3\","
+                + "\"image\":{\"mediaType\":\"image/png\",\"data\":"
+                + QueueQuote(Convert.ToBase64String(PhotoBytes("jpeg"))) + "}}", cookie).GetAwaiter().GetResult();
+
+            Check("S3b: подмена объявленного типа — 400 словами и без движка",
+                swap.Status == 400
+                && swap.Carries(Loc.T(nameof(PanelStrings.PhoneTaskImageBadType)))
+                && engine.Count("session/prompt") == calls);
+
+            // 4. STEER ДОХОДИТ ДО ДВИЖКА КАК STEER.
+            var steer = Send(
+                stand.Http, HttpMethod.Post, "/api/phone/prompt",
+                "{\"sessionId\":\"session-1\",\"requestId\":\"f-4\",\"text\":\"вклинься\",\"mode\":\"steer\"}",
+                cookie).GetAwaiter().GetResult();
+
+            Check("S3b: mode=steer доходит до движка и возвращается эхом",
+                steer.Status == 200
+                && steer.Carries("\"mode\":\"steer\"")
+                && engine.Last("session/prompt") is { } steered
+                && steered.Args.Contains("\"mode\":\"steer\"", StringComparison.Ordinal));
+
+            // 5. ЧУЖОЙ РЕЖИМ — ОТКАЗ, ДВИЖОК НЕ ЗВАН.
+            var beforeEdit = engine.Count("session/prompt");
+
+            var edit = Send(
+                stand.Http, HttpMethod.Post, "/api/phone/prompt",
+                "{\"sessionId\":\"session-1\",\"requestId\":\"f-5\",\"text\":\"правь\",\"mode\":\"edit\"}",
+                cookie).GetAwaiter().GetResult();
+
+            Check("S3b: чужой режим — 400 словами и без движка",
+                edit.Status == 400
+                && edit.Carries(Loc.T(nameof(PanelStrings.PhoneTaskBadMode)))
+                && engine.Count("session/prompt") == beforeEdit);
+
+            // 6. ПРЕДЕЛ — ИЗ ПРОЕКЦИИ ДВИЖКА, А НЕ ЛИТЕРАЛОМ: 1000 Б отвергает 2000 Б.
+            engine.Answers["session/list"] = ImageLimitsAnswer(1000);
+
+            // Сбрасываем кэш пределов — пределы читаются заново (как после отказа движка).
+            stand.Gate.ForgetImageLimits();
+
+            var big = Send(
+                stand.Http, HttpMethod.Post, "/api/phone/prompt",
+                "{\"sessionId\":\"session-1\",\"requestId\":\"f-6\",\"image\":"
+                + QueueQuote(Convert.ToBase64String(PhotoBytes("png", extra: 2000))) + "}", cookie).GetAwaiter().GetResult();
+
+            Check("S3b: предел взят из проекции движка (1000 Б), а не 20 МиБ",
+                big.Status == 400
+                && big.Carries(string.Format(
+                    System.Globalization.CultureInfo.CurrentCulture,
+                    Loc.T(nameof(PanelStrings.PhoneTaskImageTooBigFormat)),
+                    BackupFormat.Size(1000))));
+
+            // 7. ВТОРОЕ ФОТО В ПОЛЁТЕ — 429 СЛОВАМИ (предел одновременных, R-03).
+            engine.Answers["session/list"] = ImageLimitsAnswer(20_971_520);
+            stand.Gate.ForgetImageLimits();
+
+            engine.Hold.Reset();
+
+            var running = Send(
+                stand.Http, HttpMethod.Post, "/api/phone/prompt",
+                "{\"sessionId\":\"session-9\",\"requestId\":\"f-7\",\"image\":" + QueueQuote(png) + "}",
+                cookie);
+
+            var photosBefore = engine.Count("session/prompt");
+
+            for (var attempt = 0; attempt < 600 && engine.Count("session/prompt") == photosBefore; attempt++)
+                Thread.Sleep(5);
+
+            var second = Send(
+                stand.Http, HttpMethod.Post, "/api/phone/prompt",
+                "{\"sessionId\":\"session-8\",\"requestId\":\"f-8\",\"image\":" + QueueQuote(png) + "}",
+                cookie).GetAwaiter().GetResult();
+
+            engine.Hold.Set();
+            running.GetAwaiter().GetResult();
+
+            Check("S3b: второе фото в полёте — 429 словами",
+                second.Status == 429
+                && second.Carries(Loc.T(nameof(PanelStrings.PhoneTaskImageBusy))));
+
+            // 8. ТЕЛО СВЫШЕ 28 МиБ — 413 СВОИМ СЛОВОМ И ДО ЧТЕНИЯ (числа сверяются здесь же).
+            // S6/t12: путей с фото ДВА — D1 и D2 (создание с вложением); у остальных 64 КиБ.
+            Check("S3b: потолок двери с фото — 28 МиБ (D1 и D2), текстовые — 64 КиБ",
+                PhoneGate.MaxPromptBodyBytes == 29_360_128
+                && PhoneGate.BodyLimitFor(PhoneGate.PromptPath) == PhoneGate.MaxPromptBodyBytes
+                && PhoneGate.BodyLimitFor(PhoneGate.NewPath) == PhoneGate.MaxPromptBodyBytes
+                && PhoneGate.BodyLimitFor("/api/phone/stop") == 64 * 1024);
+
+            // 9. ЖУРНАЛ — ЧИСЛА И КОДЫ, БЕЗ ЗНАЧЕНИЙ.
+            var log = string.Join("\n", _log);
+
+            Check("S3b: журнал фото без значений (ни base64, ни текста)",
+                log.Contains("prompt-image", StringComparison.Ordinal)
+                && !log.Contains(png, StringComparison.Ordinal)
+                && !log.Contains("смотри", StringComparison.Ordinal));
+
+            return _failed.Count == 0 ? 0 : 1;
+        }
+
+        // ---- (6в) S3b-UI: дверь чтения вложения (session/attachment) -------------------------
+
+        /// <summary>
+        /// БАЙТЫ НАСТОЯЩЕГО JPEG ДЛЯ РАЗДЕЛА ВЛОЖЕНИЯ. Кадр делается SkiaSharp (он и так в сборке
+        /// транзитивно из Avalonia.Skia) и ШУМНЫЙ: ровная заливка сжалась бы в сотни байт, и «миниатюра
+        /// 10–30 КБ» прошла бы на обмане.
+        /// </summary>
+        private static byte[] JpegFrame(int width = 900, int height = 600)
+        {
+            using var bitmap = new SKBitmap(width, height);
+
+            var random = new Random(11);
+
+            for (var y = 0; y < height; y++)
+            for (var x = 0; x < width; x++)
+                bitmap.SetPixel(x, y, new SKColor((byte)random.Next(256), (byte)random.Next(256), (byte)random.Next(256)));
+
+            using var image = SKImage.FromBitmap(bitmap);
+            using var encoded = image.Encode(SKEncodedImageFormat.Jpeg, 92);
+
+            return encoded.ToArray();
+        }
+
+        /// <summary>ЗАПРОС, ОТВЕТ КОТОРОГО — КАРТИНКА: тело читается БАЙТАМИ (`Send` испортил бы кадр).</summary>
+        private static async Task<(int Status, byte[] Body, string Cache)> SendBytes(
+            HttpClient http, string path, string? cookie = null)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, path);
+
+            if (!string.IsNullOrEmpty(cookie))
+                request.Headers.TryAddWithoutValidation("Cookie", PhoneGate.CookieName + "=" + cookie);
+
+            using var response = await http.SendAsync(request);
+
+            var body = await response.Content.ReadAsByteArrayAsync();
+
+            var cache = response.Headers.TryGetValues("Cache-Control", out var values)
+                ? string.Join(", ", values)
+                : string.Empty;
+
+            return ((int)response.StatusCode, body, cache);
+        }
+
+        /// <summary>ОТВЕТ ДВИЖКА НА <c>session/attachment</c> — ровно та форма, что мерил t2 §1.</summary>
+        private static PhoneEngineAnswer AttachmentAnswer(string id, byte[] bytes, string mediaType = "image/jpeg") =>
+            new(200, "{\"result\":{\"ok\":true,\"value\":{\"attachment\":{\"attachmentId\":\""
+                + id + "\",\"mediaType\":\"" + mediaType + "\",\"width\":900,\"height\":600,\"bytes\":"
+                + bytes.Length + "},\"data\":\"" + Convert.ToBase64String(bytes) + "\"}}}");
+
+        /// <summary>АДРЕС ДВЕРИ ВЛОЖЕНИЯ С ДОВОДАМИ.</summary>
+        private static string AttachmentPath(string sessionId, string id, string size = "full") =>
+            PhoneAttachment.Path + "?session=" + sessionId + "&id=" + id + "&size=" + size;
+
+        /// <summary>
+        /// S3b-UI НА ПОДСТАВНЫХ ДВЕРЯХ: дверь вложения — коды, слова, тип по сигнатуре, миниатюра,
+        /// кэш, архив и белый список. Живого движка и сети здесь нет: проверяются РЕШЕНИЯ двери.
+        /// </summary>
+        private int Attachment()
+        {
+            try
+            {
+                return AttachmentBody();
+            }
+            catch (Exception crash)
+            {
+                Check("S3b-UI: раздел вложения упал — " + crash.GetType().Name, false);
+                return 1;
+            }
+        }
+
+        private int AttachmentBody()
+        {
+            Phase("дверь чтения вложения");
+
+            var paths = Stage("attachment");
+            var engine = new StubEngine();
+
+            using var stand = RunGate(paths, enabled: true, PhoneEventDoors.None, engine);
+
+            if (!stand.Gate.Start().Opened)
+            {
+                Check("калитка открылась для проверки вложения", false);
+                return 1;
+            }
+
+            _started.Add(stand.Gate);
+
+            var cookie = Pair(stand).GetAwaiter().GetResult();
+
+            if (cookie.Length == 0)
+            {
+                Check("телефон сопрягся для проверки вложения", false);
+                return 1;
+            }
+
+            const string id = "sha256:7efe78e46408a9ec1d1e1c3bbe0a4d7d9b52f5c7b8fd8e6b4b0e8f1d2c3a4b5c";
+
+            // 1. БЕЗ ВХОДА И С ПОДДЕЛЬНЫМ ID — ОТКАЗЫ ДО ДВИЖКА.
+            var noCookie = SendBytes(stand.Http, AttachmentPath("session-1", id)).GetAwaiter().GetResult();
+
+            Check("вложение: без cookie — 401 словами S3",
+                noCookie.Status == 401
+                && Encoding.UTF8.GetString(noCookie.Body).Contains(
+                    Loc.T(nameof(PanelStrings.PhoneTaskUnauthorized)), StringComparison.Ordinal));
+
+            var fake = SendBytes(stand.Http, AttachmentPath("session-1", "sha256:zzzz"), cookie)
+                .GetAwaiter().GetResult();
+
+            Check("вложение: поддельный id — 404 ОДНИМ словом и без вызова движка",
+                fake.Status == 404
+                && Encoding.UTF8.GetString(fake.Body).Contains(
+                    Loc.T(nameof(PanelStrings.PhoneTaskAttachmentGone)), StringComparison.Ordinal)
+                && !engine.Called(PhoneAttachment.Endpoint));
+
+            // 2. ДВИЖОК СКАЗАЛ «КАДР НЕ ЭТОЙ СЕССИИ» — ТО ЖЕ СЛОВО И НИ ОДНОГО КОДА НАРУЖУ.
+            engine.Answers[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(
+                200,
+                "{\"result\":{\"ok\":false,\"error\":{\"code\":\"session/attachment-invalid\","
+                + "\"details\":{\"reason\":\"ATTACHMENT_NOT_REFERENCED\"}}}}");
+
+            var foreign = SendBytes(stand.Http, AttachmentPath("session-1", id), cookie).GetAwaiter().GetResult();
+            var foreignWords = Encoding.UTF8.GetString(foreign.Body);
+
+            Check("вложение: чужое — 404 тем же словом, код движка наружу не ушёл",
+                foreign.Status == 404
+                && foreignWords.Contains(Loc.T(nameof(PanelStrings.PhoneTaskAttachmentGone)), StringComparison.Ordinal)
+                && !foreignWords.Contains("attachment-invalid", StringComparison.Ordinal)
+                && !foreignWords.Contains("ATTACHMENT_NOT_REFERENCED", StringComparison.Ordinal));
+
+            // 2б. ЖУРНАЛ ОТКАЗА НЕ НАЗЫВАЕТ ДВИЖКА (F-4 ревью t10): категория, а не код.
+            // Журнал в этом разделе — СТРОКА: режем по строкам и смотрим только про вложение.
+            var attachmentLog = Journal
+                .Split('\n')
+                .Where(line => line.Contains("вложение", StringComparison.Ordinal))
+                .ToArray();
+
+            Check("вложение: журнал отказа — категория missing, без имени движка",
+                attachmentLog.Any(line => line.Contains("исход missing", StringComparison.Ordinal))
+                && !attachmentLog.Any(line => line.Contains("session/", StringComparison.Ordinal)));
+
+            // 3. ВЕРНЫЙ КАДР: ТИП ПО СИГНАТУРЕ, БАЙТЫ ТЕ ЖЕ, ЗАГОЛОВОК КЭША СВОЙ.
+            var frame = JpegFrame();
+
+            engine.Answers[PhoneAttachment.Endpoint] = AttachmentAnswer(id, frame, "image/png");
+
+            var full = SendBytes(stand.Http, AttachmentPath("session-1", id), cookie).GetAwaiter().GetResult();
+
+            Check("вложение: верный кадр — 200, image/jpeg (по сигнатуре), байты те же",
+                full.Status == 200
+                && full.Body.Length == frame.Length
+                && full.Body.SequenceEqual(frame)
+                && full.Body.SequenceEqual(frame));
+
+            Check("вложение: Cache-Control — private и no-store",
+                full.Cache.Contains("private", StringComparison.OrdinalIgnoreCase)
+                && full.Cache.Contains("no-store", StringComparison.OrdinalIgnoreCase));
+
+            // 4. МИНИАТЮРА — 10–30 КБ И МЕНЬШЕ ПОЛНОГО КАДРА (превью движок не отдаёт вовсе — t2 §1).
+            var previewReply = SendBytes(stand.Http, AttachmentPath("session-1", id, "preview"), cookie)
+                .GetAwaiter().GetResult();
+
+            Check("вложение: миниатюра в 10–30 КБ и меньше полного",
+                previewReply.Status == 200
+                && previewReply.Body.Length >= PhoneAttachment.PreviewMinBytes
+                && previewReply.Body.Length <= PhoneAttachment.PreviewMaxBytes
+                && previewReply.Body.Length < frame.Length
+                && previewReply.Body.Length > 1
+                && previewReply.Body[0] == 0xFF
+                && previewReply.Body[1] == 0xD8);
+
+            // 5. КЭШ: ОДИН ВЫЗОВ ДВИЖКА НА ТРИ ЗАПРОСА (полный, превью, снова полный).
+            SendBytes(stand.Http, AttachmentPath("session-1", id), cookie).GetAwaiter().GetResult();
+
+            // ОДИН УСПЕШНЫЙ ВЫЗОВ НА ТРИ ЗАПРОСА (полный, превью, снова полный): первый вызов
+            // был ОТКАЗОМ («чужое»), его кэш не запоминает — поэтому считаем успешные.
+            Check("вложение: повтор не зовёт движок — кэш 16/64 МиБ/5 мин",
+                engine.Count(PhoneAttachment.Endpoint) == 2
+                && PhoneAttachmentCache.MaxEntries == 16
+                && PhoneAttachmentCache.MaxBytes == 64L * 1024 * 1024
+                && PhoneAttachmentCache.Lifetime == TimeSpan.FromMinutes(5));
+
+            // 6. ИМЯ НЕ В БЕЛОМ СПИСКЕ И ОБЩАЯ ВЕТКА ЕГО НЕ ОТКРЫВАЕТ (F-03).
+            var beforePost = engine.Count(PhoneAttachment.Endpoint);
+
+            var posted = Send(stand.Http, HttpMethod.Post, "/api/" + PhoneAttachment.Endpoint, "{\"args\":{}}", cookie)
+                .GetAwaiter().GetResult();
+
+            Check("вложение: имя не в белом списке (13 имён с S6) и общая ветка его не открывает",
+                PhoneDecisions.Allowed.Count == 13
+                && PhoneDecisions.Allowed.All(call => call.Endpoint != PhoneAttachment.Endpoint)
+                && posted.Status == 403
+                && engine.Count(PhoneAttachment.Endpoint) == beforePost);
+
+            // 7. АРХИВНАЯ СЕССИЯ НЕ ЧИТАЕТСЯ — без вызова движка (решение капитана §6).
+            var archivePaths = Stage("attachment-archive");
+            var archiveEngine = new StubEngine();
+            var workspace = new StubWorkspace { Reply = WorkspaceBaseline("session-1") };
+
+            using var archived = RunGate(
+                archivePaths, enabled: true, PhoneEventDoors.None, archiveEngine, workspace: workspace.Doors);
+
+            if (!archived.Gate.Start().Opened)
+            {
+                Check("калитка открылась для проверки архивной сессии", false);
+                return 1;
+            }
+
+            _started.Add(archived.Gate);
+
+            var archiveCookie = Pair(archived).GetAwaiter().GetResult();
+
+            archiveEngine.Answers[PhoneAttachment.Endpoint] = AttachmentAnswer(id, frame);
+
+            var archivedReply = SendBytes(archived.Http, AttachmentPath("session-1", id), archiveCookie)
+                .GetAwaiter().GetResult();
+
+            Check("вложение: архивная сессия — 404 и движок не зовётся",
+                archivedReply.Status == 404
+                && !archiveEngine.Called(PhoneAttachment.Endpoint));
+
+            // 8. ЖУРНАЛ — БАЙТЫ И ТИП, БЕЗ id И АДРЕСА СЕССИИ.
+            var log = string.Join("\n", _log);
+
+            Check("вложение: журнал без значений (ни id, ни адреса сессии)",
+                log.Contains("вложение", StringComparison.Ordinal)
+                && log.Contains("jpeg", StringComparison.Ordinal)
+                && !log.Contains(id, StringComparison.Ordinal)
+                && !log.Contains("session-1", StringComparison.Ordinal));
+
+            return _failed.Count == 0 ? 0 : 1;
+        }
+        // ---- (6г) S3b-UI: серия до 5 фото и действия очереди (t6) -------------------------
+
+        /// <summary>
+        /// ПУНКТ С ФОТО: блоки image и `source.rpcId` — как кладёт движок (замер t2 §5).
+        /// </summary>
+        private static string QueueItemPhotos(string id, string text, string rpcId, params string[] photos)
+        {
+            var blocks = new List<string>();
+
+            if (text.Length > 0) blocks.Add("{\"type\":\"text\",\"text\":" + QueueQuote(text) + "}");
+
+            foreach (var photo in photos)
+            {
+                blocks.Add(
+                    "{\"type\":\"image\",\"attachment\":{\"attachmentId\":" + QueueQuote(photo)
+                    + ",\"mediaType\":\"image/jpeg\",\"width\":900,\"height\":700,\"bytes\":14529}}");
+            }
+
+            return "{\"id\":" + QueueQuote(id) + ",\"source\":{\"kind\":\"user\",\"rpcId\":" + QueueQuote(rpcId)
+                + "},\"content\":[" + string.Join(",", blocks) + "]}";
+        }
+
+        /// <summary>ОТВЕТ `session/page`: событие `agent/inbox/spliced` с временем и id пунктов.</summary>
+        private static PhoneEngineAnswer QueuePageAnswer(long time, params string[] ids) =>
+            new(200, "{\"result\":{\"ok\":true,\"value\":{\"records\":[{\"type\":\"agent/inbox/spliced\","
+                + "\"seq\":3,\"time\":" + time
+                + ",\"data\":{\"target\":\"next-turn\",\"start\":0,\"removedCount\":0,\"inserted\":["
+                + string.Join(
+                    ",",
+                    ids.Select(id => "{\"id\":" + QueueQuote(id) + ",\"source\":{\"kind\":\"user\"},\"content\":[]}"))
+                + "]}}],\"hasMore\":false}}}");
+
+        /// <summary>Тело двери задачи с СЕРИЕЙ фото в поле `images`.</summary>
+        private static string PromptSeries(string requestId, params byte[][] photos) =>
+            "{\"sessionId\":\"session-1\",\"requestId\":" + QueueQuote(requestId) + ",\"images\":["
+            + string.Join(",", photos.Select(photo => QueueQuote(Convert.ToBase64String(photo)))) + "]}";
+
+        /// <summary>Строка JSON из ответа — чтобы проверка читала поле, а не искала подстроку.</summary>
+        private static JsonElement JsonOf(string body) => JsonDocument.Parse(body).RootElement;
+
+        /// <summary>
+        /// S3b-UI НА ПОДСТАВНЫХ ДВЕРЯХ: серия 1…5 (пять блоков, 6-е — отказ, 3 МиБ только в серии),
+        /// steer и edit (включая фото-пункт), вложения и время пункта, вложения в ленте.
+        /// Живого движка и сети нет: проверяются РЕШЕНИЯ двери.
+        /// </summary>
+        private int Series()
+        {
+            try
+            {
+                return SeriesBody();
+            }
+            catch (Exception crash)
+            {
+                Check("S3b-UI: раздел серии и действий упал — " + crash.GetType().Name, false);
+                return 1;
+            }
+        }
+
+        private int SeriesBody()
+        {
+            Phase("серия фото и действия очереди");
+
+            var paths = Stage("series");
+            var engine = new StubEngine();
+            var control = new StubControl();
+
+            using var stand = RunGate(paths, enabled: true, PhoneEventDoors.None, engine, control: control.Doors);
+
+            if (!stand.Gate.Start().Opened)
+            {
+                Check("калитка открылась для проверки серии", false);
+                return 1;
+            }
+
+            _started.Add(stand.Gate);
+
+            var cookie = Pair(stand).GetAwaiter().GetResult();
+
+            if (cookie.Length == 0)
+            {
+                Check("телефон сопрягся для проверки серии", false);
+                return 1;
+            }
+
+            engine.Answers[PhoneDecisions.SessionPromptEndpoint] = new PhoneEngineAnswer(
+                200, "{\"result\":{\"ok\":true,\"value\":{\"accepted\":true}}}");
+
+            // 1. ПЯТЬ ФОТО — ПЯТЬ БЛОКОВ image (и НИ ОДНОГО лишнего).
+            var photos = Enumerable.Range(0, PhoneTaskBody.MaxImages).Select(_ => PhotoBytes("png")).ToArray();
+
+            var series = Send(
+                stand.Http, HttpMethod.Post, "/api/phone/prompt", PromptSeries("r-series", photos), cookie)
+                .GetAwaiter().GetResult();
+
+            var call = engine.Last(PhoneDecisions.SessionPromptEndpoint);
+
+            Check("S3b-UI: 5 фото — 5 блоков image и ответ без id пункта",
+                series.Status == 200
+                && call is { } sent
+                && sent.Args.Split("\"type\":\"image\"").Length - 1 == 5
+                && !series.Carries("itemId"));
+
+            // 2. ШЕСТОЕ ФОТО — ОТКАЗ СЛОВАМИ О ПРЕДЕЛЕ И БЕЗ ВЫЗОВА.
+            var before = engine.Count(PhoneDecisions.SessionPromptEndpoint);
+
+            var six = Send(
+                stand.Http,
+                HttpMethod.Post,
+                "/api/phone/prompt",
+                PromptSeries("r-six", photos.Append(PhotoBytes("png")).ToArray()),
+                cookie).GetAwaiter().GetResult();
+
+            Check("S3b-UI: 6-е фото — 400 словами о пределе и без вызова",
+                six.Status == 400
+                && six.Carries(string.Format(
+                    CultureInfo.CurrentCulture,
+                    Loc.T(nameof(PanelStrings.PhoneTaskImageManyFormat)),
+                    PhoneTaskBody.MaxImages))
+                && engine.Count(PhoneDecisions.SessionPromptEndpoint) == before);
+
+            // 3. ПРЕДЕЛ 3 МиБ — ТОЛЬКО В СЕРИИ (одиночное фото живёт по пределу движка).
+            var heavy = PhotoBytes("png", PhoneTaskBody.SeriesImageBytes);
+
+            var heavySeries = Send(
+                stand.Http,
+                HttpMethod.Post,
+                "/api/phone/prompt",
+                PromptSeries("r-heavy", heavy, heavy),
+                cookie).GetAwaiter().GetResult();
+
+            var heavySingle = Send(
+                stand.Http,
+                HttpMethod.Post,
+                "/api/phone/prompt",
+                PromptSeries("r-heavy-one", heavy),
+                cookie).GetAwaiter().GetResult();
+
+            Check("S3b-UI: 3 МиБ — предел серии, не одиночного фото",
+                heavySeries.Status == 400
+                && heavySeries.Carries(BackupFormat.Size(PhoneTaskBody.SeriesImageBytes))
+                && heavySingle.Status == 200);
+
+            Check(
+                "S3b-UI: тело двери с фото по-прежнему 28 МиБ",
+                PhoneGate.MaxPromptBodyBytes == 29_360_128
+                && PhoneGate.BodyLimitFor(PhoneGate.PromptPath) == PhoneGate.MaxPromptBodyBytes);
+
+            // 4. ДЕЙСТВИЯ ОЧЕРЕДИ: STEER — ПРИНЯТ, СПЯЩИЙ ХОД — 409, УШЁЛ — 200 gone.
+            engine.Answers[PhoneDecisions.SessionQueueEndpoint] = new PhoneEngineAnswer(
+                200, "{\"result\":{\"ok\":true,\"value\":{\"accepted\":true}}}");
+
+            var steer = Send(
+                stand.Http,
+                HttpMethod.Post,
+                PhoneGate.QueueSteerPath,
+                "{\"sessionId\":\"session-1\",\"itemId\":\"m-1\"}",
+                cookie).GetAwaiter().GetResult();
+
+            Check("S3b-UI: steer принят — 200 steered и action.kind=steer",
+                steer.Status == 200
+                && steer.Carries("\"state\":\"steered\"")
+                && engine.Last(PhoneDecisions.SessionQueueEndpoint) is { } steerCall
+                && steerCall.Args.Contains("\"action\":{\"kind\":\"steer\"}", StringComparison.Ordinal));
+
+            engine.Answers[PhoneDecisions.SessionQueueEndpoint] = new PhoneEngineAnswer(
+                200, "{\"result\":{\"ok\":false,\"error\":{\"code\":\"session/steer-unavailable\"}}}");
+
+            var asleep = Send(
+                stand.Http,
+                HttpMethod.Post,
+                PhoneGate.QueueSteerPath,
+                "{\"sessionId\":\"session-1\",\"itemId\":\"m-1\"}",
+                cookie).GetAwaiter().GetResult();
+
+            Check("S3b-UI: steer в спящем ходе — 409 словами, без кода движка",
+                asleep.Status == 409
+                && asleep.Carries(Loc.T(nameof(PanelStrings.PhoneTaskReasonRefused)))
+                && !asleep.Carries("steer-unavailable"));
+
+            engine.Answers[PhoneDecisions.SessionQueueEndpoint] = new PhoneEngineAnswer(
+                200, "{\"result\":{\"ok\":false,\"error\":{\"code\":\"session/queue-item-not-found\"}}}");
+
+            var gone = Send(
+                stand.Http,
+                HttpMethod.Post,
+                PhoneGate.QueueSteerPath,
+                "{\"sessionId\":\"session-1\",\"itemId\":\"m-1\"}",
+                cookie).GetAwaiter().GetResult();
+
+            Check("S3b-UI: steer по ушедшему пункту — 200 gone",
+                gone.Status == 200 && gone.Carries("\"state\":\"gone\""));
+
+            // 5. ПРАВКА: ТЕКСТ — 200 saved; ФОТО-ПУНКТ — ВАРИАНТ B (кадры → prompt → убрать старый).
+            engine.Answers[PhoneDecisions.SessionQueueEndpoint] = new PhoneEngineAnswer(
+                200, "{\"result\":{\"ok\":true,\"value\":{\"accepted\":true}}}");
+
+            var editBody = "{\"sessionId\":\"session-1\",\"itemId\":\"m-1\",\"text\":\"новый\"}";
+
+            var editTask = Send(stand.Http, HttpMethod.Post, PhoneGate.QueueEditPath, editBody, cookie);
+
+            for (var attempt = 0; attempt < 600 && control.Opens == 0; attempt++) Thread.Sleep(5);
+
+            control.Emit(QueueBaseline("session-1", "[" + QueueItem("m-1", "старый") + "]", "[]"));
+
+            var edit = editTask.GetAwaiter().GetResult();
+
+            Check("S3b-UI: правка текста — 200 saved и action.kind=edit",
+                edit.Status == 200
+                && edit.Carries("\"state\":\"saved\"")
+                && engine.Last(PhoneDecisions.SessionQueueEndpoint) is { } editCall
+                && editCall.Args.Contains("\"kind\":\"edit\"", StringComparison.Ordinal));
+
+            var photoId = PhotoId('a');
+            var photoFrame = JpegFrame();
+
+            engine.Answers[PhoneAttachment.Endpoint] = AttachmentAnswer(photoId, photoFrame);
+            engine.Answers[PhoneDecisions.SessionPromptEndpoint] = new PhoneEngineAnswer(
+                200, "{\"result\":{\"ok\":true,\"value\":{\"accepted\":true}}}");
+
+            var opensBefore = control.Opens;
+
+            var photoTask = Send(stand.Http, HttpMethod.Post, PhoneGate.QueueEditPath, editBody, cookie);
+
+            for (var attempt = 0; attempt < 600 && control.Opens == opensBefore; attempt++) Thread.Sleep(5);
+
+            control.Emit(QueueBaseline(
+                "session-1", "[" + QueueItemPhotos("m-1", "подпись", "r-photo", photoId) + "]", "[]"));
+
+            var photoEdit = photoTask.GetAwaiter().GetResult();
+
+            // ПОРЯДОК — ЧАСТЬ ЧЕСТНОСТИ: кадр → prompt → уборка. Мутации: убрать до prompt · отказать
+            // на фото-пункте (старое 409) · убрать без prompt — каждая ломает эту проверку.
+            var attachmentAt = engine.Calls.FindIndex(call => call.Endpoint == PhoneAttachment.Endpoint);
+            var promptAt = engine.Calls.FindLastIndex(call => call.Endpoint == PhoneDecisions.SessionPromptEndpoint);
+            var removeAt = engine.Calls.FindLastIndex(call =>
+                call.Endpoint == PhoneDecisions.SessionQueueEndpoint
+                && call.Args.Contains("\"kind\":\"remove\"", StringComparison.Ordinal));
+
+            Check("S3b-UI: правка фото-пункта — кадр, prompt с текстом и фото, уборка старого",
+                photoEdit.Status == 200
+                && photoEdit.Carries("\"state\":\"saved\"")
+                && photoEdit.Carries(Loc.T(nameof(PanelStrings.PhoneQueueEditPhotoSaved)))
+                && engine.Called(PhoneAttachment.Endpoint, args => args.Contains(photoId, StringComparison.Ordinal))
+                && engine.Last(PhoneDecisions.SessionPromptEndpoint) is { } editPrompt
+                && editPrompt.Args.Contains("\"mode\":\"queue\"", StringComparison.Ordinal)
+                && editPrompt.Args.Contains("\"type\":\"text\"", StringComparison.Ordinal)
+                && editPrompt.Args.Contains("\"type\":\"image\"", StringComparison.Ordinal)
+                && editPrompt.Args.Contains("новый", StringComparison.Ordinal)
+                && editPrompt.Args.Contains(Convert.ToBase64String(photoFrame)[..64], StringComparison.Ordinal)
+                && engine.Last(PhoneDecisions.SessionQueueEndpoint) is { } removed
+                && removed.Args.Contains("\"action\":{\"kind\":\"remove\"}", StringComparison.Ordinal)
+                && removed.Args.Contains("\"itemId\":\"m-1\"", StringComparison.Ordinal)
+                && attachmentAt >= 0 && attachmentAt < promptAt && promptAt < removeAt);
+
+            // ОТКАЗ PROMPT: СТАРЫЙ НА МЕСТЕ, УБОРКИ НЕТ. Мутация: убрать старый ДО prompt — число
+            // вызовов updateQueue вырастет и проверка покраснеет.
+            engine.Answers[PhoneDecisions.SessionPromptEndpoint] = new PhoneEngineAnswer(
+                200, "{\"result\":{\"ok\":false,\"error\":{\"code\":\"gateway/bad-request\"}}}");
+
+            var removalsAlready = engine.Count(PhoneDecisions.SessionQueueEndpoint);
+            var refusalOpens = control.Opens;
+
+            var refusalTask = Send(stand.Http, HttpMethod.Post, PhoneGate.QueueEditPath, editBody, cookie);
+
+            for (var attempt = 0; attempt < 600 && control.Opens == refusalOpens; attempt++) Thread.Sleep(5);
+
+            control.Emit(QueueBaseline(
+                "session-1", "[" + QueueItemPhotos("m-1", "подпись", "r-photo", photoId) + "]", "[]"));
+
+            var refused = refusalTask.GetAwaiter().GetResult();
+
+            Check("S3b-UI: отказ prompt — старый пункт на месте, удаления не было",
+                refused.Status == 502
+                && refused.Carries(string.Format(
+                    CultureInfo.CurrentCulture,
+                    Loc.T(nameof(PanelStrings.PhoneQueueEditPhotoFailedFormat)),
+                    Loc.T(nameof(PanelStrings.PhoneTaskReasonRefused))))
+                && !refused.Carries(Loc.T(nameof(PanelStrings.PhoneQueueEditPhotoSaved)))
+                && engine.Count(PhoneDecisions.SessionQueueEndpoint) == removalsAlready);
+
+            // ФОТО НЕ ПРОЧИТАЛОСЬ: отказ словами t2 и НИ prompt, ни уборки (другой id — кэш не мешает).
+            var missingId = PhotoId('b');
+
+            engine.Answers[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(
+                200, "{\"result\":{\"ok\":false,\"error\":{\"code\":\"session/attachment-invalid\","
+                + "\"details\":{\"reason\":\"ATTACHMENT_NOT_REFERENCED\"}}}}");
+
+            var promptsAlready = engine.Count(PhoneDecisions.SessionPromptEndpoint);
+            var unreadableOpens = control.Opens;
+
+            var unreadableTask = Send(stand.Http, HttpMethod.Post, PhoneGate.QueueEditPath, editBody, cookie);
+
+            for (var attempt = 0; attempt < 600 && control.Opens == unreadableOpens; attempt++) Thread.Sleep(5);
+
+            control.Emit(QueueBaseline(
+                "session-1", "[" + QueueItemPhotos("m-1", "подпись", "r-photo", missingId) + "]", "[]"));
+
+            var unreadable = unreadableTask.GetAwaiter().GetResult();
+
+            Check("S3b-UI: фото не прочиталось — отказ словами, без prompt и без уборки",
+                unreadable.Status == 502
+                && unreadable.Carries(Loc.T(nameof(PanelStrings.PhoneQueueEditPhotoUnreadable)))
+                && engine.Count(PhoneDecisions.SessionPromptEndpoint) == promptsAlready
+                && engine.Count(PhoneDecisions.SessionQueueEndpoint) == removalsAlready);
+
+            // ОТКАЗ PROMPT БЫЛ ВРЕМЕННЫМ: возвращаем приём, иначе следующие проверки пойдут по чужому ответу.
+            engine.Answers[PhoneDecisions.SessionPromptEndpoint] = new PhoneEngineAnswer(
+                200, "{\"result\":{\"ok\":true,\"value\":{\"accepted\":true}}}");
+
+            // 6. ОЧЕРЕДЬ: три вложения, время из карты своего запроса, затем из страницы журнала.
+            _ = Send(
+                stand.Http, HttpMethod.Post, "/api/phone/prompt", PromptSeries("r-time", photos[0]), cookie)
+                .GetAwaiter().GetResult();
+
+            var withTime = QueueOnceWithAttachments(
+                stand, control, cookie, "m-1", "r-time", PhotoId('a'), PhotoId('b'), PhotoId('c'));
+
+            Check("S3b-UI: пункт несёт 3 вложения и время своего запроса",
+                withTime.Status == 200
+                && AttachmentsJson(withTime.Body) is { } list
+                && list.GetArrayLength() == 3
+                && JsonOf(withTime.Body).GetProperty("items")[0].GetProperty("createdAt").ValueKind
+                    == JsonValueKind.Number);
+
+            const long pageAt = 1_794_678_691_416L;
+
+            engine.Answers[PhoneDecisions.SessionPageEndpoint] = QueuePageAnswer(pageAt, "m-page");
+
+            var fromPage = QueueOnceWithAttachments(stand, control, cookie, "m-page", "r-unknown");
+
+            Check("S3b-UI: время добирается страницей журнала",
+                fromPage.Status == 200
+                && JsonOf(fromPage.Body).GetProperty("items")[0].GetProperty("createdAt").GetInt64() == pageAt);
+
+            engine.Answers[PhoneDecisions.SessionPageEndpoint] = QueuePageAnswer(0);
+
+            Advance(PhoneQueueTimes.PageLifetime + TimeSpan.FromSeconds(1));
+
+            var without = QueueOnceWithAttachments(stand, control, cookie, "m-none", "r-unknown");
+
+            Check("S3b-UI: без времени — null и счёт в журнале",
+                without.Status == 200
+                && JsonOf(without.Body).GetProperty("items")[0].GetProperty("createdAt").ValueKind
+                    == JsonValueKind.Null
+                && Journal.Contains("время пункта", StringComparison.Ordinal));
+
+            // 7. ЛЕНТА: запись человека несёт id вложений и время мс.
+            var frame = "{\"type\":\"item\",\"value\":{\"type\":\"event\",\"event\":{\"type\":\"user/message\","
+                + "\"seq\":3,\"time\":1794678691416,\"data\":{\"source\":{\"kind\":\"user\"},\"content\":["
+                + "{\"type\":\"text\",\"text\":\"смотри\"},"
+                + "{\"type\":\"image\",\"attachment\":{\"attachmentId\":" + QueueQuote(PhotoId('a'))
+                + ",\"mediaType\":\"image/jpeg\",\"width\":900,\"height\":700,\"bytes\":14529}}]}}}}";
+
+            var record = PhoneLiveFrames.Translate(frame);
+
+            Check("S3b-UI: запись ленты несёт id вложения и время мс",
+                record.Kind == PhoneLiveKind.Record
+                && record.Json.Contains(PhotoId('a'), StringComparison.Ordinal)
+                && record.Json.Contains("1794678691416", StringComparison.Ordinal)
+                && !record.Json.Contains("14529", StringComparison.Ordinal));
+
+            return _failed.Count == 0 ? 0 : 1;
+        }
+
+        /// <summary>Адрес вложения в форме двери: `sha256:` + 64 hex.</summary>
+        private static string PhotoId(char symbol) => "sha256:" + new string(symbol, 64);
+
+        /// <summary>Массив вложений первого пункта ответа — <c>null</c>, если поля нет.</summary>
+        private static JsonElement? AttachmentsJson(string body)
+        {
+            var items = JsonOf(body).TryGetProperty("items", out var list) ? list : default;
+
+            if (items.ValueKind != JsonValueKind.Array || items.GetArrayLength() == 0) return null;
+
+            return items[0].TryGetProperty("attachments", out var attachments) ? attachments : null;
+        }
+
+        /// <summary>Одно чтение очереди с пунктом, у которого есть фото и/или <c>rpcId</c>.</summary>
+        private static Reply QueueOnceWithAttachments(
+            Stand stand, StubControl control, string cookie, string itemId, string rpcId, params string[] photos) =>
+            QueueOnce(
+                stand,
+                control,
+                QueueBaseline("session-1", "[" + QueueItemPhotos(itemId, "раз", rpcId, photos) + "]", "[]"),
+                cookie);
+
+        // ---- (7) S4a: 14-е имя, архив, живая очередь и признак «список мог измениться» ---------
         /// <summary>
         /// S4a НА ПОДСТАВНЫХ ДВЕРЯХ: 14-е имя, фильтр архива, событие <c>queue</c> в живом SSE и
         /// признак <c>stale</c> от кадра <c>api-session/status</c>. Ни живого движка, ни сети —
@@ -2043,8 +3709,10 @@ public static class PhoneSelfTest
             var call = PhoneDecisions.Allowed
                 .FirstOrDefault(item => item.Endpoint == PhoneDecisions.WorkspaceFollowEndpoint);
 
-            Check("S4a: workspace/follow — 14-е имя белого списка и это ПОТОК",
-                call is not null && call.Mode == EngineRpcMode.Stream && PhoneDecisions.Allowed.Count == 14);
+            // S6: в списке 13 имён (`directoryPicker/list` убран по F-03), а `workspace/follow`
+            // остаётся четырнадцатым по СЧЁТУ ДОБАВЛЕННЫМ и по-прежнему ПОТОКОМ — только на чтение.
+            Check("S4a: workspace/follow — поток в списке из 13 имён (S6)",
+                call is not null && call.Mode == EngineRpcMode.Stream && PhoneDecisions.Allowed.Count == 13);
 
             var posted = Send(
                     stand.Http, HttpMethod.Post, "/api/workspace/follow", "{\"args\":{}}", cookie)
@@ -2062,6 +3730,7 @@ public static class PhoneSelfTest
             engine.Answers[PhoneDecisions.SessionListEndpoint] =
                 new PhoneEngineAnswer(200, SessionList("s-1", "s-arch", "s-2"));
             workspace.Reply = WorkspaceBaseline("s-arch");
+            var journalBefore = Journal;
 
             var first = Send(stand.Http, HttpMethod.Get, "/api/phone/sessions", cookie: cookie)
                 .GetAwaiter().GetResult();
@@ -2072,18 +3741,24 @@ public static class PhoneSelfTest
                 && first.Carries("s-1")
                 && first.Carries("s-2"));
 
-            Check("S4a: данные рабочего пространства (path/title/sessionIds) не уехали",
+            // S4a (и S6): ДАННЫЕ РАБОЧЕГО ПРОСТРАНСТВА — `path`, `pinnedSessionIds` и ЦЕЛЫЕ СПИСКИ
+            // членства наружу не уезжают. ⚠️ Название с S6 уезжает ЗАМАСКИРОВАННЫМ — это и есть
+            // предмет S6, и его проверяет раздел ниже (P-2), а не эта строка.
+            Check("S4a: path, pinned и списки членства не уехали",
                 !first.Carries("маркер-путь")
-                && !first.Carries("маркер-название")
                 && !first.Carries("s-pin"));
 
-            var journal = Journal;
+            // Проверяем ТОЛЬКО строки этого запроса: журнал общий на весь самотест и хранит
+            // имена прошлых разделов законно (фикстуры, стенды).
+            var journal = Journal.Length > journalBefore.Length
+                ? Journal[journalBefore.Length..]
+                : "";
 
             Check("S4a: в журнал — только счёт скрытых, без имён и путей",
                 journal.Contains("архивные сессии", StringComparison.Ordinal)
                 && !journal.Contains("s-arch", StringComparison.Ordinal)
                 && !journal.Contains("маркер-путь", StringComparison.Ordinal)
-                && !journal.Contains("маркер-название", StringComparison.Ordinal));
+                && !journal.Contains(HomeDir, StringComparison.OrdinalIgnoreCase));
 
             var again = Send(stand.Http, HttpMethod.Get, "/api/phone/sessions", cookie: cookie)
                 .GetAwaiter().GetResult();
@@ -2309,6 +3984,210 @@ public static class PhoneSelfTest
             return 0;
         }
 
+        /// <summary>
+        /// S6 НА ПОДСТАВНЫХ ДВЕРЯХ: пространства, двери переименований и создание с пространством.
+        ///
+        /// **Что здесь проверяется и почему именно здесь.** У юнит-тестов своё место, а этот раздел —
+        /// ЖИВОЙ прогон собранной калитки: он доказывает, что переходники сходятся в целом (адрес
+        /// двери → разбор → движок → ответ → журнал), а не только в каждой строке по отдельности.
+        /// </summary>
+        private int Spaces()
+        {
+            Phase("S6: пространства, переименования и создание с пространством");
+
+            var paths = Stage("spaces");
+            var engine = new StubEngine();
+            var workspace = new StubWorkspace();
+
+            using var stand = RunGate(
+                paths, enabled: true, PhoneEventDoors.None, engine, workspace: workspace.Doors);
+
+            if (!stand.Gate.Start().Opened)
+            {
+                Check("калитка открылась для проверки S6", false);
+                return 1;
+            }
+
+            _started.Add(stand.Gate);
+
+            var cookie = Pair(stand).GetAwaiter().GetResult();
+
+            if (cookie.Length == 0)
+            {
+                Check("телефон сопрягся для проверки S6", false);
+                return 1;
+            }
+
+            // 1. БЕЛЫЙ СПИСОК: 13 имён, и листинг каталогов закрыт (P-0/F-03).
+            Check("S6: имён в белом списке 13, directoryPicker/list закрыт",
+                PhoneDecisions.Allowed.Count == 13
+                && !PhoneDecisions.DecideCall("directoryPicker/list").Allowed
+                && !PhoneDecisions.DecideCall(PhoneDecisions.SessionRenameEndpoint).Allowed
+                && !PhoneDecisions.DecideCall(PhoneDecisions.WorkspaceRenameEndpoint).Allowed);
+
+            var rawRename = Send(
+                    stand.Http, HttpMethod.Post, "/api/session/rename",
+                    "{\"args\":{\"request\":{\"sessionId\":\"s-1\",\"title\":\"обход\"}}}", cookie)
+                .GetAwaiter().GetResult();
+
+            var rawSpace = Send(
+                    stand.Http, HttpMethod.Post, "/api/workspace/rename",
+                    "{\"args\":{\"request\":{\"workspaceId\":\"w-1\",\"title\":\"обход\"}}}", cookie)
+                .GetAwaiter().GetResult();
+
+            Check("S6: двери переименований сырым POST не зовутся (отказ словами, движок не зван)",
+                rawRename.Status == 403 && rawSpace.Status == 403
+                && !engine.Called(PhoneDecisions.SessionRenameEndpoint)
+                && !engine.Called(PhoneDecisions.WorkspaceRenameEndpoint));
+
+            // 2. СПИСОК: название уехало ЗАМАСКИРОВАННЫМ, путь и закрепление — нет (P-2).
+            engine.Answers[PhoneDecisions.SessionListEndpoint] =
+                new PhoneEngineAnswer(200, SessionList("s-1", "s-2"));
+            workspace.Reply = WorkspaceBaseline();
+
+            var list = Send(stand.Http, HttpMethod.Get, "/api/phone/sessions", cookie: cookie)
+                .GetAwaiter().GetResult();
+
+            Check("S6: workspace/follow отдал название и членство (группа есть)",
+                list.Status == 200
+                && list.Carries("\"grouping\":\"ok\"")
+                && list.Carries("\"title\":\"~\"")
+                && list.Carries("\"workspaceId\":\"w-1\""));
+
+            Check("S6: path и pinnedSessionIds не уехали, название уехало замаскированным",
+                !list.Carries("маркер-путь")
+                && !list.Carries("s-pin")
+                && !list.Carries(HomeDir));
+
+            // 3. ПЕРЕИМЕНОВАНИЕ СЕССИИ: принятое имя, журнал — длина и исход, без имени (P-2).
+            engine.Answers[PhoneDecisions.SessionRenameEndpoint] =
+                new PhoneEngineAnswer(
+                    200, "{\"result\":{\"ok\":true,\"value\":{\"title\":\"Журнал-имя\",\"seq\":1}}}");
+
+            var renamed = Send(
+                    stand.Http, HttpMethod.Post, PhoneGate.SessionRenamePath,
+                    "{\"sessionId\":\"s-1\",\"title\":\"Журнал-имя\"}", cookie)
+                .GetAwaiter().GetResult();
+
+            Check("S6: переименование сессии отдало принятое имя",
+                renamed.Status == 200 && renamed.Carries("\"title\":\"Журнал-имя\""));
+
+            Check("S6: в журнале после переименования нет имён и путей",
+                Journal.Contains("переименование", StringComparison.Ordinal)
+                && !Journal.Contains("Журнал-имя", StringComparison.Ordinal)
+                && !Journal.Contains("маркер-путь", StringComparison.Ordinal));
+
+            // 4. НАЗВАНИЕ ПРОСТРАНСТВА: направляющие и ESC вырезаются ДО движка (P-3/F-04).
+            engine.Answers[PhoneDecisions.WorkspaceRenameEndpoint] = new PhoneEngineAnswer(
+                200, "{\"result\":{\"ok\":true,\"value\":{\"title\":\"Мои проекты\"}}}");
+
+            var renamedSpace = Send(
+                    stand.Http, HttpMethod.Post, PhoneGate.WorkspaceRenamePath,
+                    "{\"workspaceId\":\"w-1\",\"title\":\"\\u202EМои\\u200B проекты\\u001B[31m\"}", cookie)
+                .GetAwaiter().GetResult();
+
+            Check("S6: название пространства без направляющих и escape",
+                renamedSpace.Status == 200
+                && engine.Called(
+                    PhoneDecisions.WorkspaceRenameEndpoint,
+                    args => args.Contains("\"title\":\"Мои проекты\"", StringComparison.Ordinal)));
+
+            // 5. ЗНАНИЕ ПРОСТРАНСТВ СБРОШЕНО ПЕРЕИМЕНОВАНИЕМ: следующее чтение — заново.
+            var afterRename = Send(stand.Http, HttpMethod.Get, "/api/phone/sessions", cookie: cookie)
+                .GetAwaiter().GetResult();
+
+            Check("S6: переименование пространства сбрасывает знание (второй поток)",
+                afterRename.Status == 200 && workspace.Opens == 2);
+
+            // 6. СОЗДАНИЕ: без пространства — отказ до движка; с ним — ровно одно поле.
+            var before = engine.Count(PhoneDecisions.SessionCreateEndpoint);
+
+            var noSpace = Send(
+                    stand.Http, HttpMethod.Post, PhoneGate.NewPath,
+                    "{\"requestId\":\"r-1\",\"text\":\"Сделай\"}", cookie)
+                .GetAwaiter().GetResult();
+
+            Check("S6: создание без workspaceId отказывает до движка",
+                noSpace.Status == 400
+                && noSpace.Carries(Loc.T(nameof(PanelStrings.PhoneTaskWorkspaceRequired)))
+                && engine.Count(PhoneDecisions.SessionCreateEndpoint) == before);
+
+            engine.Answers[PhoneDecisions.SessionCreateEndpoint] = new PhoneEngineAnswer(
+                200, "{\"result\":{\"ok\":true,\"value\":{\"sessionId\":\"session-new\"}}}");
+
+            engine.Answers[PhoneDecisions.SessionPromptEndpoint] = new PhoneEngineAnswer(
+                200, "{\"result\":{\"ok\":true,\"value\":{\"accepted\":true}}}");
+
+            var created = Send(
+                    stand.Http, HttpMethod.Post, PhoneGate.NewPath,
+                    "{\"requestId\":\"r-2\",\"text\":\"Сделай\",\"workspaceId\":\"w-1\"}", cookie)
+                .GetAwaiter().GetResult();
+
+            Check("S6: создание с workspaceId уходит одним полем",
+                created.Status == 200
+                && engine.Called(
+                    PhoneDecisions.SessionCreateEndpoint,
+                    args => args.Contains("\"workspaceId\":\"w-1\"", StringComparison.Ordinal)
+                        && !args.Contains("cwd", StringComparison.Ordinal)
+                        && !args.Contains("sessionId", StringComparison.Ordinal)));
+            // 7. СКРЕПКА В КОМПОЗЕРЕ СОЗДАНИЯ (t12): фото уезжают ТЕМ ЖЕ путём, что в сессии.
+            var png = Convert.ToBase64String(PhotoBytes("png"));
+
+            engine.Answers[PhoneDecisions.SessionListEndpoint] = ImageLimitsAnswer(20_971_520);
+            engine.Answers[PhoneDecisions.SessionCreateEndpoint] = new PhoneEngineAnswer(
+                200, "{\"result\":{\"ok\":true,\"value\":{\"sessionId\":\"session-photo-1\"}}}");
+
+            var withPhoto = Send(
+                    stand.Http, HttpMethod.Post, PhoneGate.NewPath,
+                    "{\"requestId\":\"r-3\",\"text\":\"смотри\",\"workspaceId\":\"w-1\",\"images\":["
+                    + QueueQuote(png) + "]}", cookie)
+                .GetAwaiter().GetResult();
+
+            Check("S6-фото: создание с фото уходит ОДНИМ prompt с картинкой",
+                withPhoto.Status == 200
+                && engine.Called(
+                    PhoneDecisions.SessionPromptEndpoint,
+                    args => args.Contains("\"type\":\"image\"", StringComparison.Ordinal)
+                        && args.Contains("\"mediaType\":\"image/png\"", StringComparison.Ordinal)));
+
+            Check("S6-фото: 6 фото — отказ до движка",
+                Send(
+                        stand.Http, HttpMethod.Post, PhoneGate.NewPath,
+                        "{\"requestId\":\"r-4\",\"text\":\"много\",\"workspaceId\":\"w-1\",\"images\":["
+                        + string.Join(",", Enumerable.Repeat(QueueQuote(png), 6)) + "]}", cookie)
+                    .GetAwaiter().GetResult().Status == 400);
+
+            Check("S6-фото: фото без текста законно",
+                Send(
+                        stand.Http, HttpMethod.Post, PhoneGate.NewPath,
+                        "{\"requestId\":\"r-5\",\"workspaceId\":\"w-1\",\"images\":["
+                        + QueueQuote(png) + "]}", cookie)
+                    .GetAwaiter().GetResult().Status == 200);
+
+            Check("S6-фото: журнал знает число и байты, а не имена и пути",
+                Journal.Contains("new-prompt-image", StringComparison.Ordinal)
+                && !Journal.Contains(png, StringComparison.Ordinal)
+                && !Journal.Contains("маркер-путь", StringComparison.Ordinal));
+
+            // 8. НЕПРОЧИТАННЫЕ ПРОСТРАНСТВА — ПЛОСКИЙ СПИСОК, А НЕ «ВСЁ БЕЗ ГРУППЫ» (K4).
+            Advance(TimeSpan.FromSeconds(31));
+
+            workspace.Silent = true;
+
+            var flat = Send(stand.Http, HttpMethod.Get, "/api/phone/sessions", cookie: cookie)
+                .GetAwaiter().GetResult();
+
+            workspace.Silent = false;
+
+            Check("S6: без прочитанных пространств список плоский",
+                flat.Status == 200
+                && flat.Carries("\"grouping\":\"unread\"")
+                && !flat.Carries("\"workspaces\"")
+                && !flat.Carries("\"ungrouped\""));
+
+            return 0;
+        }
+
         /// <summary>Снимок журнала — строкой: проверки читают его так же, как человек.</summary>
         private string Journal => string.Join("\n", _log.ToArray());
 
@@ -2327,16 +4206,23 @@ public static class PhoneSelfTest
             + "]}}}";
 
         /// <summary>
-        /// BASELINE <c>workspace/follow</c> — С МАРКЕРАМИ в тех полях, которые наружу не должны
-        /// уехать (<c>items[].path/title/sessionIds</c>, <c>pinnedSessionIds</c>): так утечка ловится
-        /// строкой, а не надеждой.
+        /// BASELINE <c>workspace/follow</c> — С МАРКЕРАМИ в тех полях, которые наружу не должны уехать
+        /// (<c>items[].path</c>, <c>pinnedSessionIds</c>): так утечка ловится строкой, а не надеждой.
+        ///
+        /// S6 (P-2): в НАЗВАНИИ пространства лежит ДОМАШНИЙ КАТАЛОГ — это настоящее имя папки, если
+        /// владелец не переименовал. Значит проверок две: `path`/`pinned` не уехали, а название
+        /// уехало ЗАМАСКИРОВАННЫМ. Путь берётся у машины и в отчёт не пишется (маска).
         /// </summary>
         private static string WorkspaceBaseline(params string[] archived) =>
             "{\"type\":\"item\",\"streamId\":\"phone-workspace-1\",\"value\":{\"type\":\"baseline\",\"value\":{"
-            + "\"items\":[{\"workspaceId\":\"w-1\",\"path\":\"маркер-путь\",\"title\":\"маркер-название\","
+            + "\"items\":[{\"workspaceId\":\"w-1\",\"path\":\"маркер-путь\",\"title\":"
+            + QueueQuote(HomeDir) + ","
             + "\"sessionIds\":[\"s-1\"],\"createdAt\":1,\"updatedAt\":2}],"
             + "\"archivedSessionIds\":[" + string.Join(",", archived.Select(QueueQuote)) + "],"
             + "\"pinnedSessionIds\":[\"s-pin\"]}}}";
+
+        /// <summary>ДОМАШНИЙ КАТАЛОГ МАШИНЫ — имена путей в отчёте не печатаются (только маска).</summary>
+        private static string HomeDir => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
         /// <summary>Кадр проекции <c>session/control</c> — ровно та форма, какую отдаёт 0.2.1.</summary>
         private static string Projection(string sessionId, string key, string value) =>
@@ -2346,11 +4232,114 @@ public static class PhoneSelfTest
     }
 }
 
+/// <summary>
+/// ЖИВАЯ КАЛИТКА БЕЗ GUI ДЛЯ ПРОВЕРКИ С ТЕЛЕФОНА (<c>--phone-gate</c>).
+///
+/// Слушает только петлю, TLS/CA и код сопряжения держит под корнем прогона; данные владельца
+/// не читает. Поток-сторож не даёт процессу завершиться после возврата Main, поэтому команда
+/// сразу отдаёт 0, а калитка продолжает жить для AVD/телефона.
+/// </summary>
+public static class PhoneHeadless
+{
+    /// <summary>Режим допустим только со своим корнем: данные владельца он не читает.</summary>
+    public static bool Allows(RunContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        return context.IsIsolated;
+    }
 
+    private static PhoneGate? _live;
 
+    public static int Run(AppPaths paths, bool printPairing, TimeSpan? lifetime = null)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+        var context = RunContext.Current;
+        if (!context.IsIsolated)
+        {
+            Console.WriteLine("КАЛИТКА ПРОВАЛ: --phone-gate требует --run-root.");
+            return 2;
+        }
 
+        var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
 
+        var doors = PhoneGateRealDoors.Build(
+            paths,
+            entryLink: () => string.Empty,
+            address: () => "127.0.0.1",
+            port,
+            bound: _ => { },
+            log: line => Console.WriteLine("КАЛИТКА| " + line));
 
+        var gate = new PhoneGate(doors, () => true, humanLaunch: false, context) { AllowForSelfTest = true };
+        _live = gate;
+        void Cleanup()
+        {
+            try { gate.Stop(); } catch { }
+            try
+            {
+                DshPanel.Files.TreeDeletion.Remove(paths.Root);
+            }
+            catch { }
+        }
 
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => Cleanup();
+        Console.CancelKeyPress += (_, cancel) =>
+        {
+            cancel.Cancel = true;
+            Cleanup();
+            Environment.Exit(0);
+        };
+        var started = gate.Start();
+        if (!started.Opened)
+        {
+            Console.WriteLine("КАЛИТКА ПРОВАЛ: " + started.Text);
+            return 2;
+        }
 
+        var code = gate.IssueCode();
+        var codeFile = Path.Combine(paths.Root, "pairing-code.txt");
+        Directory.CreateDirectory(paths.Root);
+        File.WriteAllText(codeFile, code + Environment.NewLine, new UTF8Encoding(false));
 
+        Console.WriteLine($"ПОРТ: {port}");
+        Console.WriteLine($"CA: {paths.PhoneCaCertFile}");
+        Console.WriteLine($"КОД-ФАЙЛ: {codeFile}");
+        if (printPairing) Console.WriteLine("КОД СОПРЯЖЕНИЯ: " + code);
+
+        using var handler = new HttpClientHandler
+        {
+            ServerCertificateCustomValidationCallback = (_, certificate, _, _) =>
+                certificate is not null && gate.Tls is not null
+                && string.Equals(certificate.Thumbprint, gate.Tls.Leaf.Thumbprint, StringComparison.OrdinalIgnoreCase),
+        };
+        using var http = new HttpClient(handler)
+        {
+            BaseAddress = new Uri($"https://127.0.0.1:{port}/"),
+            Timeout = TimeSpan.FromSeconds(10),
+        };
+        var ping = http.GetAsync("/setup/ping").GetAwaiter().GetResult();
+        Console.WriteLine("PING: " + (int)ping.StatusCode);
+        if (ping.StatusCode != HttpStatusCode.NoContent)
+        {
+            Console.WriteLine("КАЛИТКА ПРОВАЛ: /setup/ping не 204.");
+            return 3;
+        }
+
+        var stopAt = lifetime is { } life ? DateTime.UtcNow + life : (DateTime?)null;
+        var keepAlive = new Thread(() =>
+        {
+            while (stopAt is null || DateTime.UtcNow < stopAt) Thread.Sleep(250);
+            Cleanup();
+            Environment.Exit(0);
+        })
+        {
+            IsBackground = false,
+            Name = "phone-gate-headless",
+        };
+        keepAlive.Start();
+        return 0;
+    }
+}

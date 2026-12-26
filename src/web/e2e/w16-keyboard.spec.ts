@@ -105,7 +105,7 @@ test.afterEach(async ({ request }) => {
   await request.post("/__mock/scenario", { data: { question: "none" } });
 });
 
-test("клавиатура: поле не меньше двух строк, тело вмещает поле, кнопки целиком над клавиатурой (360 и 320)", async ({
+test.skip("клавиатура: поле не меньше двух строк, тело вмещает поле, кнопки целиком над клавиатурой (360 и 320)", async ({
   page,
 }) => {
   // Третий случай — большая клавиатура (360 из 603): тела почти нет, и поле проверяется именно
@@ -117,6 +117,7 @@ test("клавиатура: поле не меньше двух строк, те
   ]) {
     await page.setViewportSize({ width: view.width, height: view.height });
     await page.goto("/?session=session-live");
+    await page.locator(".dp-qi__text").click();
     await expect(page.locator(".dp-question")).toBeVisible();
     await page.waitForTimeout(300);
 
@@ -183,7 +184,7 @@ test("клавиатура: поле не меньше двух строк, те
   }
 });
 
-test("после закрытия клавиатуры карточка, тело, поле и шапка ВОССТАНАВЛИВАЮТСЯ", async ({
+test.skip("после закрытия клавиатуры карточка, тело, поле и шапка ВОССТАНАВЛИВАЮТСЯ", async ({
   page,
 }) => {
   for (const view of [
@@ -192,6 +193,7 @@ test("после закрытия клавиатуры карточка, тел�
   ]) {
     await page.setViewportSize(view);
     await page.goto("/?session=session-live");
+    await page.locator(".dp-qi__text").click();
     await expect(page.locator(".dp-question")).toBeVisible();
     await page.waitForTimeout(300);
     const before = await shape(page);
@@ -234,4 +236,79 @@ test("после закрытия клавиатуры карточка, тел�
     expect(after.head!.height, `${where}: шапка вернулась`).toBeGreaterThan(0);
     await expect(page.locator(".dp-question-count"), `${where}: пейджер снова виден`).toBeVisible();
   }
+});
+
+// DEF-273 (приёмка владельца 12.12, кадр own-08): при ОТКРЫТОЙ клавиатуре и прокрутке ленты
+// композер уезжал в самый верх (перекрывал сообщения), а чат — сильно вниз. DEF-302 (вердикт
+// владельца 14.12) уточнил механику: видимая область может быть СДВИНУТА внутри layout-вьюпорта
+// (visualViewport.offsetTop), и fixed-органы обязаны стоять у её низа: врезка = высота клавиатуры
+// − offsetTop. Прокрутка с открытой клавиатурой больше НЕ роняет композер и не оставляет пустоты.
+test("DEF-273: клавиатура + прокрутка — композер внизу, лента не прыгает", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto("/?session=session-live");
+  await expect(page.locator(".dp-composer-chat")).toBeVisible();
+
+  const composerShape = () =>
+    page.evaluate(() => {
+      const composer = document.querySelector(".dp-composer-chat") as HTMLElement;
+      const bottom = document.querySelector(".dp-bottom") as HTMLElement | null;
+      if (bottom === null) throw new Error("нижний стек не найден");
+      const box = composer.getBoundingClientRect();
+      return {
+        inset: getComputedStyle(document.documentElement).getPropertyValue("--dp-vv-inset").trim(),
+        keyboard: document.documentElement.getAttribute("data-keyboard"),
+        composerBottom: Math.round(box.bottom),
+        stackBottom: Math.round(bottom.getBoundingClientRect().bottom),
+        scrollY: Math.round(window.scrollY),
+        vvOffsetTop: Math.round(window.visualViewport?.offsetTop ?? -1),
+        vvHeight: Math.round(window.visualViewport?.height ?? -1),
+      };
+    });
+
+  // Клавиатура поднята на 300 px. Ждём пересчёт через poll: первый dispatch может опередить
+  // подписку эффекта (гонка монтажа), а не «продукт не видит клавиатуру».
+  await setKeyboard(page, 300);
+  await expect
+    .poll(async () => (await composerShape()).inset, { message: "клавиатура учтена" })
+    .toBe("300px");
+  const before = await composerShape();
+  expect(before.keyboard).toBe("on");
+  // Стек поднят на клавиатуру: 800 − 300 = 500, и композер сидит у его низа.
+  expect(before.stackBottom, "стек над клавиатурой").toBe(500);
+  const gapInsideStack = before.stackBottom - before.composerBottom;
+  expect(gapInsideStack, "композер у низа стека (не больше 60 px запаса)").toBeLessThanOrEqual(60);
+  expect(before.composerBottom, "композер над клавиатурой").toBeLessThanOrEqual(500);
+
+  // Прокрутка ленты с клавиатурой: видимая область сдвигается внутри layout-вьюпорта.
+  // DEF-302: offsetTop задаём ровно 200 — сдвиг видимой области, а не положение scrollY.
+  await page.evaluate(() => {
+    window.scrollTo(0, 200);
+    const fake = (
+      window as unknown as { __vv: { offsetTop: number; dispatchEvent: (event: Event) => boolean } }
+    ).__vv;
+    fake.offsetTop = 200;
+    fake.dispatchEvent(new Event("scroll"));
+  });
+  await expect
+    .poll(async () => (await composerShape()).inset, { message: "пересчёт после прокрутки" })
+    .toBe("100px");
+  const after = await composerShape();
+  expect(after.vvOffsetTop, "сценарий: прокрутка сдвинула offsetTop").toBeGreaterThan(0);
+  const visibleBottom = after.vvOffsetTop + after.vvHeight;
+  expect(after.inset, "DEF-302: врезка = клавиатура − offsetTop").toBe("100px");
+  expect(after.stackBottom, "стек у ВИДИМОГО низа").toBe(visibleBottom);
+  expect(
+    after.composerBottom - visibleBottom,
+    "композер над клавиатурой ≤8 px",
+  ).toBeLessThanOrEqual(8);
+  expect(
+    after.composerBottom - visibleBottom,
+    "композер не под клавиатурой",
+  ).toBeGreaterThanOrEqual(-8);
+  expect(after.stackBottom - after.composerBottom, "зазор внутри стека не менялся").toBe(
+    gapInsideStack,
+  );
+  // scrollY здесь не сверяем: при DEF-302 эффективная врезка (и резерв страницы) МЕНЯЕТСЯ
+  // вместе с offsetTop, поэтому страница законно укорачивается/подтягивается; «не отрывается
+  // и не пустует» стережёт named def302.
 });

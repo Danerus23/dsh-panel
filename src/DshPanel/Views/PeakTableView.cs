@@ -1,155 +1,292 @@
 using System.Globalization;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
+using DshPanel.Agents;
 using DshPanel.Peak;
 using DshPanel.Shell;
-using DshPanel.Tray;
 
 namespace DshPanel.Views;
 
 /// <summary>
-/// ТАБЛИЦА 1 — «ГРАФИК ПИКОВ»: День · Пик · Вне пика. ОДИН построитель на ДВА окна: раздел
-/// «Баланс и тариф» в настройках и окно «Пики и тарифы».
+/// СЕТКА НЕДЕЛИ 7×24 — «когда дешевле» в окне «Пики и тарифы».
 ///
-/// Зачем один, а не по построителю в каждом окне. Слова владельца 27.09.2026: *«текст немного
-/// сливается в строку»* — таблица из двух колонок читалась как склейка. И ровно поэтому
-/// построитель один: два экземпляра одной таблицы, написанные порознь, расходятся на первой же
-/// правке — в одном окне колонка появится, в другом нет, и человек увидит два разных ответа
-/// про один и тот же тариф.
+/// **От какого случая.** До t40 график был ТАБЛИЦЕЙ «День · Пик · Вне пика»; приёмка T22
+/// (29.11.2026) показала, что утверждённый макет `peaks/peaks-window` рисует СЕТКУ недели:
+/// дни строками, часы столбцами, пик залит, сегодняшняя строка выделена, клетка «сейчас» —
+/// синяя с оранжевым углом (вариант B, кромка 1 px). Расхождение было 30,61 % / 38,52 %.
 ///
-/// ⚠️ **Таблица переделана 27.09.2026 по замечанию владельца** («табличка пиков собрана неверно —
-/// сделать ДВЕ таблицы»). Прежде колонки были «день · окна · цена», и расписание с ценой жили
-/// в одной таблице. Теперь здесь только РАСПИСАНИЕ: окна дорогого времени и окна дешёвого —
-/// РАЗНЫМИ колонками. Цена — во второй таблице (<see cref="PriceTableView"/>).
-///
-/// **Ничего не считает и не выдумывает.** Строки приходят готовыми (<see cref="PeakTable.Rows"/>):
-/// дни, окна по местному времени и признак «есть ли в этот день пик». Здесь — только раскладка
-/// по колонкам, подсветка и тонкие разделители строк.
-///
-/// ⚠️ **Текста в разметке нет и здесь его быть не может.** Подписи колонок приходят из словаря
-/// (<see cref="PanelStrings"/>), а таблицу собирает код: разметка панели не содержит ни одного
-/// литерала (ворота <c>SourceStringsTests.В_разметке_нет_текста</c>).
+/// ⚠️ **Сетка ничего не решает.** Окна пика приходят из профиля агента
+/// (<see cref="Agents.PeakWindow"/>), сдвиг часов — из <see cref="PeakDecisions.OffsetMinutes"/>,
+/// «сейчас» — из того же мгновения, что и строки состояния. Второго расчёта тарифа здесь нет.
 /// </summary>
 public static class PeakTableView
 {
-    /// <summary>
-    /// Класс строки таблицы. По нему <c>App.axaml</c> ставит кисть разделителя — из ТЕМЫ
-    /// (<c>DynamicResource</c>), а не подобранную в окне: цвет, выбранный на светлой теме,
-    /// на тёмной читается иначе, и заметить это на одной теме нельзя.
-    /// </summary>
+    /// <summary>Клетка сетки. По классам тема и проверки видят состояние, не читая цвет.</summary>
+    public const string CellClass = "peakCell";
+
+    /// <summary>Клетка внутри пика — залита тоном внимания.</summary>
+    public const string PeakClass = "peakCellPeak";
+
+    /// <summary>Клетка «сейчас» — заливка основным цветом.</summary>
+    public const string NowClass = "peakCellNow";
+
+    /// <summary>Подпись сегодняшнего дня — текстовая роль и полужирный, без подложки.</summary>
+    public const string TodayClass = "peakDayToday";
+
+    /// <summary>Оранжевый угол клетки «сейчас в пике» — вариант B макета.</summary>
+    public const string CornerClass = "peakCellCorner";
+
+    /// <summary>Класс строки таблицы — общий с ценовой и копийной таблицами (`TableGrid`).</summary>
     public const string SeparatorClass = "peakRow";
 
     /// <summary>Ширина разделителя снизу строки: тонкая линия, а не рамка.</summary>
     public const double SeparatorThickness = 1;
 
-    /// <summary>Внутренний отступ строки снизу: без него разделитель прилипает к тексту (шкала 4/8/12/16/24).</summary>
+    /// <summary>Внутренний отступ строки снизу: без него разделитель прилипает к тексту.</summary>
     public const double RowBottomPadding = 4;
 
-    /// <summary>
-    /// Ширина КОЛОНКИ ДНЯ — ОДНА на все строки, и это не прихоть, а условие выравнивания.
-    ///
-    /// У каждой строки своя сетка: строка — это рамка с разделителем снизу, а внутри неё ячейки.
-    /// Колонки <c>Auto</c> в разных сетках совпадают ТОЛЬКО тогда, когда совпадает их содержимое,
-    /// а содержимое разное: в шапке стоит «День», в строках — «пн». Без общей ширины шапка
-    /// «Пик» уезжала бы вправо от самих окон ровно на ширину слова «День», то есть заголовок
-    /// стоял бы не над своей колонкой.
-    ///
-    /// ⚠️ **104, а не 56 (DEF-049, 2.4.0).** У сегодняшней строки день называется СЛОВОМ, а не
-    /// только цветом: «чт · сегодня» (`PanelStrings.PeakDayTodayFormat`). Это самое длинное
-    /// содержимое колонки во всех трёх словарях, и оно обязано влезать в ТУ ЖЕ ширину, что
-    /// у остальных строк: иначе колонка «Пик» сегодняшней строки сдвинулась бы вправо и таблица
-    /// перестала бы читаться столбцами. Запас — на «чт · сегодня» (≈94 точки при кегле 14),
-    /// «Thu · today» и «周四 · 今天»; 104 кратно 8 — шкала панели 4/8/12/16/24.
-    /// </summary>
-    public const double DayColumnWidth = 104;
+    /// <summary>Высота клетки и ширина колонки дней — числа макета (14 и 26).</summary>
+    public const double CellHeight = 14;
 
-    /// <summary>
-    /// Ширины пяти колонок: день, промежуток, окна пика, промежуток, окна дешёвого времени.
-    ///
-    /// ⚠️ Обе колонки с окнами — <c>Star</c>, и поровну: они равноправны, и любая другая дележка
-    /// сказала бы человеку, что одно из двух окон важнее. Перенос строк им обязателен: в сутках
-    /// дешёвого времени бывает три отрезка, и в узком окне они не влезают в одну строку.
-    /// </summary>
-    private static readonly GridLength[] Columns =
-    {
-        GridLength.Auto,
-        new(TableGrid.Gutter),
-        new(1, GridUnitType.Star),
-        new(TableGrid.Gutter),
-        new(1, GridUnitType.Star),
-    };
+    public const double DayColumnWidth = 26;
 
-    /// <summary>
-    /// Наполнить сетку таблицей: строка заголовков колонок и по строке на каждый день.
-    ///
-    /// <paramref name="todayIndex"/> — номер строки сегодняшнего дня (см.
-    /// <see cref="PeakTable.TodayIndex"/>); <c>-1</c> значит «сегодня не подсвечиваем» — так таблицу
-    /// собирают проверки, у которых нет момента времени.
-    ///
-    /// <paramref name="inPeakNow"/> — идёт ли пик прямо сейчас: по нему выбирается, какая из двух
-    /// колонок сегодняшней строки — ТЕКУЩЕЕ окно, и та получает подложку поплотнее.
-    ///
-    /// ⚠️ **Сегодняшний день назван СЛОВОМ (DEF-049, 2.4.0).** До правки зелёная подложка была
-    /// единственным признаком «сегодня» — кадр p8 (D-6) читал подсвеченное «чт» как четверг и
-    /// ничего больше; это провал WCAG 1.4.1 (цвет — не единственный носитель смысла). Теперь
-    /// в ячейке дня стоит «чт · сегодня» (`PanelStrings.PeakDayTodayFormat`), а подложка остаётся
-    /// вторым, цветовым признаком. День недели НЕ заменён — он остаётся содержанием таблицы.
-    /// </summary>
-    public static void Fill(Grid target, IReadOnlyList<PeakTableRow> rows, int todayIndex = -1, bool inPeakNow = false)
+    /// <summary>Промежуток между колонкой дней и часами макета: 6 px (t64; 8 = 6 + два зазора 1).</summary>
+    public const double DayGutter = 9;
+
+    /// <summary>Правый отступ сетки внутри карточки: 6 px — сетка кончается там же, где у макета (t64).</summary>
+    public const double TableRightInset = 6;
+
+    /// <summary>Наполнить сетку: часы столбцами, дни строками, пик и «сейчас» — по состоянию.</summary>
+    public static void Fill(
+        Grid target,
+        AgentProfile? agent,
+        IReadOnlyList<PeakTableRow> rows,
+        int offsetMinutes,
+        DateTimeOffset now,
+        bool inPeakNow)
     {
         ArgumentNullException.ThrowIfNull(target);
         ArgumentNullException.ThrowIfNull(rows);
 
-        TableGrid.Prepare(target, Columns);
+        target.Children.Clear();
+        target.ColumnDefinitions.Clear();
+        target.RowDefinitions.Clear();
 
-        var line = 0;
+        target.ColumnDefinitions.Add(new ColumnDefinition(new GridLength(DayColumnWidth)));
+        target.ColumnDefinitions.Add(new ColumnDefinition(new GridLength(DayGutter)));
+        for (var hour = 0; hour < 24; hour++) target.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
 
-        TableGrid.AddLine(
-            target,
-            line++,
-            Columns.Length,
-            new[]
-            {
-                (TableGrid.Header(PanelStrings.PeakTableColumnDay, minWidth: DayColumnWidth), 0),
-                (TableGrid.Header(PanelStrings.PeakTableColumnPeak), 2),
-                (TableGrid.Header(PanelStrings.PeakTableColumnOffPeak), 4),
-            });
+        target.RowDefinitions.Add(new RowDefinition(new GridLength(12)));
+        for (var day = 0; day < 7; day++) target.RowDefinitions.Add(new RowDefinition(new GridLength(CellHeight)));
 
-        for (var index = 0; index < rows.Count; index++)
+        target.ColumnSpacing = 1;
+        target.RowSpacing = 1;
+
+        // ЧАСЫ: 24 подписи, 00…23 — как в макете. Пустая клетка над днями остаётся пустой.
+        for (var hour = 0; hour < 24; hour++)
         {
-            var row = rows[index];
-
-            // СЕГОДНЯ — СЛОВОМ, а не одной подложкой: день недели остаётся первым, «сегодня»
-            // добавляется из словаря (три языка), литерала здесь нет.
-            var day = TableGrid.Cell(
-                index == todayIndex
-                    ? string.Format(CultureInfo.CurrentCulture, PanelStrings.PeakDayTodayFormat, row.Day)
-                    : row.Day,
-                minWidth: DayColumnWidth);
-            var peak = TableGrid.Cell(row.PeakWindows, wrap: true);
-            var offPeak = TableGrid.Cell(row.OffPeakWindows, wrap: true);
-
-            // День БЕЗ окон пика — его дешёвая половина тоном «хорошо», тем же, что у строки тарифа
-            // в меню значка: «вне пика весь день» — это не «нет данных», а цена, которая держится
-            // там круглые сутки. Тон тот же, что у подложек, и берётся у того же решения
-            // (PanelLook → TrayPalette), а не подбирается в окне.
-            if (!row.HasPeak) PanelLook.Tone(offPeak, TrayTone.Good);
-
-            // ТЕКУЩЕЕ ОКНО — заметная подложка. Она на ячейке той колонки, в которой человек
-            // находится сейчас, и только в сегодняшней строке: подложка «не сегодня» читалась бы
-            // как ещё одно состояние, которого у таблицы нет.
-            if (index == todayIndex)
+            var label = new TextBlock
             {
-                var current = inPeakNow ? peak : offPeak;
-                current.Classes.Add(PanelLook.PeakNowCellClass);
+                Text = hour.ToString("00", CultureInfo.InvariantCulture),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Bottom,
+            };
+
+            SetFont(label, PanelTokens.LabelSizeKey);
+            SetInk(label, PanelTokens.MutedKey);
+
+            Grid.SetRow(label, 0);
+            Grid.SetColumn(label, hour + 2);
+            target.Children.Add(label);
+        }
+
+        if (agent is null) return;
+
+        var localNow = now.AddMinutes(offsetMinutes);
+        var today = (int)localNow.DayOfWeek;
+        var nowHour = localNow.Hour;
+
+        var windows = agent.PeakWindows
+            .Select(window => Local(window, offsetMinutes))
+            .ToList();
+
+        for (var day = 0; day < 7; day++)
+        {
+            var weekday = (day + 1) % 7;
+
+            var dayLabel = new TextBlock
+            {
+                Text = day < rows.Count ? rows[day].Day : string.Empty,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+
+            SetFont(dayLabel, PanelTokens.LabelSizeKey);
+            SetInk(dayLabel, weekday == today ? PanelTokens.TextKey : PanelTokens.MutedKey);
+
+            if (weekday == today)
+            {
+                dayLabel.Classes.Add(TodayClass);
+                dayLabel.FontWeight = FontWeight.SemiBold;
+
+                // ЦВЕТОМ ЕДИНСТВЕННЫМ ПРИЗНАКОМ «СЕГОДНЯ» БЫТЬ НЕ МОЖЕТ (WCAG 1.4.1): слово
+                // «сегодня» остаётся в доступном имени — глазами его даёт выделенная строка.
+                AutomationProperties.SetName(
+                    dayLabel,
+                    string.Format(
+                        CultureInfo.CurrentCulture,
+                        PanelStrings.PeakDayTodayFormat,
+                        day < rows.Count ? rows[day].Day : string.Empty));
             }
 
-            TableGrid.AddLine(
-                target,
-                line++,
-                Columns.Length,
-                new[] { (day, 0), (peak, 2), (offPeak, 4) },
-                index == todayIndex ? PanelLook.PeakTodayRowClass : null);
+            Grid.SetRow(dayLabel, day + 1);
+            Grid.SetColumn(dayLabel, 0);
+            target.Children.Add(dayLabel);
+
+            for (var hour = 0; hour < 24; hour++)
+            {
+                var peak = windows.Any(window => Covers(window, weekday, hour));
+                var isNow = weekday == today && hour == nowHour;
+
+                var cell = Cell(peak, isNow, isNow && inPeakNow);
+
+                Grid.SetRow(cell, day + 1);
+                Grid.SetColumn(cell, hour + 2);
+                target.Children.Add(cell);
+            }
+        }
+
+        AutomationProperties.SetName(target, PanelStrings.PeakTableTitle);
+    }
+
+    /// <summary>Одна клетка: подложка, заливка пика, синяя «сейчас» и оранжевый угол варианта B.</summary>
+    private static Border Cell(bool peak, bool now, bool corner)
+    {
+        var cell = new Border
+        {
+            Height = CellHeight,
+            CornerRadius = new CornerRadius(1),
+            Classes = { CellClass },
+        };
+
+        if (peak)
+        {
+            cell.Classes.Add(PeakClass);
+            SetBackground(cell, PanelTokens.WarnDotKey);
+        }
+        else
+        {
+            SetBackground(cell, PanelTokens.Surface2Key);
+        }
+
+        if (!now) return cell;
+
+        cell.Classes.Add(NowClass);
+        SetBackground(cell, PanelTokens.PrimaryKey);
+
+        if (!corner) return cell;
+
+        // ВАРИАНТ B (слово владельца): синяя клетка и оранжевый угол в правом верхнем углу;
+        // кромка 1 px цвета подложки отделяет «сейчас» от залитого пика.
+        cell.Classes.Add(CornerClass);
+        cell.BorderThickness = new Thickness(1);
+        SetBorder(cell, PanelTokens.SurfaceKey);
+
+        var triangle = new Avalonia.Controls.Shapes.Path
+        {
+            Data = Geometry.Parse("M6,0 L6,6 L0,0 Z"),
+            Width = 6,
+            Height = 6,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top,
+            Stretch = Stretch.None,
+        };
+
+        triangle.Classes.Add(CornerClass);
+        SetFill(triangle, PanelTokens.WarnDotKey);
+        cell.Child = triangle;
+
+        return cell;
+    }
+
+    /// <summary>Окно, приведённое к местному времени: дни после сдвига и границы в минутах суток.</summary>
+    private readonly record struct LocalWindow(int[] Days, int From, int To)
+    {
+        public bool Wrap => To <= From;
+    }
+
+    private static LocalWindow Local(Agents.PeakWindow window, int offsetMinutes)
+    {
+        var from = Mod(window.FromMinutes + offsetMinutes, 1440);
+        var to = Mod(window.ToMinutes + offsetMinutes, 1440);
+        var shift = DayShift(window.FromMinutes + offsetMinutes);
+
+        var days = window.Days.Select(day => Mod(day + shift, 7)).Distinct().ToArray();
+
+        return new LocalWindow(days, from, to);
+    }
+
+    private static bool Covers(LocalWindow window, int weekday, int hour)
+    {
+        if (!window.Days.Contains(weekday)) return false;
+
+        var minutes = hour * 60;
+
+        return window.Wrap
+            ? minutes >= window.From || minutes < window.To
+            : minutes >= window.From && minutes < window.To;
+    }
+
+    private static int Mod(int value, int modulus) => ((value % modulus) + modulus) % modulus;
+
+    private static int DayShift(int minutes) => minutes >= 0
+        ? minutes / 1440
+        : -((-minutes + 1439) / 1440);
+
+    private static void SetBackground(Border target, string key)
+    {
+        if (Application.Current?.TryFindResource(key, Application.Current.ActualThemeVariant, out var value) == true
+            && value is IBrush brush)
+        {
+            target.Background = brush;
+        }
+    }
+
+    private static void SetBorder(Border target, string key)
+    {
+        if (Application.Current?.TryFindResource(key, Application.Current.ActualThemeVariant, out var value) == true
+            && value is IBrush brush)
+        {
+            target.BorderBrush = brush;
+        }
+    }
+
+    private static void SetFill(Avalonia.Controls.Shapes.Path target, string key)
+    {
+        if (Application.Current?.TryFindResource(key, Application.Current.ActualThemeVariant, out var value) == true
+            && value is IBrush brush)
+        {
+            target.Fill = brush;
+        }
+    }
+
+    private static void SetFont(TextBlock target, string key)
+    {
+        if (Application.Current?.TryFindResource(key, Application.Current.ActualThemeVariant, out var value) == true
+            && value is double size)
+        {
+            target.FontSize = size;
+        }
+    }
+
+    private static void SetInk(TextBlock target, string key)
+    {
+        if (Application.Current?.TryFindResource(key, Application.Current.ActualThemeVariant, out var value) == true
+            && value is IBrush brush)
+        {
+            target.Foreground = brush;
         }
     }
 }

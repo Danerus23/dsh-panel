@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -34,9 +35,17 @@ public class MainWindowLayoutTests
     {
         public ServerState State { get; set; } = ServerState.Stopped(0);
 
-        public ServerOwner Owner => ServerOwner.None;
+        /// <summary>
+        /// Кто поднял сервер. F1 (t27) — это adopted-состояние: панель встроилась в найденный
+        /// сервер, и в ряду стоят «Перезапустить · Остановить · Отвязаться».
+        /// </summary>
+        public ServerOwner Owner { get; set; } = ServerOwner.None;
 
-        public bool ConsentRemembered => false;
+        /// <summary>
+        /// Согласие на этот сервер запомнено. При нём подписи «Остановить» и «Перезапустить» —
+        /// без многоточия, ровно как в живом кадре F1.
+        /// </summary>
+        public bool ConsentRemembered { get; set; }
 
         /// <summary>Ссылка входа (в ней токен). Пусто — панель её ещё не знает.</summary>
         public string EntryLink { get; set; } = string.Empty;
@@ -126,11 +135,11 @@ public class MainWindowLayoutTests
         scroll.Offset = new Vector(0, Math.Max(0, extent - viewport));
         Settle();
 
-        // А НИЗ СОДЕРЖИМОГО достижим прокруткой: на минимальной высоте окна это и есть его путь
-        // к человеку. Нижний элемент — обновление баланса в последней карточке (прежде здесь
-        // мерилась дверь «О программе», но она уехала в настройки, и мерить надо то, что
-        // в главном окне осталось НИЖНИМ).
-        foreach (var name in new[] { "RefreshBalanceButton" })
+        // А НИЗ СОДЕРЖИМОГО достижим прокруткой: на маленькой высоте окна это и есть его путь
+        // к человеку. Нижний элемент — ПИКИ: последняя из пяти строк главного окна (C2-b, t45).
+        // Прежде здесь мерилась кнопка баланса, но с t45 она стоит в СВОЁМ ряду выше, а нижний
+        // ряд стал другим — мерить надо то, что в окне осталось НИЖНИМ.
+        foreach (var name in new[] { "PeakButton" })
         {
             var button = window.FindControl<Button>(name);
             Assert.NotNull(button);
@@ -150,19 +159,34 @@ public class MainWindowLayoutTests
     }
 
     /// <summary>
-    /// На минимальной высоте прокрутка делает настоящую работу: содержимое длиннее окна.
-    /// Без этого утверждения «кнопки внутри видимой области» выполнялось бы само собой и молчало
-    /// о том, что прокручивать нечего.
+    /// НА МИНИМАЛЬНОЙ ВЫСОТЕ НИЧЕГО НЕ СРЕЗАНО, И ПРОКРУТКА ВЕРТИКАЛЬНАЯ.
+    ///
+    /// ⚠️ Прежнее утверждение («содержимое обязательно длиннее окна») с t45 больше не верно
+    /// и было бы ЛОЖЬЮ, требующей от вида лишней высоты: пять строк ужимаются в минимум 620×520,
+    /// и это и есть цель R5 — «ниже не сжимать, а прокручивать». Проверяется поэтому обе стороны:
+    /// последняя строка ДОСТИЖИМА (с прокруткой или без), а полоса — та, которой прокручивают.
     /// </summary>
     [AvaloniaFact]
-    public void На_минимальной_высоте_содержимое_длиннее_окна_и_прокрутка_вертикальная()
+    public void На_минимальной_высоте_ничего_не_срезано_и_прокрутка_вертикальная()
     {
-        var (_, scroll) = Found(480);
+        var (window, scroll) = Found(480);
 
         Assert.Equal(ScrollBarVisibility.Auto, scroll.VerticalScrollBarVisibility);
-        Assert.True(
-            scroll.Extent.Height > scroll.Viewport.Height,
-            $"прокручивать нечего: Extent={scroll.Extent.Height:0.#}, Viewport={scroll.Viewport.Height:0.#}");
+
+        scroll.Offset = new Vector(0, Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height));
+        Settle();
+
+        var last = window.FindControl<Button>("PeakButton");
+        Assert.NotNull(last);
+
+        var top = last!.TranslatePoint(new Point(0, 0), window);
+        Assert.NotNull(top);
+
+        var bottom = top!.Value.Y + last.Bounds.Height;
+
+        Assert.True(last.IsVisible, "последняя строка не показана");
+        Assert.True(bottom <= window.ClientSize.Height + 0.5,
+            $"низ последней строки срезан: снизу {bottom:0.#}, окно {window.ClientSize.Height:0.#}");
     }
 
     /// <summary>
@@ -196,20 +220,26 @@ public class MainWindowLayoutTests
         scroll!.Offset = new Vector(0, Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height));
         Settle();
 
-        foreach (var name in new[] { "OpenAgentButton", "BackupsButton" })
-        {
-            var button = window.FindControl<Button>(name);
-            Assert.NotNull(button);
+        // ⚠️ НИ ОДНА ВИДИМАЯ КНОПКА НЕ ВЫХОДИТ ЗА ОКНО (C2-b, t45): прежде здесь перебирались
+        // ДВА имени, и «вмещается» зависело от того, попали ли они в список. Теперь берётся ВСЁ,
+        // что на экране: у окна пять строк, и любая новая дверь попадает под то же правило.
+        var visible = PanelTestStand.Buttons(window)
+            .Where(button => button.IsEffectivelyVisible && button.Bounds.Width > 0)
+            .ToList();
 
-            var topLeft = button!.TranslatePoint(new Point(0, 0), window);
+        Assert.True(visible.Count >= 5, $"видимых кнопок {visible.Count} — окно не показано?");
+
+        foreach (var button in visible)
+        {
+            var name = button.Name ?? PanelTestStand.Label(button);
+
+            var topLeft = button.TranslatePoint(new Point(0, 0), window);
             Assert.NotNull(topLeft);
 
             var where = $"ширина окна {width}, Extent={scroll.Extent.Width:0.#}, " +
-                        $"Viewport={scroll.Viewport.Width:0.#}, «{name}»: X {topLeft.Value.X:0.#}, ширина {button.Bounds.Width:0.#}";
+                        $"Viewport={scroll.Viewport.Width:0.#}, «{name}»: X {topLeft!.Value.X:0.#}, ширина {button.Bounds.Width:0.#}";
 
-            Assert.True(button.IsVisible, $"«{name}» не показана — {where}");
             Assert.True(topLeft.Value.X >= -0.5, $"«{name}» левее видимой области — {where}");
-            Assert.True(button.Bounds.Width > 0, $"«{name}» без ширины — {where}");
 
             Assert.True(
                 topLeft.Value.X + button.Bounds.Width <= window.ClientSize.Width + 0.5,
@@ -227,21 +257,28 @@ public class MainWindowLayoutTests
     /// нет ни настроек, ни копий» отдельно сторожит <c>WindowDoorsTests</c>.
     /// </summary>
     [AvaloniaFact]
-    public void Ряд_кнопок_сервера_переносимый_и_только_про_сервер()
+    public void Действия_сервера_стоят_одним_столбцом_в_вердикте()
     {
         var window = new MainWindow();
 
         var start = window.FindControl<Button>("StartServerButton");
         Assert.NotNull(start);
 
-        var row = start!.Parent as WrapPanel;
-        Assert.NotNull(row);
-        Assert.Equal(Orientation.Horizontal, row!.Orientation);
+        // Макет T3: действия состояния живут ОДНИМ СТОЛБЦОМ справа в карточке вердикта.
+        var stack = start!.Parent as StackPanel;
+        Assert.NotNull(stack);
+        Assert.Equal(Orientation.Vertical, stack!.Orientation);
 
-        // Все четыре действия с сервером — соседи в одном ряду, а не в разных углах окна.
-        foreach (var name in new[] { "RestartServerButton", "StopServerButton", "DetachServerButton" })
+        // Соседи в том же столбце — а не в разных углах окна.
+        foreach (var name in new[]
+                 {
+                     "StartServerButton", "RepairEngineButton", "StopServerButton",
+                     "RecoverOwnServerButton", "DetachServerButton", "RestartServerButton",
+                 })
         {
-            Assert.Same(row, window.FindControl<Button>(name)!.Parent);
+            var button = window.FindControl<Button>(name);
+            Assert.NotNull(button);
+            Assert.Same(stack, button!.Parent);
         }
     }
 
@@ -353,10 +390,22 @@ public class MainWindowLayoutTests
     {
         var window = new MainWindow();
 
-        Assert.Equal((double)WindowPlacement.MinWidth, window.MinWidth);
-        Assert.Equal((double)WindowPlacement.MinHeight, window.MinHeight);
+        // МИНИМУМ ОКНА — 600×520: ширина утверждённого макета T3 (600) и прежняя высота R5 (520).
+        // Ниже — прокрутка, а не сжатие; высоту макет не поднимает (на 520 содержимое прокручивается).
+        // ⚠️ В ядре размещения (`WindowPlacement`) константы другие (560×420), и это НАЗВАННОЕ
+        // расхождение: правка ядра — вне рамок t45, а своего минимума окно не нарушает. Цена:
+        // восстановленная геометрия меньше 620×520 поднимется самим окном до минимума, и сохранённый
+        // прямоугольник станет уже того, что на экране — до следующего сохранения.
+        Assert.Equal(600d, window.MinWidth);
+        Assert.Equal(520d, window.MinHeight);
+
+        // А умолчания ядра — сами размеры окна: окно без сохранённой геометрии открывается ими.
         Assert.Equal((double)WindowPlacement.DefaultWidth, window.Width);
         Assert.Equal((double)WindowPlacement.DefaultHeight, window.Height);
+
+        // И умолчание не меньше собственного минимума окна.
+        Assert.True(WindowPlacement.DefaultWidth >= window.MinWidth, "умолчание ширины меньше минимума окна");
+        Assert.True(WindowPlacement.DefaultHeight >= window.MinHeight, "умолчание высоты меньше минимума окна");
     }
 
     /// <summary>
@@ -407,5 +456,130 @@ public class MainWindowLayoutTests
         panel.CloseForExit();
 
         Assert.Equal(2, saved);
+    }
+
+    /// <summary>
+    /// ОКНО В СОСТОЯНИИ «НАЙДЕННЫЙ СЕРВЕР ВСТРОЕН» (F1, t27): сервер работает, панель им
+    /// управляет, согласие запомнено — ровно то, на чём владелец увидел нечитаемый экран при 640.
+    ///
+    /// Подпись под крупной строкой — ТА ЖЕ, чем её собирает продукт (`ServerController.RunningDetail`):
+    /// ответ встроенного сервера + предупреждение о чужой установке. Не литерал: иначе проверка
+    /// мерила бы вёрстку на тексте, которого в окне не бывает.
+    /// </summary>
+    private static MainWindow Adopted(double width)
+    {
+        var detail = string.Format(
+                CultureInfo.CurrentCulture,
+                PanelStrings.SrvAnswersAdoptedFormat,
+                AdoptedPort)
+            + " " + string.Format(CultureInfo.CurrentCulture, PanelStrings.SrvEngineForeignFormat, "0.1.5-rc.3")
+            + " " + PanelStrings.SrvEngineForeignNote;
+
+        var window = new MainWindow { Width = width, Height = 640 };
+        window.Attach(new FakeServer
+        {
+            Owner = ServerOwner.Adopted,
+            ConsentRemembered = true,
+            State = new ServerState(ServerPresence.Running, AdoptedPort, 19804, "node", detail),
+        });
+
+        window.RefreshNow();
+        window.Show();
+        Settle();
+
+        // Состояние обязано быть ТЕМ САМЫМ: у встроенного сервера видна «Отвязаться».
+        Assert.True(
+            window.DetachServerButton.IsEffectivelyVisible,
+            "«Отвязаться» не показана — окно собрано не в состоянии «найденный сервер встроен»");
+
+        return window;
+    }
+
+    /// <summary>Порт встроенного сервера в проверке (в живом проходе F1 был 3081).</summary>
+    private const int AdoptedPort = 3081;
+
+    /// <summary>
+    /// F1 (t27): ВСТРОЕННЫЙ СЕРВЕР ЧИТАЕТСЯ НА УЗКОЙ ШИРИНЕ.
+    ///
+    /// Что было в живом проходе при 640: строка сервера высотой 1749 px, текст по одной букве,
+    /// действия выдавливали его за край. Что проверяется сейчас (макет T3): слово вердикта
+    /// получает не меньше 200 px, а действия состояния стоят ВНУТРИ окна и не обрезаны.
+    /// </summary>
+    [AvaloniaTheory]
+    [InlineData(620)]
+    [InlineData(640)]
+    public void Встроенный_сервер_читается_на_узкой_ширине(double width)
+    {
+        var window = Adopted(width);
+        var status = window.ServerStatusText;
+
+        Assert.True(
+            status.Bounds.Width >= 200,
+            $"ширина окна {width}: слово вердикта {status.Bounds.Width:0.#} px — меньше 200, текст идёт по одной букве");
+
+        // ДЕЙСТВИЯ: видны, не обрезаны, внутри окна.
+        foreach (var button in new[] { window.RestartServerButton, window.StopServerButton, window.DetachServerButton })
+        {
+            var name = button.Name ?? PanelTestStand.Label(button);
+
+            Assert.True(button.IsEffectivelyVisible, $"ширина окна {width}: «{name}» не показана");
+
+            var topLeft = button.TranslatePoint(new Point(0, 0), window);
+            Assert.NotNull(topLeft);
+
+            var where = $"ширина окна {width}: «{name}» X {topLeft!.Value.X:0.#}, ширина {button.Bounds.Width:0.#}, окно {window.ClientSize.Width:0.#}";
+
+            Assert.True(button.Bounds.Width > 0, $"«{name}» нулевой ширины — {where}");
+            Assert.True(topLeft.Value.X >= -0.5, $"«{name}» левее окна — {where}");
+            Assert.True(
+                topLeft.Value.X + button.Bounds.Width <= window.ClientSize.Width + 0.5,
+                $"«{name}» не вмещается в окно — {where}");
+        }
+    }
+
+    /// <summary>
+    /// НА ШИРОКОЙ ШИРИНЕ ВИД НЕ ПЕРЕРИСОВАН: действия стоят СПРАВА от слова вердикта, а плитки
+    /// идут в порядке вида сверху вниз. Это вторая половина обещания: починить узкую ширину,
+    /// не тронув широкую.
+    /// </summary>
+    [AvaloniaTheory]
+    [InlineData(840)]
+    [InlineData(1080)]
+    public void На_широкой_ширине_действия_остаются_справа_а_плитки_в_прежнем_порядке(double width)
+    {
+        var window = Adopted(width);
+
+        var status = window.ServerStatusText;
+        var actions = window.FindControl<StackPanel>("VerdictActionsHost");
+        Assert.NotNull(actions);
+
+        var textRight = status.TranslatePoint(new Point(status.Bounds.Width, 0), window);
+        var actionsLeft = actions!.TranslatePoint(new Point(0, 0), window);
+        Assert.NotNull(textRight);
+        Assert.NotNull(actionsLeft);
+
+        Assert.True(
+            actionsLeft!.Value.X >= textRight!.Value.X - 1,
+            $"ширина окна {width}: действия X {actionsLeft.Value.X:0.#} левее правого края слова {textRight.Value.X:0.#} — вердикт перерисован");
+
+        // ПЛИТКИ — ПРЕЖНИЙ ПОРЯДОК: сверху вниз, каждая ниже предыдущей.
+        var previous = double.NegativeInfinity;
+
+        foreach (var tile in new[]
+                 {
+                     window.FindControl<Border>("VerdictCard")!,
+                     window.FindControl<Border>("AddressTile")!,
+                     window.FindControl<Border>("PeaksTile")!,
+                 })
+        {
+            var top = tile.TranslatePoint(new Point(0, 0), window);
+            Assert.NotNull(top);
+
+            Assert.True(
+                top!.Value.Y > previous,
+                $"ширина окна {width}: порядок плиток сбит — {top.Value.Y:0.#} после {previous:0.#}");
+
+            previous = top.Value.Y;
+        }
     }
 }

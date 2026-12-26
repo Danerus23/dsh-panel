@@ -294,7 +294,7 @@ public class SettingsFolderDoorTests
     /// оболочке нечего открывать, она отказывает. Ради этого путь и не создаётся.
     /// </summary>
     [AvaloniaFact]
-    public void Кнопка_в_окне_называет_причину_отказа()
+    public void Кнопки_в_шапке_нет_а_дверь_контроллера_отказывает()
     {
         var dir = Path.Combine(Path.GetTempPath(), "dsh-panel-settings-door", Guid.NewGuid().ToString("N"));
         var paths = AppPaths.Under(dir);
@@ -313,16 +313,12 @@ public class SettingsFolderDoorTests
             // Состояние то самое, в котором отказ и возможен: каталога нет, права нет.
             Assert.False(Directory.Exists(dir));
 
-            var open = window.FindControl<Button>("OpenFolderButton");
-            Assert.NotNull(open);
+            // DEF-236 (S1): кнопки «Открыть файл настроек» в шапке БОЛЬШЕ НЕТ — там только заголовок.
+            Assert.Null(window.FindControl<Button>("OpenFolderButton"));
 
-            open!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-            PanelTestStand.Settle();
-
-            var status = window.FindControl<TextBlock>("StatusText");
-
-            Assert.NotNull(status);
-            Assert.Equal(PanelStrings.SettingsFolderRefusedLog, status!.Text);
+            // Дверь контроллера остаётся честной и проверяется напрямую: прав нет — отказ словами.
+            Assert.False(controller.OpenSettingsFolder(out var error));
+            Assert.Equal(PanelStrings.SettingsFolderRefusedLog, error);
 
             window.CloseQuietly();
         }

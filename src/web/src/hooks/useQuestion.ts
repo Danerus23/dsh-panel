@@ -9,7 +9,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiFailure, loadQuestion, sendAnswer, sendCancel } from "../api";
-import { QUESTION_POLL_MS } from "../config";
+import { QUESTION_POLL_MS, QUESTION_TOAST_MS } from "../config";
 import {
   parseQuestion,
   pollAllowed,
@@ -23,9 +23,18 @@ export type ActionResult = { ok: boolean; message: string };
 
 type QuestionContext = { eventId: string; sessionId: string };
 
+export type QuestionNotice = {
+  eventId: string;
+  /** Сессия вопроса, к которому относится исход (тост показывается только в ней). */
+  sessionId: string;
+  message: string;
+};
+
 export type QuestionApi = {
   pending: PendingQuestion | null;
   outcome: QuestionOutcome | null;
+  /** DEF-299: краткий тост «вопрос уже отвечен на компьютере» — живёт ~5 с и гаснет сам. */
+  notice: QuestionNotice | null;
   /** К какому событию/сессии относится итог (последний известный вопрос). */
   context: QuestionContext | null;
   error: string;
@@ -51,6 +60,9 @@ export function useQuestion(visible: boolean, enabled: boolean): QuestionApi {
   const [nonce, setNonce] = useState(0);
   const suspendedUntil = useRef(0);
   const known = useRef<QuestionContext | null>(null);
+  /** Какой `taken` уже объявлен тостом: повторный опрос того же события не перезапускает тост. */
+  const announcedTaken = useRef<string | null>(null);
+  const [notice, setNotice] = useState<QuestionNotice | null>(null);
 
   const remember = useCallback((next: QuestionContext) => {
     known.current = next;
@@ -62,6 +74,13 @@ export function useQuestion(visible: boolean, enabled: boolean): QuestionApi {
     suspendedUntil.current = Date.now() + ms;
   }, []);
 
+  // DEF-299: тост «уже отвечен на компьютере» — transient (~5 с), затем снимается сам;
+  // `announcedTaken` не даёт повторным ответам опроса вернуть его снова.
+  useEffect(() => {
+    if (notice === null) return;
+    const timer = setTimeout(() => setNotice(null), QUESTION_TOAST_MS);
+    return () => clearTimeout(timer);
+  }, [notice]);
   useEffect(() => {
     if (!visible || !enabled) return;
     let stopped = false;
@@ -89,6 +108,7 @@ export function useQuestion(visible: boolean, enabled: boolean): QuestionApi {
             if (known.current === null || known.current.eventId !== parsed.eventId) {
               // Новый вопрос начинает новый набор: старый итог больше не показываем.
               remember({ eventId: parsed.eventId, sessionId: parsed.sessionId });
+              setNotice(null);
               setOutcome((current) =>
                 current !== null && current.eventId !== parsed.eventId ? null : current,
               );
@@ -100,6 +120,20 @@ export function useQuestion(visible: boolean, enabled: boolean): QuestionApi {
             // Итог показываем, только если он про ИЗВЕСТНЫЙ нам вопрос (иначе это чужое событие).
             if (known.current === null || known.current.eventId === parsed.eventId) {
               if (known.current === null) remember({ eventId: parsed.eventId, sessionId: "" });
+              if (parsed.kind === "taken") {
+                // DEF-299: «вопрос уже отвечен на компьютере» — ОДИН краткий тост на событие.
+                // Повторный опрос того же `taken` (каждые 2 с) его НЕ перезапускает.
+                if (announcedTaken.current !== parsed.eventId) {
+                  announcedTaken.current = parsed.eventId;
+                  setNotice({
+                    eventId: parsed.eventId,
+                    sessionId: known.current?.sessionId ?? "",
+                    message: parsed.message,
+                  });
+                }
+              } else {
+                setNotice(null);
+              }
               setOutcome(parsed);
             }
           }
@@ -127,6 +161,7 @@ export function useQuestion(visible: boolean, enabled: boolean): QuestionApi {
       try {
         const message = await sendAnswer(eventId, answers);
         setPending(null);
+        setNotice(null);
         setOutcome({ kind: "answered", eventId, message });
         return { ok: true, message };
       } catch (failure) {
@@ -146,6 +181,7 @@ export function useQuestion(visible: boolean, enabled: boolean): QuestionApi {
       try {
         const message = await sendCancel(eventId);
         setPending(null);
+        setNotice(null);
         setOutcome({ kind: "cancelled", eventId, message });
         return { ok: true, message };
       } catch (failure) {
@@ -159,5 +195,5 @@ export function useQuestion(visible: boolean, enabled: boolean): QuestionApi {
     [refresh],
   );
 
-  return { pending, outcome, context, error, send, cancel, refresh, suspend };
+  return { pending, outcome, notice, context, error, send, cancel, refresh, suspend };
 }

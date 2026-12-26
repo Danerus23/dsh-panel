@@ -1,3 +1,4 @@
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Markup.Xaml;
 using DshPanel.Balance;
@@ -51,6 +52,12 @@ public partial class PeakWindow : Window
     public PeakWindow()
     {
         InitializeComponent();
+        AutomationProperties.SetName(RefreshBar, PanelStrings.AriaPricingParseRunning);
+
+        // СЕТКА ТЯНЕТСЯ ПО ШИРИНЕ КАРТОЧКИ (t55): в макете 24 колонки `1fr`, а вертикальная
+        // панель меряет детей без конечной ширины — без явной ширины звёздные колонки сжимаются
+        // до подписей часов и справа остаётся пусто. Ширина берётся из карточки, высоты не трогаются.
+        PeakChartCard.SizeChanged += (_, _) => FitPeakTable();
 
         Icon = PanelIcon.Window;
 
@@ -165,7 +172,7 @@ public partial class PeakWindow : Window
             PanelLook.Tone(NowText, TrayTone.Neutral);
 
             _rows = Array.Empty<PeakTableRow>();
-            PeakTableView.Fill(PeakTablePanel, _rows);
+        PeakTableView.Fill(PeakTablePanel, null, _rows, offset, now, inPeakNow: false);
 
             return;
         }
@@ -188,7 +195,23 @@ public partial class PeakWindow : Window
         PanelLook.Tone(NowText, TrayStatus.PeakTone(state.InPeak));
 
         _rows = PeakTable.Rows(agent, offset);
-        PeakTableView.Fill(PeakTablePanel, _rows, PeakTable.TodayIndex(now), state.InPeak);
+        PeakTableView.Fill(PeakTablePanel, agent, _rows, offset, now, state.InPeak);
+    }
+
+    /// <summary>
+    /// Растянуть сетку на ширину карточки: 24 звёздные колонки получают ≈20–21 px при 620,
+    /// как `repeat(24, 1fr)` макета. Высота клеток и строк не меняется.
+    /// </summary>
+    private void FitPeakTable()
+    {
+        // ПРАВЫЙ ОТСТУП 4 px — поле макета (t64): сетка кончается там же, где у макета, а не у края контента.
+        var width = PeakChartCard.Bounds.Width - PeakChartCard.Padding.Left - PeakChartCard.Padding.Right
+            - PeakTableView.TableRightInset;
+
+        if (width <= 0) return;
+        if (Math.Abs(PeakTablePanel.Width - width) < 0.5) return;
+
+        PeakTablePanel.Width = width;
     }
 
     /// <summary>
@@ -206,10 +229,16 @@ public partial class PeakWindow : Window
 
         PriceTableView.Fill(PriceTablePanel, rows);
 
+
         // Подсказка кнопки называет СОСТОЯНИЕ, а не только действие: у недоступной — причину,
         // у занятой — что разбор уже идёт (PanelToolTip показывает подсказку и у недоступной).
         var busy = _pricing?.Busy == true;
         var allowed = _pricing?.Allowed ?? false;
+
+        // ПОЛОСА — ТОЛЬКО ОТ СВОЕГО РАЗБОРА (t80), не от баланса: Busy живёт у IPricingControl.
+        RefreshBar.IsVisible = busy;
+        RefreshBusyText.IsVisible = busy;
+        RefreshBusyText.Text = busy ? PanelStrings.TipPeakRefreshBusy : string.Empty;
 
         RefreshPriceButton.IsEnabled = allowed && !busy;
         PanelToolTip.Set(

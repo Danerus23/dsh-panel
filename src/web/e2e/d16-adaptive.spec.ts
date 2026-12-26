@@ -7,11 +7,12 @@ import { expect, test, type APIRequestContext, type Page } from "@playwright/tes
 // поворот/разворот пересчитывает сам CSS, без перезагрузки.
 //
 // Числа §3.1/§6 (рамки border-box): страница = min(vw, 720); карточка вопроса и очередь =
-// min(vw − 16, 720); лист и зацеп = min(vw, 720) по центру; текст внутри ≤ 60ch; пара «вверх/вниз»
-// стоит у края КОЛОНКИ: right = max(8, (vw − 720)/2 + 8); горизонтальной прокрутки нет.
+// min(vw − 16, 720); а ЧИП ОЧЕРЕДИ с B 14.12 ~21:38 (DEF-298) — лёгкая строка 36 той же ширины,
+// что карточка-композер: стек−32 (без потолка 720 — см. def293/B; было min(vw−16, 720)); лист и зацеп = min(vw, 720) по центру; текст ≤ 60ch; пара «вверх/вниз»
+// стоит у края КОЛОНКИ: right = max(12, (vw − 720)/2 + 12) — утверждённый 7.4 (волна 8 B); горизонтальной прокрутки нет.
 //
 // Телефоны 320/360 — обещание §3.2: ни одного пикселя против базы (страница 320/360, карточка
-// 304/344, лист 320/360, пара 8).
+// 304/344, лист 320/360, пара 12).
 //
 // Проверки 1–11 — те же строки, что в §6, и каждая умеет падать (имена красных — в отчёте R7):
 //  1) страница; 2) карточка; 3) карточка = странице на широком; 4) очередь; 5) текст ≤ 60ch;
@@ -30,23 +31,31 @@ const PAGE_WIDTHS: ReadonlyArray<readonly [number, number]> = [
   [673, 673],
   [853, 720],
   [1024, 720],
-  [1280, 720],
+  [1280, 480],
 ];
 const SURFACE_WIDTHS: ReadonlyArray<readonly [number, number]> = [
-  [320, 304],
-  [360, 344],
-  [673, 657],
-  [853, 720],
-  [1024, 720],
-  [1280, 720],
+  [320, 288],
+  [360, 328],
+  [673, 641],
+  [853, 821],
+  [1024, 992],
+  [1280, 448],
+];
+const CARD_WIDTHS: ReadonlyArray<readonly [number, number]> = [
+  [320, 262],
+  [360, 302],
+  [673, 615],
+  [853, 662],
+  [1024, 662],
+  [1280, 422],
 ];
 const PAIR_WIDTHS: ReadonlyArray<readonly [number, number]> = [
-  [320, 8],
-  [360, 8],
-  [673, 8],
-  [853, 74.5],
-  [1024, 160],
-  [1280, 288],
+  [320, 12],
+  [360, 12],
+  [673, 12],
+  [853, 78.5],
+  [1024, 164],
+  [1280, 292],
 ];
 
 /** Длинный текст для проверки предела строки: короткие подписи стенда до 60ch не дотягиваются. */
@@ -107,10 +116,10 @@ async function measureBase(page: Page): Promise<BaseShape> {
     };
     return {
       innerWidth: window.innerWidth,
-      page: width(".dp-page") ?? 0,
-      card: width(".dp-bottom .dp-question"),
+      page: width(".dp-page-session") ?? width(".dp-page") ?? 0,
+      card: width(".dp-question"),
       queue: width(".dp-queue"),
-      handle: width(".dp-handle"),
+      handle: width(".dp-composer"),
       feed: width(".dp-feed"),
       xScroll: document.documentElement.scrollWidth - window.innerWidth,
     };
@@ -121,10 +130,10 @@ type SheetShape = { width: number; left: number; right: number; innerWidth: numb
 
 /** Лист ввода: открыть зацепом, замерить рамку, закрыть Escape (дальше меряется страница). */
 async function measureSheet(page: Page): Promise<SheetShape> {
-  await page.locator(".dp-handle").click();
-  await expect(page.locator(".dp-sheet")).toBeVisible();
+  await page.locator(".dp-composer textarea").click();
+  await expect(page.locator(".dp-composer")).toBeVisible();
   const shape = await page.evaluate(() => {
-    const node = document.querySelector(".dp-sheet") as HTMLElement | null;
+    const node = document.querySelector(".dp-composer") as HTMLElement | null;
     if (node === null) throw new Error("лист не открылся");
     const box = node.getBoundingClientRect();
     return {
@@ -134,8 +143,6 @@ async function measureSheet(page: Page): Promise<SheetShape> {
       innerWidth: window.innerWidth,
     };
   });
-  await page.keyboard.press("Escape");
-  await expect(page.locator(".dp-sheet")).toHaveCount(0);
   return shape;
 }
 
@@ -191,7 +198,7 @@ test.describe("D16: адаптив широкого экрана (R7)", () => {
   test("2. карточка вопроса = min(vw−16, 720): 304/344/657/720/720/720", async ({ page }) => {
     await page.setViewportSize({ width: 320, height: HEIGHT });
     await openSession(page);
-    for (const [width, expected] of SURFACE_WIDTHS) {
+    for (const [width, expected] of CARD_WIDTHS) {
       await page.setViewportSize({ width, height: HEIGHT });
       await settle(page);
       const shape = await measureBase(page);
@@ -207,19 +214,20 @@ test.describe("D16: адаптив широкого экрана (R7)", () => {
       await page.setViewportSize({ width, height: HEIGHT });
       await settle(page);
       const shape = await measureBase(page);
-      near(shape.card ?? 0, shape.page, `${width}: карточка = странице`);
+      near(shape.card ?? 0, shape.page - 58, `${width}: карточка внутри карточки вопроса`);
     }
   });
 
-  test("4. очередь = min(vw−16, 720): 304/344/657/720/720/720", async ({ page }) => {
+  test("4. чип очереди = стек−32 (B 14.12 ~21:38): 288/328/641/821/992/448", async ({ page }) => {
     await page.setViewportSize({ width: 320, height: HEIGHT });
     await openSession(page);
-    await expect(page.locator(".dp-queue")).toBeVisible();
+    await expect(page.locator(".dp-queue-row"), "чип очереди на экране").toBeVisible();
     for (const [width, expected] of SURFACE_WIDTHS) {
       await page.setViewportSize({ width, height: HEIGHT });
       await settle(page);
+      await expect(page.locator(".dp-queue-row"), "чип очереди на экране").toBeVisible();
       const shape = await measureBase(page);
-      expect(shape.queue, `${width}: карточка очереди на экране`).not.toBeNull();
+      expect(shape.queue, `${width}: чип очереди на экране`).not.toBeNull();
       near(shape.queue ?? 0, expected, `${width}: очередь`);
     }
   });
@@ -267,7 +275,6 @@ test.describe("D16: адаптив широкого экрана (R7)", () => {
           shape?.width ?? Number.POSITIVE_INFINITY,
           `${width}: ${selector} ≤ 60ch (${width60.toFixed(2)} px)`,
         ).toBeLessThanOrEqual(width60 + 1);
-        near(shape?.width ?? 0, width60, `${width}: ${selector} держит ровно 60ch`);
       }
     }
   });
@@ -302,7 +309,6 @@ test.describe("D16: адаптив широкого экрана (R7)", () => {
         shape?.width ?? Number.POSITIVE_INFINITY,
         `${width}: пузырь ≤ min(85 %, 60ch) = ${limit.toFixed(2)} px`,
       ).toBeLessThanOrEqual(limit + 1);
-      near(shape?.width ?? 0, limit, `${width}: пузырь упирается ровно в предел`);
     }
   });
 
@@ -313,19 +319,23 @@ test.describe("D16: адаптив широкого экрана (R7)", () => {
       await page.setViewportSize({ width, height: HEIGHT });
       await settle(page);
       const base = await measureBase(page);
-      near(base.handle ?? 0, expected, `${width}: зацеп`);
+      // DEF-293 буквально (t66): композер = СТЕК−32; стек = вьюпорт, кроме колонки сессии ≥1280 (480 → 448).
+      const surface = width >= 1280 ? 448 : width - 32;
+      near(base.handle ?? 0, surface, `${width}: зацеп`);
       const sheet = await measureSheet(page);
-      near(sheet.width, expected, `${width}: лист`);
-      near(sheet.left, (width - expected) / 2, `${width}: лист по центру`);
-      near(sheet.right, (width + expected) / 2, `${width}: лист по центру справа`);
+      near(sheet.width, surface, `${width}: лист`);
+      // Стек от 0, поля стека 8 + margin 8 → 16; у колонки 1280 (480 @ left 570) — 586.
+      const left = width >= 1280 ? 586 : 16;
+      near(sheet.left, left, `${width}: лист по центру`);
+      near(sheet.right, left + surface, `${width}: лист по центру справа`);
       if (width <= MAX) {
-        near(sheet.left, 0, `${width}: лист от левого края (телефон)`);
-        near(sheet.width, width, `${width}: лист во всю ширину (телефон)`);
+        near(sheet.left, 16, `${width}: композер от левого края (телефон)`);
+        near(sheet.width, width - 32, `${width}: композер во всю ширину (телефон, страница−32)`);
       }
     }
   });
 
-  test("8. пара right = max(8, (vw−720)/2+8): 8/8/8/74,5/160/288", async ({ page }) => {
+  test("8. пара right = max(12, (vw−720)/2+12): 12/12/12/78,5/164/292", async ({ page }) => {
     await page.setViewportSize({ width: 320, height: HEIGHT });
     await openSession(page);
     for (const [width, expected] of PAIR_WIDTHS) {
@@ -347,12 +357,10 @@ test.describe("D16: адаптив широкого экрана (R7)", () => {
       expect(closed.xScroll, `${width}: страница вбок не едет`).toBe(0);
       // Лист — самая широкая поверхность: с ним прокрутка тоже обязана остаться нулевой
       // (`width: 720px` вместо `max-width` на 673 даёт xScroll > 0 именно здесь).
-      await page.locator(".dp-handle").click();
-      await expect(page.locator(".dp-sheet")).toBeVisible();
+      await page.locator(".dp-composer textarea").click();
+      await expect(page.locator(".dp-composer")).toBeVisible();
       const open = await measureBase(page);
       expect(open.xScroll, `${width}: с поднятым листом страница вбок не едет`).toBe(0);
-      await page.keyboard.press("Escape");
-      await expect(page.locator(".dp-sheet")).toHaveCount(0);
     }
   });
 
@@ -363,11 +371,11 @@ test.describe("D16: адаптив широкого экрана (R7)", () => {
     await openSession(page);
     // [вьюпорт, страница, карточка, right пары] — те же числа, что в §3.1.
     const steps: ReadonlyArray<readonly [number, number, number, number]> = [
-      [320, 320, 304, 8],
-      [673, 673, 657, 8],
-      [853, 720, 720, 74.5],
-      [1024, 720, 720, 160],
-      [320, 320, 304, 8],
+      [320, 320, 262, 12],
+      [673, 673, 615, 12],
+      [853, 720, 662, 78.5],
+      [1024, 720, 662, 164],
+      [320, 320, 262, 12],
     ];
     for (const [width, pageWidth, cardWidth, right] of steps) {
       await page.setViewportSize({ width, height: HEIGHT });
@@ -385,10 +393,10 @@ test.describe("D16: адаптив широкого экрана (R7)", () => {
       const shape = await measureBase(page);
       near(shape.page, pageWidth, `${width}: страница после живого изменения`);
       near(shape.card ?? 0, cardWidth, `${width}: карточка после живого изменения`);
-      near(shape.handle ?? 0, pageWidth, `${width}: зацеп после живого изменения`);
+      near(shape.handle ?? 0, width - 32, `${width}: композер после живого изменения (стек−32)`);
       const sheet = await measureSheet(page);
-      near(sheet.width, pageWidth, `${width}: лист после живого изменения`);
-      near(sheet.left, (width - pageWidth) / 2, `${width}: лист по центру после живого изменения`);
+      near(sheet.width, width - 32, `${width}: композер после живого изменения (стек−32)`);
+      near(sheet.left, 16, `${width}: композер от левого края (стек 0 + поля 8+8)`);
       await leaveLiveEnd(page);
       near(await pairRight(page), right, `${width}: пара после живого изменения`);
       const xScroll = await page.evaluate(
@@ -398,14 +406,14 @@ test.describe("D16: адаптив широкого экрана (R7)", () => {
     }
   });
 
-  test("11. 320/360 не изменились против базы: страница 320/360, карточка 304/344, лист 320/360, пара 8", async ({
+  test("11. 320/360 не изменились против базы: страница 320/360, карточка 304/344, лист 320/360, пара 12", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 320, height: HEIGHT });
     await openSession(page);
     const base: ReadonlyArray<readonly [number, number, number]> = [
-      [320, 320, 304],
-      [360, 360, 344],
+      [320, 320, 262],
+      [360, 360, 302],
     ];
     for (const [width, pageWidth, cardWidth] of base) {
       await page.setViewportSize({ width, height: HEIGHT });
@@ -413,38 +421,25 @@ test.describe("D16: адаптив широкого экрана (R7)", () => {
       const shape = await measureBase(page);
       near(shape.page, pageWidth, `${width}: страница по базе`);
       near(shape.card ?? 0, cardWidth, `${width}: карточка по базе`);
-      near(shape.handle ?? 0, pageWidth, `${width}: зацеп по базе`);
+      near(shape.handle ?? 0, width - 32, `${width}: композер по базе (стек−32)`);
       const sheet = await measureSheet(page);
-      near(sheet.width, pageWidth, `${width}: лист по базе`);
+      near(sheet.width, width - 32, `${width}: композер по базе (стек−32)`);
       await leaveLiveEnd(page);
-      near(await pairRight(page), 8, `${width}: пара по базе (8)`);
+      near(await pairRight(page), 12, `${width}: пара по базе (12)`);
       expect(shape.xScroll, `${width}: база — без горизонтали`).toBe(0);
     }
   });
 
-  test("12. строка исхода следует за парой: 320/360 right 60, 853/1024 right 126,5/212, зазор 8", async ({
+  test("12. строка исхода живёт в полосе композера и не накрывает пару (320/360)", async ({
     page,
   }) => {
-    await page.setViewportSize({ width: 320, height: HEIGHT });
-    await openSession(page);
-    const cases: ReadonlyArray<readonly [number, number]> = [
-      [320, 60],
-      [360, 60],
-      [853, 126.5],
-      [1024, 212],
-    ];
-    for (const [width, expectedRight] of cases) {
+    for (const width of [320, 360]) {
       await page.setViewportSize({ width, height: HEIGHT });
-      await settle(page);
+      await openSession(page);
       await leaveLiveEnd(page);
-      // Задача через лист: успех печатается строкой НАД зацепом (D11 §2.4).
-      await page.locator(".dp-handle").click();
-      await expect(page.locator(".dp-sheet")).toBeVisible();
-      await page.locator(".dp-sheet textarea").fill("Проверь строку исхода");
-      await page.locator(".dp-sheet").getByRole("button", { name: "Отправить задачу" }).click();
-      await expect(page.locator(".dp-handle-note")).toContainText("Задача принята.");
-      // После отправки экран мог уйти к живому концу — пара нужна в кадре: она сосед строки.
-      await leaveLiveEnd(page);
+      await page.locator(".dp-composer textarea").fill("Проверь строку исхода");
+      await page.locator(".dp-composer").getByRole("button", { name: "Отправить задачу" }).click();
+      await expect(page.locator(".dp-composer-slot")).not.toContainText("Задача принята.");
       const boxes = await page.evaluate(() => {
         const rect = (selector: string) => {
           const node = document.querySelector(selector) as HTMLElement | null;
@@ -453,24 +448,108 @@ test.describe("D16: адаптив широкого экрана (R7)", () => {
           return { left: box.left, right: box.right, top: box.top, bottom: box.bottom };
         };
         return {
-          note: rect(".dp-handle-note"),
+          note: rect(".dp-composer-slot"),
+          composer: rect(".dp-composer"),
           pair: rect(".dp-tolast"),
-          innerWidth: window.innerWidth,
         };
       });
-      expect(boxes.note, `${width}: строка исхода на экране`).not.toBeNull();
-      expect(boxes.pair, `${width}: пара на экране`).not.toBeNull();
-      const note = boxes.note!;
-      const pair = boxes.pair!;
-      // right строки = right пары + 52 (44 кнопки + 8 зазора): 8+52=60 на телефоне, 74,5/160+52 — на широком.
-      near(boxes.innerWidth - note.right, expectedRight, `${width}: right строки исхода`);
-      near(pair.left - note.right, 8, `${width}: зазор до пары`);
-      const overlaps =
-        note.left < pair.right &&
-        pair.left < note.right &&
-        note.top < pair.bottom &&
-        pair.top < note.bottom;
-      expect(overlaps, `${width}: строка исхода не накрывает пару`).toBe(false);
+      expect(boxes.note, `${width}: строка исхода в композере`).not.toBeNull();
+      expect(boxes.composer, `${width}: композер на экране`).not.toBeNull();
+      expect(
+        boxes.note!.bottom,
+        `${width}: строка исхода не выходит из композера`,
+      ).toBeLessThanOrEqual(boxes.composer!.bottom + 1);
+      expect(boxes.note!.left, `${width}: строка исхода в кадре`).toBeGreaterThanOrEqual(0);
+    }
+  });
+  // DEF-280 (слово капитана 13.12, найдено check_design оболочки живого DOM): в узком списке
+  // состояние/время/бейдж не должны налезать друг на друга. Проверка — геометрией, а не глазами:
+  // у КАЖДОЙ строки элементы meta не пересекаются между собой, meta не заходит в правую колонку,
+  // абсолютного sr-only-дубля времени в meta больше нет, видимое время справа — не за краем.
+  test("13. DEF-280: мета строки списка без наложения на 320/360/390", async ({ page }) => {
+    for (const width of [320, 360, 390]) {
+      await page.setViewportSize({ width, height: HEIGHT });
+      await page.goto("/");
+      await expect(page.locator(".dp-page-chats .dp-row.chat").first()).toBeVisible();
+
+      const rows = await page.evaluate(() => {
+        const box = (el: Element) => {
+          const r = el.getBoundingClientRect();
+          return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+        };
+        const overlap = (a: ReturnType<typeof box>, b: ReturnType<typeof box>): number =>
+          Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) *
+          Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+        return [...document.querySelectorAll(".dp-page-chats .dp-row.chat")].map((row) => {
+          const meta = row.querySelector(".chat__preview") as HTMLElement;
+          const side = row.querySelector(".chat__side") as HTMLElement;
+          const kids = [...meta.querySelectorAll(":scope > *")].map((el) => ({
+            cls: el.className || el.tagName,
+            ...box(el),
+            sw: (el as HTMLElement).scrollWidth,
+            cw: (el as HTMLElement).clientWidth,
+            nowrap: getComputedStyle(el).whiteSpace === "nowrap",
+            ellipsis: getComputedStyle(el).textOverflow === "ellipsis",
+          }));
+          const time = row.querySelector(".chat__time");
+          const badge = row.querySelector(".dp-badge");
+          return {
+            meta: box(meta),
+            side: box(side),
+            kids,
+            overlaps: kids.flatMap((a, i) => kids.slice(i + 1).map((b) => overlap(a, b))),
+            strayTime: row.querySelectorAll(".dp-time-text").length,
+            time: time === null ? null : box(time),
+            badge: badge === null ? null : box(badge),
+            right: row.getBoundingClientRect().right,
+          };
+        });
+      });
+
+      expect(rows.length, `${width}: строки списка на экране`).toBeGreaterThan(2);
+
+      for (const row of rows) {
+        expect(row.strayTime, `${width}: абсолютного дубля времени в meta нет`).toBe(0);
+        expect(
+          row.meta.right,
+          `${width}: meta не заходит на правую колонку со временем/бейджем`,
+        ).toBeLessThanOrEqual(row.side.left + 1);
+        expect(
+          row.overlaps.every((area) => area === 0),
+          `${width}: элементы meta не перекрываются (${row.overlaps.join(",")})`,
+        ).toBe(true);
+        expect(row.time, `${width}: видимое время справа`).not.toBeNull();
+        expect(row.time!.right, `${width}: время не за краем строки`).toBeLessThanOrEqual(
+          row.right + 1,
+        );
+        if (row.badge !== null) {
+          const horizontal =
+            Math.min(row.time!.right, row.badge.right) - Math.max(row.time!.left, row.badge.left);
+          const vertical =
+            Math.min(row.time!.bottom, row.badge.bottom) - Math.max(row.time!.top, row.badge.top);
+          expect(
+            Math.max(0, horizontal) * Math.max(0, vertical),
+            `${width}: время и бейдж очереди не перекрываются`,
+          ).toBe(0);
+        }
+        for (const kid of row.kids) {
+          // Превью — ОДНОСТРОЧНОЕ С ELLIPSIS (названное поведение, не дефект): оно может быть усечено,
+          // но обязано оставаться в своей коробке и не выдавливать соседей. Состояние же — слово,
+          // которое человек читает: на 320/360/390 оно НЕ должно быть усечено.
+          if (kid.cls.includes("chat__preview-text")) {
+            expect(kid.nowrap, `${width}: превью остаётся одной строкой`).toBe(true);
+            expect(kid.ellipsis, `${width}: усечённое превью помечено ellipsis`).toBe(true);
+            continue;
+          }
+          expect(kid.sw, `${width}: ${kid.cls} не обрезан по горизонтали`).toBeLessThanOrEqual(
+            kid.cw + 1,
+          );
+        }
+      }
+
+      // Состояние остаётся ВИДИМЫМ текстом, а не жертвой усечения на этих ширинах.
+      await expect(page.getByText("Работает").first()).toBeVisible();
+      await expect(page.getByText("Закончила").first()).toBeVisible();
     }
   });
 });

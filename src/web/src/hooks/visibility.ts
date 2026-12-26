@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { HIDDEN_CLOSE_MS } from "../config";
+import { clearOfflineCache } from "../model/offlineCache";
 
 export function useVisible(): boolean {
   const [visible, setVisible] = useState(() => !document.hidden);
@@ -42,10 +43,17 @@ export function useHiddenLong(delayMs: number = HIDDEN_CLOSE_MS): boolean {
   return hiddenLong;
 }
 
-/** Перезагрузка страницы один раз: вход истёк — калитка отдаст экран входа, а не белый лист. */
+/**
+ * Перезагрузка страницы один раз: вход истёк — калитка отдаст экран входа, а не белый лист.
+ *
+ * DEF-313: 401 приходит из ЛЮБОЙ двери (список, лента, очередь, задача, вопрос, стоп). Поэтому
+ * локальная офлайн-очередь чистится ЗДЕСЬ, на общем пути к экрану входа, а не только в списке:
+ * неотправленные задачи не должны пережить истёкший вход или отвязку телефона.
+ */
 let reloaded = false;
 export function reloadForLogin(): void {
   if (reloaded) return;
   reloaded = true;
+  clearOfflineCache();
   window.location.reload();
 }

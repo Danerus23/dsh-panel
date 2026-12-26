@@ -1,9 +1,10 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.Media.Imaging;
@@ -53,7 +54,22 @@ public class PhoneSectionTests
 
     private static void Click(Button button) =>
         button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+    /// <summary>
+    /// ДОЖДАТЬСЯ ОТВЕТА ОПЕРАЦИИ: выпуск кода идёт в фоне (S1: «Обновить код» с занятостью),
+    /// и без прокачки диспетчера проверка читала бы состояние ДО ответа двери.
+    /// </summary>
+    private static void Wait(Func<bool> done, string what)
+    {
+        var until = DateTime.UtcNow.AddSeconds(10);
 
+        while (!done() && DateTime.UtcNow < until)
+        {
+            PanelTestStand.Settle();
+            Thread.Sleep(10);
+        }
+
+        Assert.True(done(), what);
+    }
     /// <summary>
     /// ПОДСТАВНАЯ ДВЕРЬ РАЗДЕЛА: окно спрашивает у неё состояние и просит сделать то, что человек
     /// нажал. Считает вызовы — так проверка видит, что рубильник ДЕЙСТВИТЕЛЬНО отвязал устройства
@@ -372,7 +388,7 @@ public class PhoneSectionTests
     /// выставившая галочку в обход файла, мерила бы свою выдумку: у человека разрешение лежит
     /// в `settings.json`, и после перезапуска панели оно приходит именно оттуда.
     /// </summary>
-    private static void Seed(string dir, bool allowed, bool chosenPort = false, string chosenAddress = "")
+    private static void Seed(string dir, bool allowed, bool chosenPort = false, string chosenAddress = "", int port = 0)
     {
         var paths = AppPaths.Under(dir);
         var store = new SettingsStore(paths.SettingsFile);
@@ -381,6 +397,7 @@ public class PhoneSectionTests
             store.Save(SettingsStore.Clean(new PanelSettings
             {
                 PhoneEnabled = allowed,
+                PhonePort = port,
                 PhonePortChosen = chosenPort,
                 PhoneChosenAddress = chosenAddress,
             })),
@@ -687,28 +704,24 @@ public class PhoneSectionTests
             Assert.Equal(SettingsWindow.PhoneSection, list.SelectedIndex);
 
             var title = window.FindControl<TextBlock>("PhoneSectionTitle");
-            var subtitle = window.FindControl<TextBlock>("PhoneSectionSubtitleText");
             var panel = window.FindControl<StackPanel>("PhoneSectionPanel");
 
             Assert.NotNull(title);
-            Assert.NotNull(subtitle);
             Assert.NotNull(panel);
 
             Assert.Equal(PanelStrings.PhoneSectionTitle, title!.Text);
-            Assert.Equal(PanelStrings.PhoneSectionSubtitle, subtitle!.Text);
             Assert.True(title.Classes.Contains("sectionTitle"), "заголовок раздела потерял свой класс");
-            Assert.Contains("hint", subtitle.Classes);
+
+            // ПОДЗАГОЛОВОК ПРО HTTP — В ПОДСКАЗКЕ (t77): на виду его больше нет.
+            Assert.Null(window.FindControl<TextBlock>("PhoneSectionSubtitleText"));
+            Assert.Equal(PanelStrings.PhoneSectionSubtitle, ToolTip.GetTip(title) as string);
 
             // СЛОВА-ОГРАНИЧИТЕЛЬ (решение владельца 17.10.2026): телефон работает в своей сети,
             // ставить задачи и управлять агентами ещё нельзя, наружу он не выходит. Строка обязана
             // быть ВИДНА в разделе — «ключ есть в словаре» этого не доказывает.
-            var limits = window.FindControl<TextBlock>("PhoneLimitsText");
-
-            Assert.NotNull(limits);
-            Assert.NotEqual(nameof(PanelStrings.PhoneLimits), PanelStrings.PhoneLimits);
-            Assert.Equal(PanelStrings.PhoneLimits, limits!.Text);
-            Assert.Contains("hint", limits.Classes);
-            Assert.True(limits.IsVisible, "строка об ограничениях телефона не показана в разделе «Телефон»");
+            // СТРОКА-ОГРАНИЧИТЕЛЬ УШЛА ИЗ РАЗДЕЛА (S1): её место заняла подпись раздела,
+            // а сами ограничения остались в словаре и на странице телефона (`PhoneLimits`).
+            Assert.Null(window.FindControl<TextBlock>("PhoneLimitsText"));
             Assert.True(panel!.IsVisible, "панель раздела не показана");
 
             // РУБИЛЬНИК ПОДПИСАН И СТОИТ В РАЗДЕЛЕ: галочка без подписи — это поле, о котором
@@ -717,6 +730,15 @@ public class PhoneSectionTests
 
             Assert.NotNull(check);
             Assert.Equal(PanelStrings.PhoneAllowedCheck, check!.Content);
+
+            // k1 = C: слово доступа — «Доступ с телефона»; «калитки» в строках раздела нет.
+            Assert.Equal(
+                PanelStrings.PhoneAccessTitle,
+                window.FindControl<TextBlock>("PhoneAccessTitleText")!.Text);
+            Assert.Contains("с телефона", check.Content!.ToString() ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(
+                panel!.GetVisualDescendants().OfType<TextBlock>().Select(block => block.Text ?? string.Empty),
+                text => text.Contains("калитк", StringComparison.OrdinalIgnoreCase));
 
             Close(window);
         }
@@ -840,8 +862,8 @@ public class PhoneSectionTests
             var connected = second.FindControl<TextBlock>("PhoneStatusText")!.Text ?? string.Empty;
 
             Assert.NotEqual(PanelStrings.PhoneSectionNoEngine, connected);
-            Assert.Contains("адрес", connected, StringComparison.Ordinal);
-            Assert.Contains("устройств:", connected, StringComparison.Ordinal);
+            Assert.Contains("192.168.0.9:43127", connected, StringComparison.Ordinal);
+            Assert.DoesNotContain("устройств:", connected, StringComparison.Ordinal);
 
             Close(second);
         }
@@ -876,22 +898,16 @@ public class PhoneSectionTests
             Assert.Equal(0, phone.ForgetAll);
             Assert.True(phone.Listening, "калитка обязана подняться по щелчку человека");
 
-            // Слова: и состояние, и «когда разрешил» — оба на экране.
-            var status = window.FindControl<TextBlock>("PhoneStatusText")!.Text ?? string.Empty;
+            // ОДНА СТРОКА СОСТОЯНИЯ (t77), а «когда разрешил» — в подсказке к ней.
+            var statusBlock = window.FindControl<TextBlock>("PhoneStatusText")!;
+            var status = statusBlock.Text ?? string.Empty;
             var consent = window.FindControl<TextBlock>("PhoneConsentText")!;
 
-            // СТРОКА ГОВОРИТ АДРЕСОМ И ЧИСЛОМ УСТРОЙСТВ (решение владельца 13.10.2026), а не
-            // внутренним словом о нашей двери: «слушает порт» человеку ничего не отвечает.
-            // ⚠️ Признак берётся ПО ПОСТОЯННОЙ ЧАСТИ СТРОКИ, а не по слову состояния: слово зависит
-            // от того, разрешён ли телефон в ЭТОМ стенде (здесь он выключен), а «адрес» и «устройств»
-            // есть всегда — и именно они отвечают человеку на его вопрос.
-            Assert.Contains("адрес", status, StringComparison.Ordinal);
-            Assert.Contains("устройств", status, StringComparison.Ordinal);
-            Assert.Contains("устройств: 0", status, StringComparison.Ordinal);
-            Assert.True(consent.IsVisible, "строка «когда разрешил» обязана быть видна");
+            Assert.Equal(PanelStrings.PhoneAccessClosed, status);
+            Assert.False(consent.IsVisible, "вторая строка про согласие осталась на виду");
             Assert.Contains(
                 PricingDecisions.CheckedText(phone.Consent),
-                consent.Text ?? string.Empty,
+                ToolTip.GetTip(statusBlock) as string ?? string.Empty,
                 StringComparison.Ordinal);
 
             Close(window);
@@ -909,6 +925,23 @@ public class PhoneSectionTests
     /// не значит — подписи считаются от пропуска, и старые cookie продолжили бы пускать.
     /// Подставная дверь ВИДИТ вызовы, и мутация «выключение не отвязывает устройства» падает здесь.
     /// </summary>
+    // DEF-271: сеансы живут ВНУТРИ карточек телефонов; строки сеансов ищем по кнопке «Отвязать»
+    // (у карточки своя кнопка «Отвязать телефон»), текст строки = имя браузера + отметки.
+    private static List<DockPanel> SessionRows(StackPanel panel) =>
+        panel.GetVisualDescendants().OfType<DockPanel>()
+            .Where(row => row.Children.OfType<Button>().Any(b => Equals(b.Content, PanelStrings.PhoneForgetDeviceButton)))
+            .ToList();
+
+    private static string RowText(DockPanel row) =>
+        string.Join(" ", row.GetVisualDescendants().OfType<TextBlock>().Select(b => b.Text ?? string.Empty));
+
+    private static List<string> CardTitles(StackPanel panel) =>
+        panel.Children.OfType<StackPanel>()
+            .Select(card => card.Children.OfType<DockPanel>().First()
+                .Children.OfType<StackPanel>().First()
+                .Children.OfType<TextBlock>().First().Text ?? string.Empty)
+            .ToList();
+
     [AvaloniaFact]
     public void Выключение_стирает_согласие_и_отвязывает_устройства()
     {
@@ -936,7 +969,9 @@ public class PhoneSectionTests
             window.Render();
             Settle();
 
-            Assert.Equal(2, window.FindControl<StackPanel>("PhoneDevicesPanel")!.Children.Count);
+            // DEF-271: оба сеанса без имени/модели — ОДНА карточка телефона с двумя сеансами.
+            // xUnit2013 (F1 ворот t6): ровно один ребёнок — стиль проверки `Assert.Single`, семантика та же.
+            Assert.Single(window.FindControl<StackPanel>("PhoneDevicesPanel")!.Children);
 
             // (2) ВЫКЛЮЧАЕТ: согласие стирается, устройства отвязываются, калитка гаснет.
             check.IsChecked = false;
@@ -952,7 +987,7 @@ public class PhoneSectionTests
             Assert.Empty(window.FindControl<StackPanel>("PhoneDevicesPanel")!.Children);
             Assert.True(window.FindControl<TextBlock>("PhoneDevicesEmptyText")!.IsVisible);
             Assert.Equal(
-                string.Format(CultureInfo.CurrentCulture, PanelStrings.PhoneDevicesCountFormat, 0),
+                string.Format(CultureInfo.CurrentCulture, PanelStrings.PhoneDevicesSummaryFormat, 0, 0),
                 window.FindControl<TextBlock>("PhoneDevicesCountText")!.Text);
 
             Close(window);
@@ -1000,83 +1035,31 @@ public class PhoneSectionTests
     // ---------------------------------------------------------------- порт
 
     /// <summary>
-    /// ПОЛЕ ПОРТА ПИШЕТ ЗНАЧЕНИЕ И ПРИЗНАК «ЧЕЛОВЕК ВЫБИРАЛ», А ПОРТ ВНЕ ГРАНИЦ СТАНОВИТСЯ
-    /// УМОЛЧАНИЕМ. Признак поставлен человеком, а не окном: без этой разницы «в файле умолчание»
-    /// и «человек выбрал это число» неотличимы, и перенос умолчания однажды переписал бы его выбор.
+    /// ПОЛЯ ПОРТА В РАЗДЕЛЕ БОЛЬШЕ НЕТ (S1, t45): порт приходит настройкой, а не формой. Признак
+    /// «порт выбирал человек» окно не переписывает, а порт сервера панели телефону всё равно
+    /// не отдаётся — это правило живёт в двери (`PhoneGate.PortForbidden`).
     /// </summary>
     [AvaloniaFact]
-    public void Поле_порта_пишет_значение_и_признак_а_вне_границ_даёт_умолчание()
+    public void Поля_порта_больше_нет_а_порт_приходит_настройкой()
     {
         var dir = PanelTestStand.TempDir();
 
         try
         {
+            Seed(dir, allowed: true, chosenPort: true, port: ServerDecisions.OwnerPort);
+
             var window = Stand(dir, new FakePhone(), new[] { Wired("192.168.0.5") });
 
-            // (1) Умолчание: человек поля не трогал — признак не выставлен.
-            Assert.Equal(Server.PhonePass.DefaultPort, window.PendingSettings().PhonePort);
-            Assert.False(window.PendingSettings().PhonePortChosen);
+            // S1: ни поля порта, ни подсказок к нему в разделе нет.
+            Assert.Null(window.FindControl<NumericUpDown>("PhonePortBox"));
+            Assert.Null(window.FindControl<TextBlock>("PhonePortLabel"));
+            Assert.Null(window.FindControl<TextBlock>("PhonePortNoteText"));
+            Assert.Null(window.FindControl<TextBlock>("PhoneForbiddenPortsText"));
 
-            // (2) НАБРАЛ САМ: значение и признак.
-            var box = window.FindControl<NumericUpDown>("PhonePortBox");
-            Assert.NotNull(box);
-
-            box!.Value = 43210;
-            Settle();
-
-            Assert.Equal(43210, window.PendingSettings().PhonePort);
-            Assert.True(window.PendingSettings().PhonePortChosen, "набранный человеком порт обязан быть помечен");
-
-            // (3) ВНЕ ГРАНИЦ: в файл уходит УМОЛЧАНИЕ, а не «порт 0».
-            box.Value = 0;
-            Settle();
-
-            Assert.Equal(Server.PhonePass.DefaultPort, window.PendingSettings().PhonePort);
-
-            // (4) И ПОДСКАЗКА НАЗЫВАЕТ ЗАПРЕЩЁННОЕ СЛОВАМИ — до нажатия, а не отказом после.
-            var hint = window.FindControl<TextBlock>("PhonePortNoteText")!.Text ?? string.Empty;
-
-            Assert.Contains(
-                Server.PhonePass.DefaultPort.ToString(CultureInfo.InvariantCulture),
-                hint,
-                StringComparison.Ordinal);
-
-            var forbidden = window.FindControl<TextBlock>("PhoneForbiddenPortsText")!.Text ?? string.Empty;
-
-            Assert.Contains(ServerDecisions.OwnerPort.ToString(CultureInfo.InvariantCulture), forbidden, StringComparison.Ordinal);
-            Assert.Contains(ServerDecisions.RunFallbackPort.ToString(CultureInfo.InvariantCulture), forbidden, StringComparison.Ordinal);
-
-            Close(window);
-        }
-        finally
-        {
-            PanelTestStand.RemoveTemp(dir);
-        }
-    }
-
-    /// <summary>
-    /// ПОРТ, КОТОРЫЙ КАЛИТКА НЕ ЗАЙМЁТ НИКОГДА, НАЗВАН ЗАПРЕЩЁННЫМ ПРЯМО: <c>3080</c> — порт
-    /// сервера панели, <c>3081</c> — его запасной. Сохранить их человек вправе (файл его),
-    /// а вот ждать на них телефон нельзя, и это сказано словами.
-    /// </summary>
-    [AvaloniaFact]
-    public void Порт_сервера_панели_назван_запрещённым()
-    {
-        var dir = PanelTestStand.TempDir();
-
-        try
-        {
-            var window = Stand(dir, new FakePhone(), new[] { Wired("192.168.0.5") });
-
-            var box = window.FindControl<NumericUpDown>("PhonePortBox")!;
-            box.Value = ServerDecisions.OwnerPort;
-            Settle();
-
-            var hint = window.FindControl<TextBlock>("PhonePortNoteText")!.Text ?? string.Empty;
-
-            Assert.Contains(ServerDecisions.OwnerPort.ToString(CultureInfo.InvariantCulture), hint, StringComparison.Ordinal);
+            // Порт приходит из файла нетронутым — окно его не выдумывает и не переписывает,
+            // а дверь телефона порт сервера панели не занимает никогда.
+            Assert.Equal(ServerDecisions.OwnerPort, window.PendingSettings().PhonePort);
             Assert.True(PhoneGate.PortForbidden(ServerDecisions.OwnerPort));
-            Assert.False(PhoneGate.PortAllowed(ServerDecisions.OwnerPort));
 
             Close(window);
         }
@@ -1085,6 +1068,7 @@ public class PhoneSectionTests
             PanelTestStand.RemoveTemp(dir);
         }
     }
+
 
     // ---------------------------------------------------------------- код сопряжения
 
@@ -1104,23 +1088,23 @@ public class PhoneSectionTests
 
             var button = window.FindControl<Button>("PhoneCodeButton");
             Assert.NotNull(button);
-            Assert.Equal(PanelStrings.PhoneShowCodeButton, button!.Content);
+            Assert.Equal(PanelStrings.PhoneCodeRefreshButton, button!.Content);
 
             Click(button);
-            Settle();
-
-            Assert.Equal(1, phone.Issues);
-            Assert.True(phone.Live);
+            Wait(() => phone.Live, "нажатие не выпустило код — дверь не позвали");
 
             var text = window.FindControl<TextBlock>("PhoneCodeText")!;
 
+            Wait(() => text.IsVisible, "ответ двери не доехал до окна — код не показан");
             Assert.True(text.IsVisible, "код не показан человеку");
             Assert.Equal("012345", window.PhoneCode);
             Assert.Equal(6, window.PhoneCode.Length);
             Assert.All(window.PhoneCode, symbol => Assert.True(char.IsDigit(symbol), "в коде не цифра"));
 
-            Assert.Contains("012345", text.Text ?? string.Empty, StringComparison.Ordinal);
-            Assert.Equal(PhoneDecisions.PairingCodeText("012345"), text.Text);
+            Assert.Contains("012 345", text.Text ?? string.Empty, StringComparison.Ordinal);
+            // КРУПНО — ТОЛЬКО ЦИФРЫ (S1): слова о сроке живут заметкой ниже, а не в строке кода.
+            Assert.Equal("012 345", text.Text);
+            Assert.Equal(PhoneDecisions.PairingCodeText("012345"), AutomationProperties.GetName(text));
             Assert.Contains(
                 ((int)PhoneDecisions.CodeLifetime.TotalMinutes).ToString(CultureInfo.InvariantCulture),
                 text.Text ?? string.Empty,
@@ -1130,7 +1114,7 @@ public class PhoneSectionTests
             Assert.True(text.FontSize >= 24, $"код показан мелко: {text.FontSize}");
 
             // И ЖИВОЙ КОД НЕ ВЫДАЁТСЯ ЗАНОВО: кнопка называет другое действие, а не берёт второй код.
-            Assert.Equal(PanelStrings.PhoneShowCodeAgainButton, button.Content);
+            Assert.Equal(PanelStrings.PhoneCodeRefreshButton, button.Content);
 
             Click(button);
             Settle();
@@ -1163,25 +1147,28 @@ public class PhoneSectionTests
 
             Assert.False(text.IsVisible, "код не просили — показывать нечего");
 
-            // Кнопка называется «показать код» (а не «показать снова») и НЕ показывает пустоту.
+            // КНОПКА ВСЕГДА НАЗЫВАЕТ «ОБНОВИТЬ КОД» (S1: «Показать код» больше нет) и пустоту не показывает.
             Assert.Equal(
-                PanelStrings.PhoneShowCodeButton,
+                PanelStrings.PhoneCodeRefreshButton,
                 window.FindControl<Button>("PhoneCodeButton")!.Content);
 
             Click(window.FindControl<Button>("PhoneCodeButton")!);
-            Settle();
+            Wait(() => text.IsVisible, "код не показан после нажатия");
 
             Assert.True(text.IsVisible);
             Assert.False(string.IsNullOrWhiteSpace(text.Text), "показана пустота вместо кода");
-            Assert.Contains("987654", text.Text ?? string.Empty, StringComparison.Ordinal);
+            Assert.Contains("987 654", text.Text ?? string.Empty, StringComparison.Ordinal);
 
             // Отказ двери (калитки нет) — тоже слова, а не пустое поле.
             var silent = new FakePhone { Allowed = true, Code = string.Empty };
             var other = Stand(dir, silent, new[] { Wired("192.168.0.5") });
 
-            Click(other.FindControl<Button>("PhoneCodeButton")!);
-            Settle();
+            var otherNote = other.FindControl<TextBlock>("PhoneCodeNoteText")!;
 
+            Click(other.FindControl<Button>("PhoneCodeButton")!);
+            Wait(
+                () => otherNote.Text == PanelStrings.PhoneCodeFailed,
+                "отказ двери не показан словами — окно промолчало");
             Assert.Equal(string.Empty, other.PhoneCode);
             Assert.Equal(
                 PanelStrings.PhoneCodeFailed,
@@ -1225,23 +1212,22 @@ public class PhoneSectionTests
             var panel = window.FindControl<StackPanel>("PhoneDevicesPanel");
             Assert.NotNull(panel);
 
-            var rows = panel!.Children.OfType<DockPanel>().ToList();
+            var rows = SessionRows(panel!);
             Assert.Equal(2, rows.Count);
 
-            var labels = rows
-                .Select(row => row.Children.OfType<TextBlock>().Single().Text ?? string.Empty)
-                .ToList();
+            var labels = rows.Select(RowText).ToList();
+            var titles = CardTitles(panel!);
 
             // ⚠️ ЧЕЛОВЕКУ НАЗВАНО КОРОТКОЕ ИМЯ ТЕЛЕФОНА, А НЕ ВНУТРЕННИЙ `phone-N`
             // (решение владельца 12.10.2026). Телефон себя не назвал — честное «телефон».
-            Assert.Contains("Pixel 8", labels[0], StringComparison.Ordinal);
+            Assert.Contains("Pixel 8", titles[0], StringComparison.Ordinal);
 
             // И ОТМЕТКИ — ФОРМОЙ ПАНЕЛИ, А НЕ СЫРОЙ СТРОКОЙ ЗАПИСИ: та же дверь,
             // что у «Разрешение выдано» и у истории цен.
             Assert.Contains(PricingDecisions.CheckedText(addedAt), labels[0], StringComparison.Ordinal);
             Assert.Contains(PricingDecisions.CheckedText(lastSeen), labels[0], StringComparison.Ordinal);
             Assert.DoesNotContain("T", labels[0], StringComparison.Ordinal);
-            Assert.Contains(PanelStrings.PhonePageDeviceFallback, labels[1], StringComparison.Ordinal);
+            Assert.Contains(PanelStrings.PhonePageDeviceFallback, titles[1], StringComparison.Ordinal);
 
             // И ВНУТРЕННЕГО НОМЕРА В СПИСКЕ НЕТ НИ У ОДНОГО: он остался в записи панели.
             Assert.All(labels, label => Assert.DoesNotContain("phone-", label, StringComparison.Ordinal));
@@ -1256,7 +1242,7 @@ public class PhoneSectionTests
 
             // Число устройств сказано словами, и пустого места в разделе нет.
             Assert.Equal(
-                string.Format(CultureInfo.CurrentCulture, PanelStrings.PhoneDevicesCountFormat, 2),
+                string.Format(CultureInfo.CurrentCulture, PanelStrings.PhoneDevicesSummaryFormat, 2, 2),
                 window.FindControl<TextBlock>("PhoneDevicesCountText")!.Text);
             Assert.False(window.FindControl<TextBlock>("PhoneDevicesEmptyText")!.IsVisible);
 
@@ -1349,8 +1335,7 @@ public class PhoneSectionTests
 
             var window = Stand(dir, phone, new[] { Wired("192.168.0.5") });
 
-            var first = window.FindControl<StackPanel>("PhoneDevicesPanel")!
-                .Children.OfType<DockPanel>().First()
+            var first = SessionRows(window.FindControl<StackPanel>("PhoneDevicesPanel")!)[0]
                 .Children.OfType<Button>().Single();
 
             Click(first);
@@ -1360,10 +1345,8 @@ public class PhoneSectionTests
             Assert.Single(phone.Devices);
             Assert.Equal("phone-2", phone.Devices[0].Id);
 
-            var labels = window.FindControl<StackPanel>("PhoneDevicesPanel")!
-                .Children.OfType<DockPanel>()
-                .Select(row => row.Children.OfType<TextBlock>().Single().Text ?? string.Empty)
-                .ToList();
+            var labels = SessionRows(window.FindControl<StackPanel>("PhoneDevicesPanel")!)
+                .Select(RowText).ToList();
 
             Assert.Single(labels);
 
@@ -1420,9 +1403,7 @@ public class PhoneSectionTests
 
             var window = Stand(dir, phone, new[] { Wired("192.168.0.5") });
 
-            var label = window.FindControl<StackPanel>("PhoneDevicesPanel")!
-                .Children.OfType<DockPanel>().Single()
-                .Children.OfType<TextBlock>().Single().Text ?? string.Empty;
+            var label = RowText(SessionRows(window.FindControl<StackPanel>("PhoneDevicesPanel")!).Single());
 
             // (1) ФОРМА ПАНЕЛИ И МЕСТНОЕ ВРЕМЯ — та же дверь, что у «Разрешение выдано».
             var expected = PricingDecisions.CheckedText(sameMoment);
@@ -1699,6 +1680,121 @@ public class PhoneSectionTests
         Assert.Equal(PanelStrings.PhoneTrayConnected, liveLines.Phone.Text);
         Assert.NotEqual(waitingLines.Phone.Text, liveLines.Phone.Text);
         Assert.Equal(liveLines.Phone.Text, live.Items[4].Text);
+    }
+
+    /// <summary>
+    /// СТРОКА МЕНЮ ЗНАЧКА СПРАШИВАЕТ СЛУШАЮЩУЮ КАЛИТКУ, А НЕ ФАЙЛ ПРОПУСКА (DEF-163).
+    ///
+    /// **От какого случая.** 14.11.2026 трей говорил «Телефон: подключён» над НЕСЛУШАЮЩЕЙ калиткой:
+    /// признак был `Connected` — «устройство хоть раз выходило на связь» (запись в файле пропуска).
+    ///
+    /// Поведением это не доказывается: `App` поднимает окно, трей и калитку, и проверка, собирающая
+    /// их заново, мерила бы свою выдумку. Поэтому стерегутся ИСХОДНИКИ — и мутация «вернуть
+    /// `Connected`» краснеет именно здесь.
+    /// </summary>
+    [Fact]
+    public void Строка_меню_значка_спрашивает_слушающую_калитку()
+    {
+        var root = SourceStringsTests.FindRepositoryRoot(AppContext.BaseDirectory);
+        Assert.False(string.IsNullOrEmpty(root), "не нашёл корень репозитория");
+
+        var app = UiThreadTests.WithoutComments(
+            File.ReadAllText(Path.Combine(root!, "src", "DshPanel", "App.axaml.cs")));
+
+        Assert.Contains("_phoneGate?.Listening == true", app, StringComparison.Ordinal);
+        Assert.DoesNotContain("_phoneGate?.Connected", app, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// РАЗРЕШЁН, А КАЛИТКА НЕ СЛУШАЕТ — «ПОДКЛЮЧЁН» СКАЗАТЬ НЕЛЬЗЯ (DEF-163).
+    ///
+    /// **От какого случая.** 14.11.2026 раздел показывал «Телефон подключён · адрес · устройств»
+    /// по настройке `PhoneEnabled`, хотя калитка не слушала вовсе. Настройка отвечает на вопрос
+    /// «человек разрешил?», а человек спрашивает «телефон подключится?» — и это разные вещи.
+    ///
+    /// Мутации, которые обязаны упасть здесь: «главное состояние берёт `Allowed`» · «`Listening`
+    /// считается по настройке» · «закрытая дверь показана словами „подключён“».
+    /// </summary>
+    [AvaloniaFact]
+    public void Разрешён_без_слушателя_дверь_закрыта_а_не_подключён()
+    {
+        var dir = PanelTestStand.TempDir();
+
+        try
+        {
+            Seed(dir, allowed: true);
+
+            var silent = new FakePhone { Allowed = true, Listening = false };
+            var window = Stand(dir, silent, new[] { Wired("192.168.0.5") });
+
+            var status = window.FindControl<TextBlock>("PhoneStatusText")!.Text ?? string.Empty;
+
+            Assert.NotEqual(PanelStrings.PhoneAccessOpenFormat.Split('·')[0].Trim(), status);
+            Assert.DoesNotContain("устройств:", status, StringComparison.Ordinal);
+            Assert.Equal(PanelStrings.PhoneAccessClosed, status);
+
+            Close(window);
+
+            // И ОБРАТНАЯ ПОЛОВИНА, без которой первая ничего не стоит: слушает — «подключён».
+            var live = new FakePhone { Allowed = true, Listening = true, LastAddress = "192.168.0.5" };
+            var second = Stand(dir, live, new[] { Wired("192.168.0.5") });
+
+            var liveStatus = second.FindControl<TextBlock>("PhoneStatusText")!.Text ?? string.Empty;
+
+            Assert.StartsWith(PanelStrings.PhoneAccessOpenFormat.Split('·')[0].Trim(), liveStatus, StringComparison.Ordinal);
+            Assert.Contains("192.168.0.5:43127", liveStatus, StringComparison.Ordinal);
+            Assert.DoesNotContain("устройств:", liveStatus, StringComparison.Ordinal);
+
+            Close(second);
+        }
+        finally
+        {
+            PanelTestStand.RemoveTemp(dir);
+        }
+    }
+
+    /// <summary>
+    /// ОДНА СТРОКА ДОСТУПА И СЧЁТЧИК УСТРОЙСТВ (t77): на виду «Доступ открыт · адрес:порт»,
+    /// причина/согласие/последняя связь — в подсказке, подзаголовок про HTTP — в подсказке заголовка.
+    /// Мутация: вернуть PhoneConsentText.IsVisible=true — проверка падает.
+    /// </summary>
+    [AvaloniaFact]
+    public void Одна_строка_доступа_и_счётчик_устройств()
+    {
+        var dir = PanelTestStand.TempDir();
+
+        try
+        {
+            var phone = new FakePhone { Allowed = true, Listening = true, LastAddress = "192.168.0.5" };
+            Seed(dir, allowed: true);
+            phone.Devices.Add(new PhoneDeviceView("phone-1", "01.01.2026, 10:00", "01.01.2026, 10:05", "телефон"));
+            phone.Devices.Add(new PhoneDeviceView("phone-2", "01.01.2026, 11:00", "01.01.2026, 11:05", "телефон"));
+
+            var window = Stand(dir, phone, new[] { Wired("192.168.0.5") });
+
+            var status = window.FindControl<TextBlock>("PhoneStatusText")!;
+            var count = window.FindControl<TextBlock>("PhoneDevicesCountText")!;
+
+            Assert.Equal(
+                string.Format(
+                    System.Globalization.CultureInfo.CurrentCulture,
+                    PanelStrings.PhoneAccessOpenFormat,
+                    "192.168.0.5:43127"),
+                status.Text);
+
+            Assert.False(window.FindControl<TextBlock>("PhoneReasonText")!.IsVisible);
+            Assert.False(window.FindControl<TextBlock>("PhoneGateStateText")!.IsVisible);
+            Assert.False(window.FindControl<TextBlock>("PhoneConsentText")!.IsVisible);
+            Assert.False(window.FindControl<TextBlock>("PhoneSeenText")!.IsVisible);
+            Assert.Contains(PanelStrings.PhoneSectionSubtitle, ToolTip.GetTip(window.FindControl<TextBlock>("PhoneSectionTitle")!) as string ?? string.Empty, StringComparison.Ordinal);
+            Assert.Contains("2", count.Text ?? string.Empty, StringComparison.Ordinal);
+
+            Close(window);
+        }
+        finally
+        {
+            PanelTestStand.RemoveTemp(dir);
+        }
     }
 
     // ---------------------------------------------------------------- кадр и сохранение
@@ -2106,7 +2202,7 @@ public class PhoneSectionTests
 
             // (2) В КОДЕ — АДРЕС СО СХЕМОЙ И ПОРТОМ, и НИЧЕГО БОЛЬШЕ: хвоста ссылки входа,
             //     токена и чужих путей там нет.
-            Assert.Equal("http://192.168.0.5:43127", asked);
+            Assert.Equal("https://192.168.0.5:43127", asked);
             Assert.DoesNotContain("token", asked, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("dsh", asked, StringComparison.OrdinalIgnoreCase);
 
@@ -2332,10 +2428,13 @@ public class PhoneSectionTests
                 Assert.True(top < fold, $"{what} оказался ниже сгиба окна ({top} из {fold}) — в кадр он не попадёт");
             }
 
-            // Порядок ответов: адрес и QR — РАНЬШЕ подробностей (порт, код, устройства).
-            Assert.True(
-                TopOf(image) < TopOf(window.FindControl<NumericUpDown>("PhonePortBox")!),
-                "карточка адреса снова уехала ниже порта и устройств");
+            // ПОРЯДОК ОТВЕТОВ S1: QR и адрес — в ОДНОМ блоке с кодом и шагами (прежде это были три
+            // карточки, и код с шагами уезжали ниже сгиба).
+            var codeTitle = window.FindControl<TextBlock>("PhoneCodeTitleText")!;
+            var steps = window.FindControl<TextBlock>("PhoneStepsText")!;
+
+            Assert.True(TopOf(image) < TopOf(codeTitle), "код оказался выше QR — порядок ответов сломан");
+            Assert.False(steps.IsVisible, "шаги снова видны в карточке кода");
 
             // И место под картинку вправду отведено, а не «ноль на ноль»: у органа есть размер,
             // и он не выродился в полоску.
@@ -2344,6 +2443,290 @@ public class PhoneSectionTests
 
             // Заголовок раздела — выше всего остального: это он отвечает «где я».
             Assert.True(TopOf(title) < TopOf(address));
+
+            Close(window);
+        }
+        finally
+        {
+            PanelTestStand.RemoveTemp(dir);
+        }
+    }
+
+    /// <summary>
+    /// ЧЕТЫРЕ КАРТОЧКИ В ПОРЯДКЕ МАКЕТА (t53): «Доступ с телефона» → «QR-код с адресом» →
+    /// «Код для телефона» → «Подключённые телефоны». В последней — СТРОКИ устройств с моделью,
+    /// временем связи и «Отвязать», и обе строки видны в окне 1080×900, а не только счётчик.
+    ///
+    /// **Мутации, которые обязаны упасть:** вернуть доступ второй карточкой · спрятать строки
+    /// устройств, оставив только «Подключено телефонов: {0}».
+    /// </summary>
+    [AvaloniaFact]
+    public void Четыре_карточки_в_порядке_макета_и_строки_устройств_видны()
+    {
+        var dir = PanelTestStand.TempDir();
+
+        try
+        {
+            var phone = new FakePhone { Allowed = true, Listening = true };
+
+            phone.Devices.Add(new PhoneDeviceView("phone-1", "12.10.2026, 11:02", "12.10.2026, 12:40", "Pixel 8"));
+            phone.Devices.Add(new PhoneDeviceView("phone-2", "12.10.2026, 11:31", "12.10.2026, 12:12", string.Empty));
+
+            var window = Stand(dir, phone, new[] { Wired("192.168.0.5") });
+            var panel = window.FindControl<StackPanel>("PhoneSectionPanel")!;
+            var cards = panel.Children
+                .OfType<Border>()
+                .Where(card => card.Classes.Contains("panelCard"))
+                .ToList();
+
+            Assert.Equal(4, cards.Count);
+
+            foreach (var (name, index) in new[]
+                     {
+                         ("PhoneAccessTitleText", 0),
+                         ("PhoneQrTitle", 1),
+                         ("PhoneCodeTitleText", 2),
+                         ("PhoneDevicesTitle", 3),
+                     })
+            {
+                Assert.Contains(window.FindControl<TextBlock>(name)!, cards[index].GetVisualDescendants());
+            }
+
+            double TopOf(Visual visual) => visual.TranslatePoint(default, window)?.Y ?? double.NaN;
+
+            var rows = SessionRows(window.FindControl<StackPanel>("PhoneDevicesPanel")!);
+            var titles = CardTitles(window.FindControl<StackPanel>("PhoneDevicesPanel")!);
+
+            Assert.Equal(2, rows.Count);
+
+            foreach (var row in rows)
+            {
+                var forget = row.GetVisualDescendants().OfType<Button>().Single();
+                var top = TopOf(forget);
+
+                Assert.True(forget.IsEffectivelyVisible, "кнопка «Отвязать» не видна в кадре");
+                Assert.Equal(PanelStrings.PhoneForgetDeviceButton, forget.Content?.ToString());
+                Assert.True(top > 0 && top < window.ClientSize.Height, $"строки устройств нет в кадре: {top} из {window.ClientSize.Height}");
+            }
+
+            var text = rows[0].GetVisualDescendants().OfType<TextBlock>()
+                .Where(block => !string.IsNullOrWhiteSpace(block.Text))
+                .OrderByDescending(block => block.Text!.Length)
+                .First()
+                .Text ?? string.Empty;
+
+            Assert.Contains("Pixel 8", titles[0], StringComparison.Ordinal);
+            Assert.Contains("виден", text, StringComparison.Ordinal);
+
+            Close(window);
+        }
+        finally
+        {
+            PanelTestStand.RemoveTemp(dir);
+        }
+    }
+
+    /// <summary>
+    /// РАСПОЛОЖЕНИЕ ВНУТРИ КАРТОЧЕК ПО МАКЕТУ 07–11 (t61): в «Доступе» галочка справа,
+    /// тихая строка состояния — НИЖЕ неё; в «Коде» шаги слева, код справа рядом с «Обновить код».
+    /// Слова и поведение не меняются — только место.
+    /// Мутации: вернуть статус над галочкой · вернуть код в левую колонку — обещание падает.
+    /// </summary>
+    [AvaloniaFact]
+    public void Органы_внутри_карточек_стоят_по_макету()
+    {
+        var dir = PanelTestStand.TempDir();
+
+        try
+        {
+            var phone = new FakePhone { Allowed = true, Listening = true, Live = true };
+            phone.Devices.Add(new PhoneDeviceView("phone-1", "12.10.2026, 11:02", "12.10.2026, 12:40", "Pixel 8"));
+
+            var window = Stand(dir, phone, new[] { Wired("192.168.0.5") });
+            window.ShowSection(SettingsWindow.PhoneSection);
+            window.Show();
+            PanelTestStand.Settle();
+
+            double X(Visual visual) => visual.TranslatePoint(default, window)?.X ?? double.NaN;
+            double Y(Visual visual) => visual.TranslatePoint(default, window)?.Y ?? double.NaN;
+
+            var check = window.FindControl<CheckBox>("PhoneAllowedCheck")!;
+            var status = window.FindControl<TextBlock>("PhoneStatusText")!;
+            var steps = window.FindControl<TextBlock>("PhoneStepsText")!;
+            var code = window.FindControl<TextBlock>("PhoneCodeText")!;
+            var update = window.FindControl<Button>("PhoneCodeButton")!;
+
+            Assert.True(X(check) > X(status), "галочка не справа от строки состояния");
+            Assert.True(Y(status) > Y(check), "строка состояния не ниже галочки");
+
+            Assert.False(steps.IsVisible, "шаги снова видны в карточке кода");
+            Assert.InRange(X(update) - (X(code) + code.Bounds.Width), 0, 24);
+
+            Close(window);
+        }
+        finally
+        {
+            PanelTestStand.RemoveTemp(dir);
+        }
+    }
+
+    /// <summary>
+    /// ШАГИ — ТОЛЬКО В ПОДСКАЗКЕ (t68): в макетах 07–11 блока из трёх шагов в карточке кода нет.
+    /// Слова сохранены — они в подсказке кода, а не отдельным видимым абзацем.
+    /// Мутация: вернуть IsVisible=True у PhoneStepsText — проверка падает.
+    /// </summary>
+    [AvaloniaFact]
+    public void Шаги_кода_только_в_подсказке()
+    {
+        var dir = PanelTestStand.TempDir();
+
+        try
+        {
+            var phone = new FakePhone { Allowed = true, Listening = true, Live = true };
+            var window = Stand(dir, phone, new[] { Wired("192.168.0.5") });
+            window.ShowSection(SettingsWindow.PhoneSection);
+            window.Show();
+            PanelTestStand.Settle();
+
+            var steps = window.FindControl<TextBlock>("PhoneStepsText")!;
+            var code = window.FindControl<TextBlock>("PhoneCodeText")!;
+            var update = window.FindControl<Button>("PhoneCodeButton")!;
+
+            Assert.False(steps.IsVisible, "шаги снова видны в карточке кода");
+            Assert.False(steps.IsEffectivelyVisible, "шаги снова попали в видимую раскладку");
+            Assert.True(code.IsVisible, "код пропал вместе с шагами");
+            Assert.True(update.IsVisible, "«Обновить код» пропала вместе с шагами");
+            Assert.Equal(PanelStrings.PhoneStepsText, ToolTip.GetTip(code) as string);
+
+            Close(window);
+        }
+        finally
+        {
+            PanelTestStand.RemoveTemp(dir);
+        }
+    }
+    // ---------------------------------------------------------------- DEF-282: один телефон — одна карточка
+
+    /// <summary>
+    /// DEF-282: СТАРЫЙ ПРОПУСК ЯНДЕКСА (Model пуст, модель только в Description) и Chrome ТОГО ЖЕ
+    /// телефона (Model=SM-F926B) — ОДНА карточка с двумя сеансами. Имя у браузеров РАЗНОЕ («SM-F926B»
+    /// vs «Android»), поэтому ключ — модель, а не (Model, Name). Мутация W30 (вернуть сырой ключ)
+    /// роняет именно этот тест.
+    /// </summary>
+    [Fact]
+    public void DEF282_Пустая_модель_из_Description_группируется_с_моделью()
+    {
+        var views = new[]
+        {
+            new PhoneDeviceView("phone-1", "t1", "t1", "SM-F926B", string.Empty, "yandex-inapp",
+                "Samsung · Android 15 · SM-F926B"),
+            new PhoneDeviceView("phone-2", "t2", "t2", "Android", "SM-F926B", "chrome",
+                "Samsung · Android 10 · SM-F926B"),
+        };
+
+        var groups = SettingsWindow.GroupPhones(views);
+
+        var group = Assert.Single(groups);
+        Assert.Equal(2, group.Count);
+        Assert.All(group, view => Assert.Equal("SM-F926B", SettingsWindow.EffectiveModel(view)));
+    }
+
+    /// <summary>DEF-282: разные телефоны не склеиваются, даже если модель у одного только в Description.</summary>
+    [Fact]
+    public void DEF282_Разные_модели_не_склеиваются()
+    {
+        var views = new[]
+        {
+            new PhoneDeviceView("phone-1", "t1", "t1", "SM-F926B", string.Empty, "yandex-inapp",
+                "Samsung · Android 15 · SM-F926B"),
+            new PhoneDeviceView("phone-2", "t2", "t2", "Pixel 8", "Pixel 8", "chrome",
+                "Google · Android 15 · Pixel 8"),
+        };
+
+        var groups = SettingsWindow.GroupPhones(views);
+
+        Assert.Equal(2, groups.Count);
+        Assert.All(groups, group => Assert.Single(group));
+    }
+
+    /// <summary>DEF-282: пустая модель и пустое описание — честная группировка по имени, без выдуманной модели.</summary>
+    [Fact]
+    public void DEF282_Пустое_описание_честно_группирует_по_имени()
+    {
+        var views = new[]
+        {
+            new PhoneDeviceView("phone-1", "t1", "t1", "Pixel 8"),
+            new PhoneDeviceView("phone-2", "t2", "t2", "SM-F926B"),
+            new PhoneDeviceView("phone-3", "t3", "t3", "Pixel 8"),
+        };
+
+        Assert.Equal(string.Empty, SettingsWindow.EffectiveModel(views[0]));
+
+        var groups = SettingsWindow.GroupPhones(views);
+
+        Assert.Equal(2, groups.Count);
+        Assert.Equal(3, groups.Sum(group => group.Count));
+        Assert.Contains(groups, group => group.Count == 2);
+    }
+
+    /// <summary>
+    /// DEF-282: серверная модель для записи пропуска — client hint сильнее; если клиент молчит
+    /// (Яндекс in-app не зовёт getHighEntropyValues), модель берётся из User-Agent; сокращённый
+    /// Chrome-UA («Android 10; K») честно даёт пусто, а не «K».
+    /// </summary>
+    [Fact]
+    public void DEF282_Модель_из_UA_когда_клиент_молчит()
+    {
+        const string yandex =
+            "Mozilla/5.0 (Linux; Android 15; SM-F926B Build/AP3A.240905.015) AppleWebKit/537.36 "
+            + "(KHTML, like Gecko) Version/4.0 Chrome/130.0.0.0 Mobile Safari/537.36 "
+            + "YaApp_Android/24.9 YaSearchBrowser/24.9";
+        const string chromeReduced =
+            "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) "
+            + "Chrome/130.0.0.0 Mobile Safari/537.36";
+
+        Assert.Equal("SM-F926B", PhoneDecisions.ModelForPass(null, yandex));
+        Assert.Equal("SM-F926B", PhoneDecisions.ModelForPass(string.Empty, yandex));
+        Assert.Equal("Pixel 8", PhoneDecisions.ModelForPass("Pixel 8", yandex));
+        Assert.Equal(string.Empty, PhoneDecisions.ModelForPass(null, chromeReduced));
+        Assert.Equal("SM-F926B", PhoneDecisions.ModelForPass("SM-F926B\u0001", yandex));
+    }
+
+    /// <summary>
+    /// DEF-282, ВИД ПАНЕЛИ: 3 записи пропуска (старый Яндекс + Chrome одного телефона + другой
+    /// телефон) — ДВЕ карточки и счётчик «2 · 3», без двух одинаковых «SM-F926B».
+    /// </summary>
+    [AvaloniaFact]
+    public void DEF282_Один_телефон_одна_карточка_и_счетчик()
+    {
+        var dir = PanelTestStand.TempDir();
+
+        try
+        {
+            var phone = new FakePhone { Allowed = true, Listening = true };
+            var addedAt = PricingDecisions.Stamp(new DateTimeOffset(2026, 12, 13, 21, 40, 0, TimeSpan.FromHours(3)));
+            var lastSeen = PricingDecisions.Stamp(new DateTimeOffset(2026, 12, 13, 21, 44, 0, TimeSpan.FromHours(3)));
+
+            phone.Devices.Add(new PhoneDeviceView("phone-1", addedAt, lastSeen, "SM-F926B", string.Empty,
+                "yandex-inapp", "Samsung · Android 15 · SM-F926B"));
+            phone.Devices.Add(new PhoneDeviceView("phone-2", addedAt, lastSeen, "Android", "SM-F926B",
+                "chrome", "Samsung · Android 10 · SM-F926B"));
+            phone.Devices.Add(new PhoneDeviceView("phone-3", addedAt, lastSeen, "Pixel 8", "Pixel 8",
+                "chrome", "Google · Android 15 · Pixel 8"));
+
+            var window = Stand(dir, phone, new[] { Wired("192.168.0.5") });
+            var panel = window.FindControl<StackPanel>("PhoneDevicesPanel");
+            Assert.NotNull(panel);
+
+            var titles = CardTitles(panel!);
+
+            Assert.Equal(2, titles.Count);
+            Assert.Single(titles, title => title.Contains("SM-F926B", StringComparison.Ordinal));
+            Assert.Single(titles, title => title.Contains("Pixel 8", StringComparison.Ordinal));
+            Assert.Equal(3, SessionRows(panel!).Count);
+            Assert.Equal(
+                string.Format(CultureInfo.CurrentCulture, PanelStrings.PhoneDevicesSummaryFormat, 2, 3),
+                window.FindControl<TextBlock>("PhoneDevicesCountText")!.Text);
 
             Close(window);
         }

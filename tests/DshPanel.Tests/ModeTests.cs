@@ -240,18 +240,46 @@ public class ModeTests
             [StartModes.ShotSettingsUpdatePrepared] = "ShotDrawers.PreparedInstall()",
             [StartModes.ShotSettingsServer] = "SettingsWindow.ServerSection",
             [StartModes.ShotSettingsPhone] = "SettingsWindow.PhoneSection",
-            [StartModes.ShotBackup] = "new BackupWindow()",
+            // ⚠️ Признак — САМА ДВЕРЬ КОПИЙ этой ветви, а не `new BackupWindow()`: с t7 окно
+            // копий строится ещё и для двух других состояний кадра (`Program.BackupShotWindow`),
+            // и общий признак сделал бы проверку слепой — два места с одним признаком.
+            [StartModes.ShotBackup] = "doors.Add(\"backup\")",
+            [StartModes.ShotBackupRunning] = "StartModes.ShotBackupRunning => BackupShotState.Running",
+            [StartModes.ShotBackupSuccess] = "StartModes.ShotBackupSuccess => BackupShotState.Success",
+            [StartModes.ShotBackupError] = "StartModes.ShotBackupError => BackupShotState.Error",
+            [StartModes.ShotBackupPartial] = "StartModes.ShotBackupPartial => BackupShotState.Partial",
             [StartModes.ShotSettingsAbout] = "SettingsWindow.AboutSection",
             [StartModes.ShotPeaks] = "new PeakWindow()",
             [StartModes.ShotPricingHistory] = "new PricingHistoryWindow()",
             [StartModes.ShotIssue] = "new IssueWindow()",
+
+            // ДВА СОСТОЯНИЯ ПЛАШКИ (t19): та же дверь, но состояние другое — признак у каждого
+            // СВОЙ, по вызову плашки. Общий признак молча снимал бы одно состояние под чужим именем.
+            [StartModes.ShotIssueCopied] = "kind == StartModes.ShotIssueCopied",
+            [StartModes.ShotIssueClipboardError] = "kind == StartModes.ShotIssueClipboardError",
             [StartModes.ShotMainTwoServers] = "probe: kind == StartModes.ShotMainTwoServers",
+            [StartModes.ShotMainBusy] = "kind == StartModes.ShotMainBusy",
+            [StartModes.ShotMainError] = "StartModes.ShotMainError =>",
+
+            // ПАДЕНИЕ (t85) — СВОЯ ВЕТВЬ, а не соседняя «ошибка»: у него другой образцовый довод
+            // (`ShotSamples.Crash()`) и `engineBroken: false`. Один признак на оба имени молча
+            // снимал бы одно состояние под именем другого.
+            [StartModes.ShotMainCrash] = "StartModes.ShotMainCrash =>",
+            [StartModes.ShotMainEmpty] = "StartModes.ShotMainEmpty =>",
+            [StartModes.ShotMainOwner] = "StartModes.ShotMainOwner =>",
+            [StartModes.ShotMainFoundList] = "StartModes.ShotMainFoundList =>",
+            [StartModes.ShotMainInPeak] = "kind == StartModes.ShotMainInPeak",
+            [StartModes.ShotMainPeaksCheck] = "kind == StartModes.ShotMainPeaksCheck",
             [StartModes.ShotConfirmStop] = "new ConfirmStopWindow()",
-            [StartModes.ShotConfirmEngine] = "new ConfirmEngineWindow()",
+            [StartModes.ShotConfirmEngine] = "kind == StartModes.ShotConfirmEngine",
+            [StartModes.ShotEngineCheck] = "kind == StartModes.ShotEngineCheck",
+            [StartModes.ShotEngineFailure] = "kind == StartModes.ShotEngineFailure",
             [StartModes.ShotBackupStop] = "new BackupStopWindow()",
             [StartModes.ShotUnsavedChanges] = "new UnsavedChangesWindow()",
             [StartModes.ShotBackupClose] = "new BusyCloseWindow()",
-            [StartModes.ShotFirstRun] = "new FirstRunWindow()",
+            [StartModes.ShotFirstRun] = "kind == StartModes.ShotFirstRun",
+            [StartModes.ShotWelcomePreparing] = "kind == StartModes.ShotWelcomePreparing",
+            [StartModes.ShotWelcomeError] = "kind == StartModes.ShotWelcomeError",
         };
 
         // КАЖДОЕ имя списка названо — и наоборот: лишнего имени в разборе нет.
@@ -325,17 +353,33 @@ public class ModeTests
         "settings-server" => nameof(StartModes.ShotSettingsServer),
         "settings-phone" => nameof(StartModes.ShotSettingsPhone),
         "backup" => nameof(StartModes.ShotBackup),
+        "backup-running" => nameof(StartModes.ShotBackupRunning),
+        "backup-success" => nameof(StartModes.ShotBackupSuccess),
+        "backup-error" => nameof(StartModes.ShotBackupError),
+        "backup-partial" => nameof(StartModes.ShotBackupPartial),
         "settings-about" => nameof(StartModes.ShotSettingsAbout),
         "peaks" => nameof(StartModes.ShotPeaks),
         "pricing-history" => nameof(StartModes.ShotPricingHistory),
         "issue" => nameof(StartModes.ShotIssue),
         "main-two-servers" => nameof(StartModes.ShotMainTwoServers),
+        "main-busy" => nameof(StartModes.ShotMainBusy),
+        "main-error" => nameof(StartModes.ShotMainError),
+        "main-crash" => nameof(StartModes.ShotMainCrash),
+        "main-empty" => nameof(StartModes.ShotMainEmpty),
+        "main-owner" => nameof(StartModes.ShotMainOwner),
+        "main-found-list" => nameof(StartModes.ShotMainFoundList),
+        "main-inpeak" => nameof(StartModes.ShotMainInPeak),
+        "main-peaks-check" => nameof(StartModes.ShotMainPeaksCheck),
         "confirm-stop" => nameof(StartModes.ShotConfirmStop),
         "confirm-engine" => nameof(StartModes.ShotConfirmEngine),
+        "confirm-engine-checking" => nameof(StartModes.ShotEngineCheck),
+        "confirm-engine-error" => nameof(StartModes.ShotEngineFailure),
         "backup-stop" => nameof(StartModes.ShotBackupStop),
         "unsaved-changes" => nameof(StartModes.ShotUnsavedChanges),
         "backup-close" => nameof(StartModes.ShotBackupClose),
         "first-run" => nameof(StartModes.ShotFirstRun),
+        "first-run-preparing" => nameof(StartModes.ShotWelcomePreparing),
+        "first-run-error" => nameof(StartModes.ShotWelcomeError),
         _ => null,
     };
 

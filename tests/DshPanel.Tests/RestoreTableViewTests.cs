@@ -185,16 +185,14 @@ public class RestoreTableViewTests
                 Assert.Equal(
                     new[]
                     {
-                        PanelStrings.RestoreTableGroup,
-                        PanelStrings.RestoreTableTarget,
-                        PanelStrings.RestoreTableFiles,
-                        PanelStrings.RestoreTableState,
+                        PanelStrings.RestoreTableWhat,
+                        PanelStrings.RestoreTableOutcome,
                     },
                     Cells(lines[0]));
 
                 // И в каждой строке — СВОЯ группа, в том же порядке, что в плане.
                 Assert.Equal(
-                    groups.Select(group => group.Prefix).ToArray(),
+                    groups.Select(RestoreTableView.Title).ToArray(),
                     Body(table).Select(line => Cells(line)[0]).ToArray());
             }
             finally
@@ -211,12 +209,15 @@ public class RestoreTableViewTests
     // ---- 3-4. что НЕ вернётся, и цель под маской --------------------------------------------
 
     /// <summary>
-    /// НЕВЫБРАННАЯ ГРУППА НАЗВАНА ПРИЧИНОЙ, ЦЕЛИ У НЕЁ НЕТ, А ЦЕЛЬ ВЕРНУВШЕЙСЯ — ПОД МАСКОЙ.
-    /// Молчащая клетка читалась бы как «всё в порядке», а сырой путь вынес бы имя пользователя
-    /// в кадр и в чужой отчёт.
+    /// НЕВЫБРАННАЯ ГРУППА НАЗВАНА ПРИЧИНОЙ, А ВЕРНУВШАЯСЯ — СЛОВОМ «ВЕРНЁТСЯ».
+    /// Молчащая клетка читалась бы как «всё в порядке».
+    ///
+    /// ⚠️ Колонок две (t7, кадр `v-c`): «Что» и «Итог». Путь цели и число файлов из таблицы
+    /// УШЛИ — путь называется словами там, где он НЕ совпал (`RestorePlan.Notes`), а числа —
+    /// счётчиком под таблицей. Поэтому проверка пути под маской переехала к счётчику и к плану.
     /// </summary>
     [AvaloniaFact]
-    public void Невыбранная_группа_названа_причиной_а_цель_вернувшейся_под_маской()
+    public void Невыбранная_группа_названа_причиной_а_вернувшаяся_словом_вернётся()
     {
         var stand = Live();
 
@@ -237,31 +238,28 @@ public class RestoreTableViewTests
                 Assert.True(keys.Files > 0, "в архиве нет ни одного файла ключей — проверять нечего");
                 Assert.False(keys.Selected);
 
-                var keyCells = Cells(Body(table).Single(line => Cells(line)[0] == keys.Prefix));
+                var keyCells = Cells(Body(table).Single(line => Cells(line)[0] == RestoreTableView.Title(keys)));
 
-                Assert.Equal(string.Empty, keyCells[1]);
-                Assert.Equal(keys.Note, keyCells[3]);
-                Assert.NotEqual(PanelStrings.RestoreTableLands, keyCells[3]);
+                // НЕВЫБРАННАЯ ГРУППА НАЗВАНА ПРИЧИНОЙ ИЗ ПЛАНА, а не молчащей клеткой.
+                Assert.Equal(keys.Note, keyCells[1]);
+                Assert.NotEqual(PanelStrings.RestoreTableLands, keyCells[1]);
 
-                var homeCells = Cells(Body(table).Single(line => Cells(line)[0] == home.Prefix));
+                var homeCells = Cells(Body(table).Single(line => Cells(line)[0] == RestoreTableView.Title(home)));
 
                 Assert.True(home.Selected);
-                Assert.Contains(PanelStrings.RestoreTableLands, homeCells[3], StringComparison.Ordinal);
+                Assert.Contains(PanelStrings.RestoreTableLands, homeCells[1], StringComparison.Ordinal);
 
-                // Путь цели — РОВНО тот, что даёт маска панели, и не сырой путь.
-                Assert.Equal(DisplayMask.Path(home.Target), homeCells[1]);
-
+                // Сырой путь пользователя в таблицу НЕ ПОПАДАЕТ вовсе: колонки пути больше нет
+                // (t7), а тот путь, что называется словами, называется через `DisplayMask`.
                 var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
-                if (!string.IsNullOrEmpty(profile)
-                    && home.Target.StartsWith(profile, StringComparison.OrdinalIgnoreCase))
+                if (!string.IsNullOrEmpty(profile))
                 {
-                    Assert.StartsWith("~", homeCells[1], StringComparison.Ordinal);
-                    Assert.DoesNotContain(profile, homeCells[1], StringComparison.OrdinalIgnoreCase);
+                    Assert.DoesNotContain(profile, string.Join("|", homeCells), StringComparison.OrdinalIgnoreCase);
                 }
 
-                // Число файлов — из описи архива, а не пересказом.
-                Assert.Equal(BackupTableView.FilesText(home.Files), homeCells[2]);
+                // Числа файлов таблица не показывает — их называет счётчик под таблицей.
+                Assert.DoesNotContain(BackupTableView.FilesText(home.Files), string.Join("|", homeCells), StringComparison.Ordinal);
                 Assert.True(home.Files > 0);
             }
             finally
@@ -479,6 +477,11 @@ public class RestoreTableViewTests
             try
             {
                 Assert.NotNull(window.Plan);
+
+                // ⚠️ ПЛАН ЖИВЁТ НА ВКЛАДКЕ «ВОССТАНОВЛЕНИЕ» (t7): без переключения кадр снял бы
+                // СПИСОК КОПИЙ, а проверка «кадр не пуст» осталась бы зелёной.
+                window.FindControl<TabControl>("Tabs")!.SelectedIndex = 1;
+                PanelTestStand.Settle();
 
                 var path = PanelTestStand.SaveFrame(window, "plan-" + Guid.NewGuid().ToString("N")[..8]);
 

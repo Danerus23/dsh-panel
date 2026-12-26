@@ -47,10 +47,11 @@ public readonly record struct ServerState(
     int Port,
     int Pid,
     string ProcessName,
-    string Detail)
+    string Detail,
+    EngineCrashEvidence? Crash = null)
 {
-    public static ServerState Stopped(int port, string? detail = null) =>
-        new(ServerPresence.Stopped, port, 0, string.Empty, detail ?? PanelStrings.SrvPortFree);
+    public static ServerState Stopped(int port, string? detail = null, EngineCrashEvidence? crash = null) =>
+        new(ServerPresence.Stopped, port, 0, string.Empty, detail ?? PanelStrings.SrvPortFree, crash);
 
     public bool IsRunning => Presence == ServerPresence.Running;
 }
@@ -129,10 +130,20 @@ public readonly record struct DshProcessFacts(
 public static class ServerDecisions
 {
     /// <summary>
-    /// Отпечаток сервера DSH: так отвечает `GET /` без cookie (проверено разведкой, `docs\ENGINE.md` §5).
-    /// Строка специфичная — по ней «наш» сервер отличается от любой другой программы на порту.
+    /// СТАРЫЙ ОТПЕЧАТОК сервера DSH: так отвечал `GET /` без cookie у `0.1.5` и `0.2.1` (проверено
+    /// разведкой, `docs\ENGINE.md` §5). Строка специфичная — по ней «наш» сервер отличается от любой
+    /// другой программы на порту.
     /// </summary>
     public const string Fingerprint = "dsh web authentication required";
+
+    /// <summary>
+    /// НОВЫЙ ОТПЕЧАТОК (линия 0.3.x, замер 19.12.2026): `GET /` без cookie у `0.3.0-rc.4` по-прежнему
+    /// отвечает `401`, но тело — страница входа с заголовком «Connect to this Host»; старой строки в нём
+    /// НЕТ. Оба маркера — часть одного и того же ответа `401`, и панель обязана узнавать и старый, и новый:
+    /// иначе свой сервер 0.3.0 не признаётся и ожидание ответа тянется до таймаута (`--server-selftest`
+    /// на 0.3.0 в разведке — 480 с). Маркеры проверяются без учёта регистра.
+    /// </summary>
+    public const string FingerprintCurrent = "Connect to this Host";
 
     /// <summary>
     /// Порт владельца — 3080. На нём стоит его живой DSH, и через него идёт канал сессии агента.
@@ -200,6 +211,26 @@ public static class ServerDecisions
     /// Возвращает порт — и вызывающий обязан сказать об этом словами, если порт изменился:
     /// молча съехать на другой значит соврать человеку о том, где его сервер.
     /// </summary>
+    /// <summary>
+    /// ПОРТ, О КОТОРОМ СПРАШИВАЕТ РЕЖИМ БЕЗ ОКНА (t29, F-b). Настройка по умолчанию — 3080,
+    /// то есть порт владельца; спрашивать его в изолированном прогоне нельзя: ответ скажет
+    /// «сервер работает» про ЧУЖОЙ сервер, копия будет помечена «снята на ходу», а данные
+    /// прогона к тому серверу отношения не имеют. Поэтому в изоляции порт владельца заменяется
+    /// СВОБОДНЫМ (его даёт вызыватель — <c>FreePort.Find</c>), а свой порт (не 3080) остаётся
+    /// как есть. Обычный запуск не трогаем: там порт владельца законен.
+    ///
+    /// ⚠️ Раньше это решение жило в <c>HeadlessRun</c> и не было видно проверке без окна;
+    /// теперь оно здесь — рядом с <see cref="NormalizePort"/>, по тому же правилу: порт
+    /// владельца без права не занимают и не опрашивают.
+    /// </summary>
+    public static int ProbePort(int configured, bool isolated, Func<int> freePort)
+    {
+        ArgumentNullException.ThrowIfNull(freePort);
+
+        if (!isolated) return configured;
+
+        return IsAllowedPort(configured, mayOccupyOwnerPort: false) ? configured : freePort();
+    }
     public static int NormalizePort(int port, bool mayOccupyOwnerPort) =>
         IsAllowedPort(port, mayOccupyOwnerPort)
             ? port
@@ -242,13 +273,16 @@ public static class ServerDecisions
 
     /// <summary>
     /// Тот ли это сервер. Код 401 обязателен: 200 в ответ на `GET /` означает, что отдаёт
-    /// что-то другое (у DSH без cookie доступа нет вовсе).
+    /// что-то другое (у DSH без cookie доступа нет вовсе). Тело обязано нести ОДИН из двух
+    /// маркеров: старый `dsh web authentication required` (0.1.5/0.2.1) или новый
+    /// `Connect to this Host` (0.3.0). Ничего больше не признаётся: иной код, иное тело, пустое
+    /// тело, `null` — не DSH.
     /// </summary>
     public static bool LooksLikeDshWeb(int statusCode, string? body) =>
         statusCode == 401
         && body is not null
-        && body.Contains(Fingerprint, StringComparison.OrdinalIgnoreCase);
-
+        && (body.Contains(Fingerprint, StringComparison.OrdinalIgnoreCase)
+            || body.Contains(FingerprintCurrent, StringComparison.OrdinalIgnoreCase));
     // --- решения о кнопках ------------------------------------------------
 
     /// <summary>Можно ли жать «Запустить»: только когда на своём порту никого.</summary>

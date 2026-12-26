@@ -1,0 +1,134 @@
+/* DEF-272 (макет A2, вердикт владельца 13.12): шторка настроек.
+   Стили ТОЛЬКО настроек — живут отдельным файлом, не в app.css (скоуп задачи t17). */
+
+.dp-settings-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 0 12px 16px;
+}
+
+.dp-settings-label {
+  margin: 0 0 -6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--dp-ink-2);
+}
+
+.dp-settings-hint {
+  margin: -6px 0 0;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--dp-ink-2);
+}
+
+/* Сегменты темы/языка — одна строка, 44 px цель нажатия (A2). */
+.dp-seg {
+  display: flex;
+  gap: 8px;
+}
+
+.dp-seg-btn {
+  flex: 1;
+  min-height: 44px;
+  padding: 8px 4px;
+  border: 1px solid var(--dp-line-soft);
+  border-radius: 8px;
+  background: var(--dp-card);
+  color: var(--dp-ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.dp-seg-btn--on {
+  background: var(--dp-accent);
+  border-color: var(--dp-accent);
+  color: var(--dp-accent-ink);
+}
+
+/* Язык берётся у телефона: неактивные сегменты — статус, а не выключенная кнопка «серым». */
+.dp-seg-btn:disabled {
+  opacity: 1;
+  color: var(--dp-ink-2);
+}
+
+.dp-card {
+  padding: 2px 12px;
+  border: 1px solid var(--dp-line-soft);
+  border-radius: 10px;
+  background: var(--dp-card);
+}
+
+.dp-kv {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.dp-kv + .dp-kv {
+  border-top: 1px solid var(--dp-line-soft);
+}
+
+.dp-kv__v {
+  color: var(--dp-ink-2);
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.dp-cache-actions {
+  padding: 4px 0 12px;
+}
+
+.dp-cache-clear {
+  width: 100%;
+  min-height: 44px;
+}
+
+.dp-cache-note {
+  margin: 0 0 12px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--dp-ink-2);
+}
+
+.dp-cache-fail {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-left: 3px solid var(--dp-danger);
+  border-radius: 6px;
+  background: var(--dp-danger-wash);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.dp-cache-fail b {
+  color: var(--dp-danger);
+  font-weight: 600;
+}
+
+/* DEF-277: состояние «Кэш приведён к лимиту» — заголовок и числа строкой. */
+.dp-cache-auto {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-left: 3px solid var(--dp-accent);
+  border-radius: 6px;
+  background: var(--dp-card);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--dp-ink-2);
+}
+
+.dp-cache-auto b {
+  color: var(--dp-ink);
+  font-weight: 600;
+}

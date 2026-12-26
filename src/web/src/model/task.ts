@@ -18,15 +18,41 @@ export type TaskCheck = {
   canSend: boolean;
 };
 
-/** Одно правило на оба экрана: пусто · сверх предела · отправка уже идёт. */
-export function checkTaskText(raw: string, sending = false): TaskCheck {
+/**
+ * Одно правило на оба экрана: пусто · сверх предела · отправка идёт · фото не готово.
+ *
+ * `hasPhoto` — ФОТО ВЗЯТО. Тогда пустой текст — НЕ «пусто»: контракт §2.1 требует в теле хотя бы
+ * один из `text` и `image`, значит фото без текста отправить можно, и причина «пустая задача»
+ * рядом с кнопкой не печатается вовсе. Предел текста не меняется: 4000 при фото — тоже предел.
+ *
+ * `photoBusy` — ФОТО НЕ ГОТОВО: идёт готовка (F-05: иначе с непустым текстом уходил текст БЕЗ
+ * фото) или файл отказан (F-04: иначе ушло бы старое фото, пока слот говорит про новый файл).
+ * В обоих случаях отправка погашена, а причина названа в слоте.
+ */
+export function checkTaskText(
+  raw: string,
+  sending = false,
+  hasPhoto = false,
+  photoBusy = false,
+  /**
+   * S6: обязательный выбор вне самого поля (пространство на «Новой задаче»). Отдельным доводом,
+   * а не частью текста: поле пустое и без пространства — это ДВЕ разные причины, и человеку
+   * называется та, которую он может исправить прямо сейчас (`t2` §2, строка 23).
+   */
+  blocked = false,
+): TaskCheck {
   const text = raw.trim();
   const length = text.length;
-  const empty = length === 0;
+  const empty = length === 0 && !hasPhoto;
   const tooLong = length > TASK_TEXT_MAX;
-  return { text, length, empty, tooLong, canSend: !empty && !tooLong && !sending };
+  return {
+    text,
+    length,
+    empty,
+    tooLong,
+    canSend: !empty && !tooLong && !sending && !photoBusy && !blocked,
+  };
 }
-
 /** Форма `requestId`/`sessionId` у калитки (`PhoneLiveFrames.ValidSession`): `[A-Za-z0-9._:-]` 1…128. */
 const ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/u;
 
@@ -115,22 +141,32 @@ export function problemWordKey(
 export type TaskOutcome =
   | { kind: "none" }
   | { kind: "sending" }
-  | { kind: "accepted"; words: string; fallbackKey: "PhoneTaskAccepted" }
+  | { kind: "accepted"; words: string }
   | { kind: "created"; words: string; fallbackKey: "PhoneTaskNewAccepted" }
-  | { kind: "failed"; words: string; text: string }
+  | { kind: "failed"; words: string; text: string; requestId: string; repeatable: boolean }
   | { kind: "gone" };
 
-/** «Принято» — это исход `200`: и только он. `words` из ответа, `fallbackKey` — запасные слова. */
+/** «Принято» — это исход `200`: и только он. `words` из ответа (для «создано» — запасные). */
 export function acceptedOutcome(words: string, created: boolean): TaskOutcome {
   if (created) return { kind: "created", words, fallbackKey: "PhoneTaskNewAccepted" };
-  return { kind: "accepted", words, fallbackKey: "PhoneTaskAccepted" };
+  return { kind: "accepted", words };
 }
 
 /**
  * Отказ: фраза «что случилось + что делать» словами двери; своей причины не придумываем.
  * `text` — текст попытки: если человек его не менял, кнопка отправки становится «Повторить»
  * (тот же `requestId` — второй задачи не будет, контракт §7.1).
+ *
+ * `repeatable` — ПОВТОР ТОЙ ЖЕ ПРОСЬБЫ МОЖЕТ СРАБОТАТЬ (t2 §6.3): обрыв, таймаут, `403`/`429`,
+ * `502` «не принято». А `400` и `413` — про САМУ посылку (пусто/длинно/битая /тело сверх потолка):
+ * повтор с теми же байтами — тупик, и кнопка там остаётся «Отправить задачу». По фото это же
+ * правило: «фото большое / не тот формат / не прочиталось» повтором не лечатся.
  */
-export function failedOutcome(words: string, text: string): TaskOutcome {
-  return { kind: "failed", words, text };
+export function failedOutcome(
+  words: string,
+  text: string,
+  repeatable = true,
+  requestId = "",
+): TaskOutcome {
+  return { kind: "failed", words, text, requestId, repeatable };
 }

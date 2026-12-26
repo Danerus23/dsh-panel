@@ -12,6 +12,12 @@ export type Boot = {
   authed: boolean;
   device: string;
   words: Record<string, string>;
+  /**
+   * DEF-290: ВСЕ известные словари (ключ — язык), чтобы переключатель языка работал без
+   * перезагрузки. Старая калитка/юнит-тесты могут их не прислать — тогда здесь только `words`
+   * языка телефона, и поведение прежнее (страница говорит на языке телефона).
+   */
+  dictionaries: Record<string, Record<string, string>>;
 };
 
 export class BootError extends Error {}
@@ -42,7 +48,27 @@ export function parseBoot(raw: string | null | undefined): Boot {
   for (const [key, text] of Object.entries(source as Record<string, unknown>)) {
     if (typeof text === "string") words[key] = text;
   }
-  return { lang: record["lang"], authed: record["authed"], device: record["device"], words };
+
+  const dictionaries: Record<string, Record<string, string>> = { [record["lang"]]: words };
+  const sourceAll = record["wordsByLang"];
+  if (typeof sourceAll === "object" && sourceAll !== null) {
+    for (const [lang, map] of Object.entries(sourceAll as Record<string, unknown>)) {
+      if (!isLang(lang) || typeof map !== "object" || map === null) continue;
+      const dictionary: Record<string, string> = {};
+      for (const [key, text] of Object.entries(map as Record<string, unknown>)) {
+        if (typeof text === "string") dictionary[key] = text;
+      }
+      dictionaries[lang] = dictionary;
+    }
+  }
+
+  return {
+    lang: record["lang"],
+    authed: record["authed"],
+    device: record["device"],
+    words,
+    dictionaries,
+  };
 }
 
 /** Читает boot из документа. Отдельно — чтобы это можно было проверить без браузера. */

@@ -75,11 +75,14 @@ public class EngineNodeTests
     [Fact]
     public void Источник_официальный_а_версия_закреплена()
     {
-        Assert.Equal("22.23.3", EngineNode.Release);
-        Assert.Equal("node-v22.23.3-win-x64.zip", EngineNode.ArchiveName());
-        Assert.Equal("https://nodejs.org/dist/v22.23.3", EngineNode.SumsRoot());
-        Assert.Equal("https://nodejs.org/dist/v22.23.3/node-v22.23.3-win-x64.zip", EngineNode.ArchiveUrl());
-        Assert.Equal("https://nodejs.org/dist/v22.23.3/SHASUMS256.txt", EngineNode.SumsUrl());
+        Assert.Equal("24.24.0", EngineNode.Release);
+        Assert.Equal("node-v24.24.0-win-x64.zip", EngineNode.ArchiveName());
+        Assert.Equal("https://nodejs.org/dist/v24.24.0", EngineNode.SumsRoot());
+        Assert.Equal("https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip", EngineNode.ArchiveUrl());
+        Assert.Equal("https://nodejs.org/dist/v24.24.0/SHASUMS256.txt", EngineNode.SumsUrl());
+
+        // Сумма — официального выпуска 24.24.0 (решение владельца 19.12.2026).
+        Assert.Equal("97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc", EngineNode.ArchiveSum);
 
         // Закреплённая сумма — 64 шестнадцатеричных знака, и она не «пустая»: сверять есть чем.
         Assert.Equal(64, EngineNode.ArchiveSum.Length);
@@ -190,9 +193,9 @@ public class EngineNodeTests
         var required = EngineNode.RequiredFrom(lockFile);
 
         Assert.Equal(EngineNode.StrictestFrom(lockFile), required);
-        Assert.True(
-            EngineNode.Compare(required, "20.0.0") > 0,
-            $"порог замка «{required}» не выше 20 — проверять нечего");
+        Assert.False(
+            EngineNode.Satisfies("20.0.0", required),
+            $"порог замка «{required}» пускает 20.0.0 — проверять нечего");
 
         // ⚠️ ОДНА МЕРКА для системного и для своего: 22.11.0 порог НЕ проходит…
         Assert.False(EngineNode.Fits("22.11.0", lockFile));
@@ -202,7 +205,7 @@ public class EngineNodeTests
         Assert.True(EngineNode.Fits(EngineNode.Release, lockFile));
 
         // ЗАМОК МОЛЧИТ — остаётся нижняя граница 20, и только она.
-        Assert.Equal("20.0.0", EngineNode.RequiredFrom(null));
+        Assert.Equal(">=20.0.0", EngineNode.RequiredFrom(null));
         Assert.True(EngineNode.Fits("20.5.0", null));
         Assert.False(EngineNode.Fits("19.9.9", null));
 
@@ -220,17 +223,55 @@ public class EngineNodeTests
     [Fact]
     public void Свой_Node_годится_для_замка()
     {
-        // Разбор объявлений: нижние границы берутся, верхние и «*» — нет.
-        Assert.Equal("22.19.0", EngineNode.LowerBound(">=22.19.0"));
-        Assert.Equal("22.0.0", EngineNode.LowerBound(">22"));
-        Assert.Equal("22.11.0", EngineNode.LowerBound("^22.11.0"));
-        Assert.Equal("20.0.0", EngineNode.LowerBound("~20"));
-        Assert.Equal("18.17.0", EngineNode.LowerBound(">=18.17.0 <21"));
-        Assert.Equal("16.0.0", EngineNode.LowerBound("16.x"));
-        Assert.Equal(string.Empty, EngineNode.LowerBound("*"));
-        Assert.Equal(string.Empty, EngineNode.LowerBound(">=18 || >=20"));
-        Assert.Equal(string.Empty, EngineNode.LowerBound(null));
+        // Диапазон — ЦЕЛИКОМ: и `||`, и верхние границы, и x-диапазоны.
+        // ⚠️ ВОЛНА 9: РАЗБИРАЕТСЯ ВЕСЬ ДИАПАЗОН, А НЕ ОДНА НИЖНЯЯ ГРАНИЦА. `0.3.0-rc.4` объявляет
+        // `^24.22.3 || >=26.13.1`, и ни 25.x, ни системный 26.9.0 в него НЕ попадают.
+        const string Modern = "^24.22.3 || >=26.13.1";
 
+        Assert.False(EngineNode.Satisfies("26.9.0", Modern), "системный Node 26.9.0 снова сочтён годным");
+        Assert.False(EngineNode.Satisfies("25.0.0", Modern), "ветка 25.x не допускается объявлением");
+        Assert.False(EngineNode.Satisfies("25.9.9", Modern), "ветка 25.x не допускается объявлением");
+        Assert.True(EngineNode.Satisfies("24.22.3", Modern));
+        Assert.True(EngineNode.Satisfies("24.24.0", Modern));
+        Assert.True(EngineNode.Satisfies("26.13.1", Modern));
+        Assert.True(EngineNode.Satisfies("26.15.1", Modern));
+        Assert.False(EngineNode.Satisfies("24.22.2", Modern));
+
+        // Формы из объявлений: сравнения, точное равенство, ^, ~, x-диапазоны.
+        Assert.True(EngineNode.Satisfies("24.22.3", ">=24.22.3"));
+        Assert.False(EngineNode.Satisfies("24.22.2", ">=24.22.3"));
+        Assert.True(EngineNode.Satisfies("24.22.4", ">24.22.3"));
+        Assert.False(EngineNode.Satisfies("24.22.3", ">24.22.3"));
+        Assert.True(EngineNode.Satisfies("24.24.0", "<25"));
+        Assert.False(EngineNode.Satisfies("25.0.0", "<25"));
+        Assert.True(EngineNode.Satisfies("24.22.3", "<=24.22.3"));
+        Assert.False(EngineNode.Satisfies("24.22.4", "<=24.22.3"));
+        Assert.True(EngineNode.Satisfies("24.24.0", "=24.24.0"));
+        Assert.False(EngineNode.Satisfies("24.24.1", "=24.24.0"));
+        Assert.True(EngineNode.Satisfies("24.24.0", "^24.22.3"));
+        Assert.False(EngineNode.Satisfies("25.0.0", "^24.22.3"));
+        Assert.True(EngineNode.Satisfies("24.22.9", "~24.22.3"));
+        Assert.False(EngineNode.Satisfies("24.23.0", "~24.22.3"));
+        Assert.True(EngineNode.Satisfies("24.0.0", "24.x"));
+        Assert.False(EngineNode.Satisfies("25.0.0", "24.x"));
+        Assert.True(EngineNode.Satisfies("24.22.5", "24.22.x"));
+        Assert.False(EngineNode.Satisfies("24.23.0", "24.22.x"));
+        Assert.True(EngineNode.Satisfies("18.20.0", ">=18.17.0 <19"));
+        Assert.False(EngineNode.Satisfies("19.0.0", ">=18.17.0 <19"));
+        Assert.True(EngineNode.Satisfies("26.15.1", "*"));
+
+        // Незнакомая форма — НЕ «годится», а «не разобралось».
+        Assert.False(EngineNode.Satisfies("24.24.0", "~>24.22.3"));
+        Assert.False(EngineNode.Satisfies("24.24.0", "24.22.3 - 26.0.0"));
+        Assert.False(EngineNode.Satisfies("24.24.0", ">=24.0.0-0"));
+        Assert.False(EngineNode.Satisfies("24.24.0", ">=20 ||"));
+
+        // А сам замок 0.3.0 объявляет именно этот диапазон.
+        var current = EngineTreeLocks.Load().For(EngineRpcSurface.CurrentOnVersion);
+        Assert.Equal(">=24.22.3 <25.0.0 || >=26.13.1", EngineNode.StrictestFrom(current));
+        Assert.True(EngineNode.Fits("24.24.0", EngineTreeLocks.Load().For(EngineRpcSurface.CurrentOnVersion)));
+        Assert.False(EngineNode.Fits("26.9.0", EngineTreeLocks.Load().For(EngineRpcSurface.CurrentOnVersion)));
+        Assert.False(EngineNode.Fits("25.0.0", EngineTreeLocks.Load().For(EngineRpcSurface.CurrentOnVersion)));
         // Порог замка — самый строгий из объявленных, и он НЕ пуст: замок правда объявляет условие.
         var minimum = EngineNode.StrictestFrom(EngineTreeLock.Load());
 

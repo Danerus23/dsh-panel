@@ -108,7 +108,6 @@ describe("исходы", () => {
     expect(acceptedOutcome("Задача принята.", false)).toEqual({
       kind: "accepted",
       words: "Задача принята.",
-      fallbackKey: "PhoneTaskAccepted",
     });
     expect(acceptedOutcome("", true)).toEqual({
       kind: "created",

@@ -33,6 +33,25 @@ public sealed record BalanceResult(
     /// </summary>
     public bool Rejected { get; init; }
 
+    /// <summary>
+    /// ФАЙЛА КЛЮЧА МОДЕЛИ НЕТ — и это НЕ «запрос не удался» (t45).
+    ///
+    /// **Зачем отдельное поле.** Слова владельца R4 разделяют «нет ключа» и «ключ не принят»:
+    /// первое — человеку нужно ЗАВЕСТИ ключ, второе — сервер его ОТВЕРГ. До t45 окно
+    /// показывало оба положения одной строкой «Баланс не получен: <текст ошибки>», и разница
+    /// терялась в тексте. Признак ставит тот, кто знает (`BalanceController.Refresh`, — разбор
+    /// файла ключей), а окно только показывает словами.
+    /// </summary>
+    public bool KeyMissing { get; init; }
+
+    /// <summary>
+    /// КОД ОТВЕТА HTTP — ЧИСЛОМ (t8): 200 при успехе, 401/403 при отказе ключа, 5xx при беде
+    /// сервиса, <c>0</c> — ответа не было вовсе (исключение, ключа нет, запроса не было).
+    ///
+    /// **Зачем отдельным полем.** В журнале раньше лежал ГОТОВЫЙ ТЕКСТ отказа, и «ключ не принят»
+    /// от «сервис лежит» отличались только словами. Число даёт разбору то, что можно сравнить.
+    /// </summary>
+    public int HttpStatus { get; init; }
     /// <summary>Запрос ещё не делался (или его нельзя делать в этом прогоне).</summary>
     public static BalanceResult NotRequested(string agentId) =>
         new(false, false, null, string.Empty, PanelStrings.BalanceNotRequested, string.Empty, string.Empty,
@@ -88,11 +107,16 @@ public sealed class HttpBalanceClient : IBalanceClient
                 // «ключ не принят» человек чинит одним способом, «ответ не получен» — другим.
                 return BalanceResult.Failed(
                     Redact($"HTTP {(int)response.StatusCode} {response.ReasonPhrase}", key), agent.Id, now)
-                    with { Rejected = (int)response.StatusCode is 401 or 403 };
+                    with
+                    {
+                        Rejected = (int)response.StatusCode is 401 or 403,
+                        HttpStatus = (int)response.StatusCode,
+                    };
             }
 
             using var document = JsonDocument.Parse(body);
-            return Parse(document.RootElement, agent.Id, now);
+            // КОД ОТВЕТА — В РЕЗУЛЬТАТ (t8): журналу нужно число, а не пересказ.
+            return Parse(document.RootElement, agent.Id, now) with { HttpStatus = (int)response.StatusCode };
         }
         catch (Exception ex)
         {

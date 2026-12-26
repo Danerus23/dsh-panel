@@ -49,6 +49,7 @@ public partial class BusyCloseWindow : Window
         // Подписи — сразу, а не «когда-нибудь»: окно, построенное без наполнения, не должно
         // выглядеть пустым (так его видят проверки и так его мог бы увидеть человек).
         Title = PanelStrings.BackupBusyCloseTitle;
+        TitleText.Text = Title;
         QuestionText.Text = PanelStrings.BackupBusyCloseQuestion;
         LeaveButton.Content = PanelStrings.BackupBusyCloseYes;
         StayButton.Content = PanelStrings.BackupBusyCloseNo;

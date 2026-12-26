@@ -1,41 +1,34 @@
+using System.Linq;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Headless.XUnit;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using DshPanel.Views;
 using Xunit;
 
 namespace DshPanel.Tests;
 
 /// <summary>
-/// ПРОКРУТКА ПЛАНА НАКАТА К ГЛАЗАМ — САМ ВЫЗОВ, А НЕ «РЕШЕНИЕ РЯДОМ» (блок F плана 2.2.0).
+/// ПЛАН НАКАТА БОЛЬШЕ НЕ ЖИВЁТ ПОД СПИСКОМ — И ПРОКРУЧКИ К НЕМУ НЕТ (t7, вид В).
 ///
-/// **От какого случая.** План наката живёт ниже списка копий, и до этой работы он появлялся за
-/// нижним краем окна: человек нажимал «Восстановить», не прочитав, что вернётся (жалоба владельца,
-/// п. 8 `docs\DESIGN.md`). Прокрутка откладывается до конца прохода вёрстки
-/// (`UiThread.PostTo(…, DispatcherPriority.Loaded)` → `PlanPanel.BringIntoView()`,
-/// `Views\BackupWindow.axaml.cs:864`): без отсрочки `BringIntoView` уходил в ScrollViewer
-/// с прежними координатами панели, и замер показал **180 пикселей вместо 600** — то есть план
-/// оставался за нижним краем.
+/// **От какого случая.** Прежде план раскрывался под таблицей копий, и его появление уезжало за
+/// нижний край окна: человек нажимал «Восстановить», не прочитав, что вернётся (п. 8
+/// `docs\DESIGN.md`). Лечили это ОТЛОЖЕННОЙ прокруткой (<c>PlanPanel.BringIntoView</c> на
+/// `DispatcherPriority.Loaded`): без отсрочки прокрутка уходила в вёрстку с прежними координатами,
+/// и замер давал 180 пикселей вместо 600.
 ///
-/// **Что здесь доказывается.** Не «работа отправлена», а её СЛЕДСТВИЕ: смещение прокрутки
-/// `ContentScroll` ВЫРОСЛО после того, как панель плана стала видимой и вёрстка прошла.
-/// Проверка падает на коде без прокрутки (смещение не меняется) и на отложенной работе, которая
-/// не дошла до нитки (тоже не меняется).
+/// ⚠️ **Теперь причина устранена самим видом:** у восстановления своя вкладка, план — её первая
+/// карточка, и подводить к нему нечего. Эта проверка стережёт именно то, что механизм УБРАН,
+/// а не спрятан: выбор копии не прокручивает список копий и не переключает вкладку.
 ///
-/// ⚠️ **Чего эта проверка не доказывает:** ровно ли 600 пикселей и что панель стала видна целиком —
-/// безголовый прогон не измеряет глазами; «смещение выросло» этого не заменяет.
+/// Мутации, которые обязаны упасть здесь: **«вернуть вызов прокрутки плана»** (смещение списка
+/// копий выросло бы) · **«переключать вкладку при выборе строки»** (вкладка уехала бы сама).
 /// </summary>
 public class BackupPlanScrollTests
 {
-    /// <summary>
-    /// ПЛАН ВИДЕН ЧЕЛОВЕКУ ПОСЛЕ ПРОКРУТКИ: панель показалась, и прокрутка ушла вниз.
-    ///
-    /// Мутации, которые обязаны упасть здесь: **«убрать `BringIntoView`»** (смещение не меняется)
-    /// и **«убрать отсрочку до `Loaded`»** (в безголовом прогоне прокрутка до вёрстки уходит в те же
-    /// прежние координаты — смещение остаётся нулевым).
-    /// </summary>
     [AvaloniaFact]
-    public void План_прокручивается_к_глазам_после_вёрстки()
+    public void Выбор_копии_не_прокручивает_список_и_не_переключает_вкладку()
     {
         var backups = new BackupWindowStopFlowTests.StubBackups();
         var window = new BackupWindow { Height = 520 };
@@ -47,26 +40,66 @@ public class BackupPlanScrollTests
         try
         {
             var scroll = window.FindControl<ScrollViewer>("ContentScroll");
+            var tabs = window.FindControl<TabControl>("Tabs");
+            var panel = window.FindControl<Border>("PlanPanel");
 
             Assert.NotNull(scroll);
+            Assert.NotNull(tabs);
+            Assert.NotNull(panel);
 
             var before = scroll!.Offset.Y;
+            var tabBefore = tabs!.SelectedIndex;
 
-            // Публичная дверь: выбор копии собирает план и показывает его панель.
+            // Публичная дверь: выбор копии собирает план.
             window.ChooseEntry(0);
 
-            // Отложенная прокрутка — на DispatcherPriority.Loaded: прокручиваем очередь диспетчера.
             Dispatcher.UIThread.RunJobs();
             PanelTestStand.Settle();
 
-            var panel = window.FindControl<Border>("PlanPanel");
+            Assert.NotNull(window.Plan);
+            Assert.Equal(tabBefore, tabs.SelectedIndex);
+            Assert.Equal(before, scroll.Offset.Y);
 
-            Assert.NotNull(panel);
-            Assert.True(panel!.IsVisible, "панель плана не показалась — прокручивать нечего");
+            // И план НЕ лежит внутри прокрутки списка копий: он на другой вкладке.
+            Assert.DoesNotContain(panel!, scroll.GetVisualDescendants().OfType<Control>());
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
 
+    /// <summary>
+    /// СПИСОК КОПИЙ ВЛЕЗАЕТ В 840×820 БЕЗ ПРОКРУТКИ ОКНА (t49): полоса — только у самого списка,
+    /// когда копий больше, чем видно. Карточки ключей в списке нет — она в РАЗВОРОТЕ строки
+    /// «Что внутри»: доступ не потерян, состав состояния — как в mock backup/01.
+    ///
+    /// **Мутации, которые обязаны упасть:** вернуть `VerticalScrollBarVisibility="Visible"` ·
+    /// оставить ключи вне разворота.
+    /// </summary>
+    [AvaloniaFact]
+    public void Список_копий_влезает_без_прокрутки_окна_и_ключи_в_развороте()
+    {
+        var backups = new BackupWindowStopFlowTests.StubBackups();
+        var window = new BackupWindow { Width = 840, Height = 820 };
+
+        window.Attach(backups);
+        window.Show();
+        PanelTestStand.Settle();
+
+        try
+        {
+            var scroll = window.FindControl<ScrollViewer>("ContentScroll")!;
+
+            Assert.Equal(ScrollBarVisibility.Auto, scroll.VerticalScrollBarVisibility);
             Assert.True(
-                scroll.Offset.Y > before,
-                $"прокрутки плана не было: смещение {scroll.Offset.Y:0.#} при исходном {before:0.#}");
+                scroll.Extent.Height <= scroll.Viewport.Height + 0.5,
+                $"окно прокручивается: содержимое {scroll.Extent.Height:0.#} при видимом {scroll.Viewport.Height:0.#}");
+
+            // t82: старой карточки «Папка / Режим / Что попадёт» больше нет; состав — в списке,
+            // режим и ключи — в настройках «Копии».
+            Assert.False(window.FindControl<DetailsView>("FolderDetails")?.IsEffectivelyVisible ?? false);
+
         }
         finally
         {

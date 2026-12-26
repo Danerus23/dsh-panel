@@ -5,8 +5,10 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Headless.XUnit;
+using Avalonia.VisualTree;
 using DshPanel.Agents;
 using DshPanel.Balance;
+using DshPanel.Pricing;
 using DshPanel.Peak;
 using DshPanel.Shell;
 using DshPanel.Tray;
@@ -101,8 +103,11 @@ public class PeakWindowTests
 
         public TrayTone Tone => TrayTone.Neutral;
 
+        public int Refreshes { get; private set; }
+
         public void Refresh()
         {
+            Refreshes++;
         }
 
         public void AgentChanged()
@@ -117,6 +122,33 @@ public class PeakWindowTests
         }
     }
 
+    /// <summary>Подставные цены: считает свои обновления, чтобы доказать, что баланс не тронут.</summary>
+    private sealed class StubPricing : IPricingControl
+    {
+        public PricingResult Result => PricingResult.NotRequested("ru");
+
+        public bool Busy { get; set; }
+
+        public bool Allowed => true;
+
+        public string PriceHeadingText => "Стоимость";
+
+        public string PriceSourceText => string.Empty;
+
+        public PricingHistory History => PricingHistory.Empty;
+
+        public int Refreshes { get; private set; }
+
+        public event Action? Changed;
+
+        public void Refresh()
+        {
+            Refreshes++;
+            Changed?.Invoke();
+        }
+
+        public void Signal() => Changed?.Invoke();
+    }
     private static StubBalance Stub(DateTimeOffset now) =>
         new(AgentCatalog.DeepSeek, PeakDecisions.State(AgentCatalog.DeepSeek, now));
 
@@ -125,6 +157,62 @@ public class PeakWindowTests
         PeakTableProbe.Cells(table).Select(line => string.Join(" | ", line)).ToList();
 
     // ------------------------------------------------------------------ окно без связки
+
+    /// <summary>
+    /// ОБНОВЛЕНИЕ ПИКОВ НЕ ТРОГАЕТ БАЛАНС (t80): кнопка окна зовёт только `IPricingControl.Refresh`;
+    /// баланс остаётся с прежним числом запросов, своей полосы от чужой операции в окне нет.
+    /// </summary>
+    [AvaloniaFact]
+    public void Обновление_пиков_не_трогает_баланс()
+    {
+        var balance = Stub(InPeakMoment);
+        var pricing = new StubPricing();
+        var window = new PeakView();
+
+        window.Attach(balance, pricing, InPeakMoment);
+        window.Show();
+        Settle();
+
+        try
+        {
+            var refresh = window.FindControl<Button>("RefreshPriceButton")!;
+
+            var bar = window.FindControl<ProgressBar>("RefreshBar")!;
+            var busyText = window.FindControl<TextBlock>("RefreshBusyText")!;
+
+            Assert.True(refresh.IsEnabled);
+            Assert.False(bar.IsVisible);
+
+            refresh.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Settle();
+
+            Assert.Equal(1, pricing.Refreshes);
+            Assert.Equal(0, balance.Refreshes);
+            Assert.False(bar.IsVisible);
+
+            // СВОЙ РАЗБОР — ЕДИНСТВЕННЫЙ ИСТОЧНИК ПОЛОСЫ: баланс в этом не участвует.
+            pricing.Busy = true;
+            pricing.Signal();
+            Settle();
+
+            Assert.True(bar.IsVisible);
+            Assert.True(busyText.IsVisible);
+            Assert.Equal(PanelStrings.TipPeakRefreshBusy, busyText.Text);
+            Assert.False(refresh.IsEnabled);
+            Assert.Equal(0, balance.Refreshes);
+
+            pricing.Busy = false;
+            pricing.Signal();
+            Settle();
+
+            Assert.False(bar.IsVisible);
+            Assert.True(refresh.IsEnabled);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
 
     /// <summary>
     /// ОКНО, ПОСТРОЕННОЕ БЕЗ СВЯЗКИ, НЕ ПАДАЕТ и честно говорит, что живого состояния нет:
@@ -162,19 +250,11 @@ public class PeakWindowTests
         Assert.Equal(PeakTable.Legend(), legend.Text);
         Assert.Contains(PanelStrings.PeakInPeak, legend.Text!, StringComparison.Ordinal);
 
-        // Таблица графика — только шапка: строк с днями нет, потому что нет и агента.
+        // Сетка графика без агента — только подписи часов: ни одной выдуманной клетки.
         var table = window.FindControl<Grid>("PeakTablePanel")!;
-        Assert.Single(PeakTableProbe.Lines(table));
 
-        Assert.Equal(
-            new[]
-            {
-                PanelStrings.PeakTableColumnDay,
-                PanelStrings.PeakTableColumnPeak,
-                PanelStrings.PeakTableColumnOffPeak,
-            },
-            PeakTableProbe.Cells(table)[0]);
-
+        Assert.Equal(24, table.Children.OfType<TextBlock>().Count());
+        Assert.Empty(table.Children.OfType<Border>());
         // И ВТОРАЯ таблица тоже на месте — одной шапкой: цен панель ещё не читала, а выдумывать
         // их она не вправе.
         var priceTable = window.FindControl<Grid>("PriceTablePanel")!;
@@ -213,6 +293,35 @@ public class PeakWindowTests
         Settle();
 
         Assert.False(window.IsVisible, "кнопка закрытия не закрыла окно");
+    }
+    /// <summary>
+    /// «ЗАКРЫТЬ» — В ПОДВАЛЕ, А НЕ В ШАПКЕ (t50, макет peaks-window): в шапке только
+    /// «Обновить информацию» и «История»; дверь окна стоит отдельно от действий над данными.
+    /// Мутация: вернуть кнопку в шапку — проверка падает.
+    /// </summary>
+    [AvaloniaFact]
+    public void Кнопка_закрытия_живёт_в_подвале_а_не_в_шапке()
+    {
+        var window = new PeakView();
+
+        window.Show();
+        Settle();
+
+        try
+        {
+            var close = window.FindControl<Button>("CloseButton")!;
+            var footer = window.FindControl<Border>("FooterBar")!;
+            var refresh = window.FindControl<Button>("RefreshPriceButton")!;
+            var header = Assert.IsType<StackPanel>(refresh.Parent);
+
+            Assert.Contains(close, footer.GetVisualDescendants());
+            Assert.DoesNotContain(close, header.GetVisualDescendants());
+            Assert.True(close.IsEffectivelyVisible, "кнопка закрытия не видна в подвале");
+        }
+        finally
+        {
+            window.Close();
+        }
     }
 
     // ------------------------------------------------------------------ четыре ответа
@@ -302,8 +411,9 @@ public class PeakWindowTests
 
             var inPeak = peak.FindControl<Grid>("PeakTablePanel")!;
 
-            // Таблица в окне полная: строка заголовков и семь дней.
-            Assert.Equal(8, PeakTableProbe.Lines(inPeak).Count);
+            // Сетка в окне полная: 24 часа × 7 дней клеток и подписи.
+            Assert.Equal(24 + 7 + 7 * 24, inPeak.Children.Count);
+            Assert.Equal(7 * 24, inPeak.Children.OfType<Border>().Count());
 
             // И она — про того же агента: семь строк и обе цены на месте.
             Assert.Equal(7, peak.Rows.Count);
@@ -338,13 +448,14 @@ public class PeakWindowTests
         window.Show();
         Settle();
 
-        var lines = PeakTableProbe.Lines(window.FindControl<Grid>("PeakTablePanel")!);
-        var header = (Grid)lines[0].Child!;
+        var table = window.FindControl<Grid>("PeakTablePanel")!;
+        var cells = table.Children.OfType<Border>().ToList();
 
-        // Левая граница ячейки в координатах окна: мерится НАСТОЯЩАЯ вёрстка, а не свойство.
-        double Left(Grid line, int column)
+        Assert.Equal(7 * 24, cells.Count);
+
+        // Левая граница клетки в координатах окна: мерится НАСТОЯЩАЯ вёрстка, а не свойство.
+        double Left(Control cell)
         {
-            var cell = line.Children.OfType<TextBlock>().Single(candidate => Grid.GetColumn(candidate) == column);
             var point = cell.TranslatePoint(new Point(0, 0), window);
 
             Assert.NotNull(point);
@@ -352,27 +463,21 @@ public class PeakWindowTests
             return point!.Value.X;
         }
 
-        Assert.True(Left(header, 2) > Left(header, 0), "колонка окон начинается не после дня");
+        var firstRow = cells.Where(cell => Grid.GetRow(cell) == 1).OrderBy(Grid.GetColumn).ToList();
 
-        var day = Left(header, 0);
-        var windows = Left(header, 2);
+        Assert.Equal(24, firstRow.Count);
 
-        for (var index = 1; index < lines.Count; index++)
+        foreach (var cell in cells)
         {
-            var line = (Grid)lines[index].Child!;
+            var column = Grid.GetColumn(cell) - 2;
 
             Assert.True(
-                Math.Abs(Left(line, 0) - day) < 1,
-                $"день строки {index} начинается на {Left(line, 0):0.#}, а шапка — на {day:0.#}");
-
-            Assert.True(
-                Math.Abs(Left(line, 2) - windows) < 1,
-                $"окна строки {index} начинаются на {Left(line, 2):0.#}, а шапка колонки — на {windows:0.#}");
+                Math.Abs(Left(cell) - Left(firstRow[column])) < 1,
+                $"клетка дня {Grid.GetRow(cell)} в часе {column} съехала с вертикали шапки");
         }
 
         window.Close();
     }
-
     /// <summary>
     /// КОЛОНКА ДЕШЁВОГО ВРЕМЕНИ СТОИТ НА СВОЕЙ ВЕРТИКАЛИ ПО ВСЕМ ВОСЬМИ СТРОКАМ — так же, как
     /// день и пик. Прежде эта проверка мерила ПРАВЫЙ край колонки цены: цены из этой таблицы уехали
@@ -387,31 +492,34 @@ public class PeakWindowTests
         window.Show();
         Settle();
 
-        var lines = PeakTableProbe.Lines(window.FindControl<Grid>("PeakTablePanel")!);
+        var table = window.FindControl<Grid>("PeakTablePanel")!;
+        var headers = table.Children
+            .OfType<TextBlock>()
+            .Where(block => Grid.GetRow(block) == 0)
+            .OrderBy(Grid.GetColumn)
+            .ToList();
 
-        // Левая граница ячейки в координатах окна: мерится НАСТОЯЩАЯ вёрстка, а не свойство.
-        double Left(Grid line, int column)
+        var firstRow = table.Children
+            .OfType<Border>()
+            .Where(cell => Grid.GetRow(cell) == 1)
+            .OrderBy(Grid.GetColumn)
+            .ToList();
+
+        Assert.Equal(24, headers.Count);
+        Assert.Equal(24, firstRow.Count);
+
+        for (var hour = 0; hour < 24; hour++)
         {
-            var cell = line.Children.OfType<TextBlock>().Single(candidate => Grid.GetColumn(candidate) == column);
-            var point = cell.TranslatePoint(new Point(0, 0), window);
+            var head = headers[hour].TranslatePoint(new Point(0, 0), window);
+            var cell = firstRow[hour].TranslatePoint(new Point(0, 0), window);
 
-            Assert.NotNull(point);
-
-            return point!.Value.X;
-        }
-
-        var header = (Grid)lines[0].Child!;
-        var offPeak = Left(header, 4);
-
-        Assert.True(offPeak > Left(header, 2), "колонка дешёвого времени начинается не после колонки пика");
-
-        for (var index = 1; index < lines.Count; index++)
-        {
-            var line = (Grid)lines[index].Child!;
+            Assert.NotNull(head);
+            Assert.NotNull(cell);
+            Assert.Equal(hour.ToString("00"), headers[hour].Text);
 
             Assert.True(
-                Math.Abs(Left(line, 4) - offPeak) < 1,
-                $"дешёвое время строки {index} начинается на {Left(line, 4):0.#}, а шапка колонки — на {offPeak:0.#}");
+                Math.Abs(head!.Value.X + headers[hour].Bounds.Width / 2 - (cell!.Value.X + firstRow[hour].Bounds.Width / 2)) < 1,
+                $"подпись часа {hour:00} стоит не над своей клеткой");
         }
 
         window.Close();
@@ -497,5 +605,87 @@ public class PeakWindowTests
         Assert.False(string.IsNullOrWhiteSpace(nextText.Text));
 
         window.Close();
+    }
+
+    /// <summary>
+    /// СЕТКА ТЯНЕТСЯ ПО ШИРИНЕ КАРТОЧКИ (t55): в макете `repeat(24, 1fr)` с зазором 1 px,
+    /// колонка дней 26. Прежняя сетка сжималась до подписей часов, справа оставалось пусто.
+    /// Высоты НЕ меняются: клетка 14, строка часов 12.
+    /// Мутация: убрать FitPeakTable — ширина сетки снова станет меньше карточки.
+    /// </summary>
+    [AvaloniaFact]
+    public void Сетка_тянется_по_ширине_карточки()
+    {
+        var window = new PeakView();
+
+        window.Attach(Stub(DateTimeOffset.Now));
+        window.Show();
+        Settle();
+
+        try
+        {
+            var card = window.FindControl<Border>("PeakChartCard")!;
+            var grid = window.FindControl<Grid>("PeakTablePanel")!;
+            var content = card.Bounds.Width - card.Padding.Left - card.Padding.Right;
+
+            Assert.True(content > 0, "ширина карточки не померилась");
+            Assert.InRange(
+                grid.Bounds.Width,
+                content - PeakTableView.TableRightInset - 1.5,
+                content - PeakTableView.TableRightInset + 1.5);
+
+            var cell = grid.Children.OfType<Border>()
+                .Single(border => Grid.GetRow(border) == 1 && Grid.GetColumn(border) == 2);
+
+            Assert.InRange(cell.Bounds.Width, 20, 21.3);
+            Assert.Equal(PeakTableView.CellHeight, grid.RowDefinitions[1].Height.Value);
+            Assert.Equal(PeakTableView.DayColumnWidth, grid.ColumnDefinitions[0].Width.Value);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    /// <summary>
+    /// ГЕОМЕТРИЯ СЕТКИ ПО МАКЕТУ (t64): колонка дней 26, зазор до часов 6 (9 = 6 + два зазора 1),
+    /// клетка 20–21, сетка кончается на 6 px левее правого поля карточки — как у макета.
+    /// Мутации: убрать колонку-зазор — первая клетка уйдёт влево; убрать TableRightInset — правый край.
+    /// </summary>
+    [AvaloniaFact]
+    public void Сетка_начинается_после_дня_и_кончается_у_поля_макета()
+    {
+        var window = new PeakView();
+
+        window.Attach(Stub(DateTimeOffset.Now));
+        window.Show();
+        Settle();
+
+        try
+        {
+            var grid = window.FindControl<Grid>("PeakTablePanel")!;
+
+            var first = grid.Children.OfType<Border>()
+                .Single(border => Grid.GetRow(border) == 1 && Grid.GetColumn(border) == 2);
+            var last = grid.Children.OfType<Border>()
+                .Single(border => Grid.GetRow(border) == 1 && Grid.GetColumn(border) == 25);
+            var gridX = grid.TranslatePoint(default, window)?.X ?? double.NaN;
+            var firstX = first.TranslatePoint(default, window)?.X ?? double.NaN;
+            Assert.False(double.IsNaN(gridX) || double.IsNaN(firstX), "сетка не померилась");
+            Assert.Equal(PeakTableView.DayColumnWidth, grid.ColumnDefinitions[0].Width.Value);
+            Assert.Equal(PeakTableView.DayGutter, grid.ColumnDefinitions[1].Width.Value);
+            Assert.InRange(firstX - gridX, 36, 38);
+            Assert.InRange(first.Bounds.Width, 20, 21.3);
+
+            var lastX = last.TranslatePoint(default, window)?.X ?? double.NaN;
+            var lastRight = lastX + last.Bounds.Width;
+
+            // Сетка макета кончается на x=580; клетка может округлиться на 1 px.
+            Assert.InRange(lastRight, 579, 581);
+        }
+        finally
+        {
+            window.Close();
+        }
     }
 }

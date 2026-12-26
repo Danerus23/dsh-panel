@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
@@ -173,6 +174,75 @@ public class UnsavedChangesWindowTests
             window.Close();
 
             Assert.Equal(UnsavedChoice.Cancel, window.Choice);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+    /// <summary>
+    /// ОКНО ПО УТВЕРЖДЁННОМУ ШАБЛОНУ T7 (`dialogs/07-unsaved.html`): метка тона, заголовок 20
+    /// отдельной строкой и порядок «Отмена» → «Закрыть без сохранения» → «Сохранить», главное —
+    /// заливкой. Проверка заведена по делу: до неё окно было ОДНОЙ строкой вопроса без метки
+    /// и заголовка, а кнопки стояли «действие → Отмена».
+    /// </summary>
+    [AvaloniaFact]
+    public void Окно_по_шаблону_диалога()
+    {
+        var window = new UnsavedChangesWindow();
+        window.Show();
+        PanelTestStand.Settle();
+
+        try
+        {
+            // ЗАГОЛОВОК — слово из словаря, тем же словом, что и заголовок окна.
+            var heading = window.FindControl<TextBlock>("HeadingText")!;
+
+            Assert.Equal(PanelStrings.SettingsUnsavedTitle, heading.Text);
+            Assert.Equal(heading.Text, window.Title);
+
+            // МЕТКА ТОНА — декоративная: читалке она не нужна, смысл несут слова.
+            var mark = window.FindControl<Border>("ToneMark")!;
+
+            Assert.True(mark.IsEffectivelyVisible, "метки тона не видно");
+            Assert.Contains("panelMark", mark.Classes);
+            Assert.Equal(AccessibilityView.Raw, AutomationProperties.GetAccessibilityView(mark));
+
+            var cancel = window.FindControl<Button>("CancelButton")!;
+            var discard = window.FindControl<Button>("DiscardButton")!;
+            var save = window.FindControl<Button>("SaveButton")!;
+
+            // КЛАВИАТУРА: Esc — «Отмена», Enter не сохраняет и не выбрасывает правку сам.
+            Assert.True(cancel.IsCancel, "«Отмена» перестала закрываться по Esc");
+            Assert.False(
+                cancel.IsDefault || discard.IsDefault || save.IsDefault,
+                "у вопроса появилось действие по Enter");
+
+            // ПОРЯДОК: «Отмена» слева, «Сохранить» справа (макет T7).
+            static double X(Button button, Window owner)
+            {
+                var point = button.TranslatePoint(new Point(0, 0), owner);
+
+                Assert.NotNull(point);
+
+                return point!.Value.X;
+            }
+
+            Assert.True(
+                X(cancel, window) < X(discard, window) && X(discard, window) < X(save, window),
+                "порядок кнопок разошёлся с шаблоном: "
+                + $"Отмена {X(cancel, window):0.#}, Discard {X(discard, window):0.#}, Save {X(save, window):0.#}");
+
+            // ГЛАВНОЕ ДЕЙСТВИЕ — заливкой; два вторичных — без неё.
+            Assert.Contains("panelDialogPrimary", save.Classes);
+            Assert.Contains("panelSecondary", cancel.Classes);
+            Assert.Contains("panelSecondary", discard.Classes);
+            Assert.DoesNotContain("panelDialogPrimary", cancel.Classes);
+            Assert.DoesNotContain("panelDialogPrimary", discard.Classes);
+
+            // РАЗМЕР ИЗ МАКЕТА: 560×290 (клиентская часть).
+            Assert.Equal(560, window.Width);
+            Assert.Equal(290, window.Height);
         }
         finally
         {

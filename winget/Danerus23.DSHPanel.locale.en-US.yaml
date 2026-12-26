@@ -6,7 +6,7 @@
 # DisplayName = "DSH Panel", Publisher = "Danerus23", DisplayVersion = "2.1.0".
 
 PackageIdentifier: Danerus23.DSHPanel
-PackageVersion: 2.5.0
+PackageVersion: 2.6.0
 PackageLocale: en-US
 Publisher: Danerus23
 PublisherUrl: https://github.com/Danerus23
@@ -34,14 +34,17 @@ Description: |-
     a keep-last-N policy) and restores them; optionally a backup also carries the DSH engine
     and Node, so it can be restored without the internet;
   - updates itself from GitHub releases and verifies the release checksums.
+  - keeps a phone remote on the local network: live sessions, agent questions, tasks and queue;
+  - installs, updates and rolls back the DSH engine from verified version sets, with a safety
+    copy before the change and a live probe after it;
 
   The interface is available in English, Russian and Chinese. The panel runs the official
   dsh command line and does not modify it; it does not send telemetry.
 
-  Requirements: Windows 10 or 11 (x64), Node.js 20 or newer, and the DSH package
-  (@deepseek-ai/dsh). The panel needs no .NET runtime of its own: 2.0 is one executable with
-  the runtime inside, and the installer does not install Node or the DSH engine. A setup-free
-  zip is published on the GitHub releases page.
+  Requirements: Windows 10 or 11 (x64). The panel installs the DSH engine itself from npm
+  (network needed) and brings its own Node when the system one does not fit; no .NET runtime
+  is required — 2.0 is one executable with the runtime inside, and the installer does not
+  install Node or the DSH engine. A setup-free zip is published on the GitHub releases page.
 
   Not affiliated with DeepSeek. DSH Panel is a community-made tray application; DeepSeek and
   DeepSeek Harness are trademarks of their respective owner.
@@ -55,7 +58,7 @@ Tags:
 - windows
 - avalonia
 - dotnet
-ReleaseNotesUrl: https://github.com/Danerus23/dsh-panel/releases/tag/v2.5.0
+ReleaseNotesUrl: https://github.com/Danerus23/dsh-panel/releases/tag/v2.6.0
 Documentations:
 - DocumentLabel: README
   DocumentUrl: https://github.com/Danerus23/dsh-panel#readme

@@ -550,7 +550,9 @@ public class SettingsUnsavedTests
         var start = source.IndexOf("public PanelSettings PendingSettings()", StringComparison.Ordinal);
         Assert.True(start > 0, "в SettingsWindow нет PendingSettings");
 
-        var end = source.IndexOf("/// <summary>Строки поля", start, StringComparison.Ordinal);
+        // Конец тела — следующий публичный метод окна: прежний ориентир (док хелпера `Lines`)
+        // исчез вместе со снятым полем каталогов ключей (k4=B, t51).
+        var end = source.IndexOf("    public void Attach(", start, StringComparison.Ordinal);
         Assert.True(end > start, "не нашёл конец PendingSettings");
 
         var body = source[start..end];

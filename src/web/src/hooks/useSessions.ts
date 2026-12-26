@@ -24,6 +24,8 @@ import { LiveStream } from "../live/sse";
 import { parseList, type SessionList } from "../model/list";
 import { LIST_STALE_MIN_MS } from "../config";
 import { reloadForLogin } from "./visibility";
+import { clearOfflineCache, loadList, saveList } from "../model/offlineCache";
+import { getConnectionSnapshot, subscribeConnection } from "../connection/connectionState";
 
 export type SessionsState = {
   list: SessionList | null;
@@ -33,6 +35,8 @@ export type SessionsState = {
   error: string;
   /** Калитка сказала «список мог измениться»: перечитаем сами, но не чаще порога. */
   stale: boolean;
+  /** Время офлайн-снимка (мс) или null — данные с сети. */
+  cachedAt: number | null;
 };
 
 export type SessionsApi = SessionsState & {
@@ -49,49 +53,103 @@ type ReadKind = "initial" | "stale" | "return" | "manual";
  * два, экран один — запас есть (третья подписка получает 429, G1).
  */
 
+/** Снапшот списка читается ДО сети (DEF-309, часть 2): холодный старт показывает кэш сразу. */
+function cachedList(): { list: SessionList | null; at: number | null } {
+  const cached = loadList();
+  if (cached === null) return { list: null, at: null };
+  try {
+    return { list: parseList(cached.data), at: cached.at };
+  } catch {
+    return { list: null, at: null };
+  }
+}
+
 export function useSessions(visible: boolean): SessionsApi {
-  const [list, setList] = useState<SessionList | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [initial] = useState(cachedList);
+  const [list, setList] = useState<SessionList | null>(initial.list);
+  const [loading, setLoading] = useState(initial.list === null);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [stale, setStale] = useState(false);
+  const [cachedAt, setCachedAt] = useState<number | null>(initial.at);
   const busy = useRef(false);
+  /** Первое сетевое чтение уже начато (снимок из кэша — не в счёт). */
+  const started = useRef(false);
   const lastAt = useRef(0);
   /** G1: запланированное чтение по подсказке (один запрос на порог) и «окно уже прочитано». */
   const hintTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hintUntil = useRef(0);
   const read = useCallback(async (kind: ReadKind) => {
     if (busy.current) return;
-    // Порог подсказки `stale` живёт в её эффекте (delay = 3 с от прошлого чтения):
-    // здесь второго сторожа нет, иначе подсказка могла бы потеряться на границе срока.
+    // DEF-309: сеть спрашиваем только при подтверждённой панели (heartbeat L2). Кэш уже на экране.
+    if (getConnectionSnapshot().status !== "ONLINE") return;
+    started.current = true;
     busy.current = true;
     lastAt.current = Date.now();
     if (kind === "manual") setRefreshing(true);
     try {
       const payload = await loadSessions();
       setList(parseList(payload));
+      saveList(payload);
+      setCachedAt(null);
       setError("");
       setStale(payload.stale);
       setLoading(false);
     } catch (failure) {
-      setLoading(false);
       // Отказ не оставляет «stale» висеть: иначе следующий рендер ждал бы подсказку,
       // которой уже не будет.
       setStale(false);
       if (failure instanceof ApiFailure && failure.unauthorized) {
+        clearOfflineCache();
         reloadForLogin();
         return;
       }
-      setError(failure instanceof ApiFailure ? failure.message : "");
+      const cached = loadList();
+      if (cached !== null) {
+        setList((current) => current ?? parseList(cached.data));
+        setCachedAt(cached.at);
+        setLoading(false);
+      }
+      // При потерянной панели — тишина: индикатор связи один (значок), а не ошибка списка.
+      if (getConnectionSnapshot().status === "ONLINE") {
+        setError(failure instanceof ApiFailure ? failure.message : "");
+        setLoading(false);
+      } else {
+        setError("");
+      }
     } finally {
       busy.current = false;
       if (kind === "manual") setRefreshing(false);
     }
   }, []);
 
-  // 1) Экран открылся (и возврат из сессии: компонент монтируется заново).
+  // 1) Экран открылся (и возврат из сессии: компонент монтируется заново). Снимок из кэша
+  //    уже на экране; сеть спрашиваем, когда панель подтверждена ONLINE (иначе ждём подписку).
   useEffect(() => {
-    void read("initial");
+    started.current = false;
+    if (getConnectionSnapshot().status === "ONLINE") void read("initial");
+  }, [read]);
+
+  // 1a) Связь вернулась (ONLINE после PANEL_LOST/OFFLINE) — список обновляется сам (t37).
+  //     Слушаем ЕДИНОЕ состояние (DEF-309), а не свой `navigator.onLine`: панель могла вернуться,
+  //     пока сеть не пропадала. Первый PROBING→ONLINE при открытии чтения не дублирует.
+  useEffect(() => {
+    const initialStatus = getConnectionSnapshot().status;
+    let wasDisconnected = initialStatus === "PANEL_LOST" || initialStatus === "OFFLINE";
+    return subscribeConnection(() => {
+      const status = getConnectionSnapshot().status;
+      if (status === "PANEL_LOST" || status === "OFFLINE") {
+        wasDisconnected = true;
+        setError("");
+      }
+      if (status !== "ONLINE") return;
+      if (!started.current) {
+        void read("initial");
+      } else if (wasDisconnected) {
+        void read("return");
+      }
+      wasDisconnected = false;
+    });
   }, [read]);
 
   // 2) Человек вернулся на вкладку — перечитываем; уход со вкладки не читает вовсе.
@@ -154,5 +212,5 @@ export function useSessions(visible: boolean): SessionsApi {
     void read("manual");
   }, [read]);
 
-  return { list, loading, refreshing, error, stale, refresh };
+  return { list, loading, refreshing, error, stale, cachedAt, refresh };
 }

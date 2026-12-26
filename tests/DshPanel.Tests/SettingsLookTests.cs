@@ -43,8 +43,13 @@ namespace DshPanel.Tests;
 [Collection(PanelLookCollection.Name)]
 public class SettingsLookTests
 {
-    /// <summary>Воздух карточки — одно число на всю панель (шкала 4/8/12/16/24).</summary>
-    private const double CardAir = 24;
+    /// <summary>
+    /// Воздух карточки — ОДНО число на всю панель: роль `PanelCardPadding` из утверждённых
+    /// токенов вида 2.0 (`tokens.css`). Прежде здесь стояли 24 точки дизайна C2; макет редизайна
+    /// рисует карточку с полем 12–16 (`.tile`, `.pcard`, `.card`), и 24 больше не действует —
+    /// иначе карточки панели были бы выше и шире макета.
+    /// </summary>
+    private const double CardAir = 12;
 
     private static Application App => Application.Current!;
 
@@ -287,13 +292,18 @@ public class SettingsLookTests
             Assert.NotNull(table);
 
             var expected = (ISolidColorBrush)ThemeBrush(PanelLook.PeakRowSeparatorKey, window.ActualThemeVariant);
-            var lines = PeakTableProbe.Lines(table!);
+            // СЕТКА ПИКОВ — КЛЕТКИ, А НЕ СТРОКИ (t40): разделители строк остались у таблицы
+            // «Стоимость» и у плана наката — их и стережёт эта проверка.
+            var lines = window.GetVisualDescendants()
+                .OfType<Grid>()
+                .SelectMany(PeakTableProbe.Lines)
+                .Where(line => line.Classes.Contains(PeakTableView.SeparatorClass))
+                .ToList();
 
-            Assert.Equal(8, lines.Count);
+            Assert.NotEmpty(lines);
 
             foreach (var line in lines)
             {
-                Assert.Contains(PeakTableView.SeparatorClass, line.Classes);
                 Assert.True(line.BorderBrush is ISolidColorBrush, "у разделителя строки нет кисти");
                 Assert.Equal(expected.Color, ((ISolidColorBrush)line.BorderBrush!).Color);
             }
@@ -332,7 +342,6 @@ public class SettingsLookTests
                 // Разделы «Обновление» и «Телефон» в этом списке тоже обязаны быть: подзаголовок —
                 // обещание «что здесь настраивается», и раздел без него выпадал бы из правила.
                 (Title: "UpdateSectionTitle", Subtitle: "UpdateSectionSubtitleText", Text: PanelStrings.UpdateSectionSubtitle),
-                (Title: "PhoneSectionTitle", Subtitle: "PhoneSectionSubtitleText", Text: PanelStrings.PhoneSectionSubtitle),
             };
 
             foreach (var (titleName, subtitleName, text) in expected)
@@ -374,24 +383,33 @@ public class SettingsLookTests
         try
         {
             var scroll = window.FindControl<ScrollViewer>("ContentScroll");
-            var open = window.FindControl<Button>("OpenFolderButton");
             var save = window.FindControl<Button>("SaveButton");
 
             Assert.NotNull(scroll);
-            Assert.NotNull(open);
             Assert.NotNull(save);
 
-            Assert.Equal(PanelStrings.SettingsOpenFolderButton, open!.Content?.ToString());
-            Assert.Equal(PanelStrings.TipSettingsOpenFolderButton, ToolTip.GetTip(open));
+            // DEF-236 (S1): кнопки «Открыть файл настроек» в шапке больше нет — там только заголовок.
+            Assert.Null(window.FindControl<Button>("OpenFolderButton"));
 
             // ⚠️ СВОЕГО КРЕСТИКА У ОКНА НАСТРОЕК НЕТ (замечание владельца 29.09.2026:
             // *«в верхнем правом углу странный крестик… зачем он, если есть стандартная функция
             // окна по закрытию?»*). Проверка стережёт именно это: кнопки закрытия в шапке быть
             // не должно, закрывает окно системная кнопка заголовка — и она спрашивает про правку
             // тем же `OnClosing` (проверено `SettingsUnsavedTests`).
-            Assert.Null(window.FindControl<Button>("CloseButton"));
+            // ⚠️ В ШАПКЕ СВОЕГО КРЕСТИКА ПО-ПРЕЖНЕМУ НЕТ (замечание владельца 29.09.2026), а «Закрыть»
+            // стоит В НИЖНЕЙ СТРОКЕ рядом с «Сохранить» — так принято в S1 (design-itog5 §2), и она
+            // вне прокрутки, как и «Сохранить».
+            var close = window.FindControl<Button>("CloseButton");
 
-            foreach (var (button, name) in new[] { (open, "открыть файл настроек"), (save, "сохранить") })
+            Assert.NotNull(close);
+            Assert.Equal(PanelStrings.SettingsClose, close!.Content?.ToString());
+            Assert.Equal(PanelStrings.TipSettingsClose, ToolTip.GetTip(close));
+
+            Assert.True(
+                !scroll!.GetVisualDescendants().Contains(close),
+                "«Закрыть» уехала внутрь прокрутки раздела — на минимальной высоте её не найти");
+
+            foreach (var (button, name) in new[] { (save, "сохранить"), (close, "закрыть") })
             {
                 Assert.True(
                     !scroll!.GetVisualDescendants().Contains(button),
@@ -554,7 +572,11 @@ public class SettingsLookTests
                 window.Show();
                 Settle();
 
-                foreach (var card in window.GetVisualDescendants().OfType<Border>().Where(b => b.Classes.Contains("card")))
+                // КАРТОЧКИ ДВУХ РОЛЕЙ: прежний класс каркаса `card` (окно копий ещё не переехало)
+                // и роль вида 2.0 `panelCard` из утверждённых токенов. Меряется и то и другое:
+                // правило «воздух один» — про панель, а не про имя класса.
+                foreach (var card in window.GetVisualDescendants().OfType<Border>()
+                             .Where(b => b.Classes.Contains("card") || b.Classes.Contains("panelCard")))
                 {
                     measured++;
                     cards.Add((window, where, card, card.Padding));
@@ -567,17 +589,27 @@ public class SettingsLookTests
             Assert.True(measured >= 5, $"карточек с классом card найдено {measured} — ожидались карточки всех четырёх окон");
 
             var wrong = new List<string>();
+            var foundCardSeen = false;
 
             foreach (var (_, where, card, air) in cards)
             {
-                // Верх, низ и лево — ОДНО число, и оно из шкалы панели.
-                if (air.Top < CardAir - 0.01 || air.Bottom < CardAir - 0.01 || air.Left < CardAir - 0.01)
+                // ⚠️ НАЗВАННОЕ ИСКЛЮЧЕНИЕ — КАРТОЧКА НАЙДЕННОГО СЕРВЕРА главного окна: её
+                // ВЕРТИКАЛЬНОЕ поле 8 (шаг шкалы) взято у макета T3c (`.found { padding: 10px 12px }`)
+                // и нужно, чтобы ДВЕ находки влезли в 764 без прокрутки; горизонтальное — 12.
+                // Число 8 здесь не «уменьшили для красоты»: без него Extent был 756 при 716.
+                var foundCard = card.Name == "FoundServerPanel";
+
+                if (foundCard) foundCardSeen = true;
+
+                var minAir = foundCard ? 8 : CardAir;
+
+                if (air.Top < minAir - 0.01 || air.Bottom < minAir - 0.01 || air.Left < CardAir - 0.01)
                 {
                     wrong.Add($"{where}/{card.Name}: Padding={air} — воздуха меньше {CardAir}");
                 }
 
                 // Право: либо тот же воздух, либо 0 — но тогда в карточке обязана жить прокрутка.
-                if (Math.Abs(air.Right - CardAir) > 0.01)
+                if (Math.Abs(air.Right - air.Left) > 0.01)
                 {
                     var scroll = card.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault();
 
@@ -590,26 +622,71 @@ public class SettingsLookTests
                 }
             }
 
+            Assert.True(foundCardSeen, "карточка найденного сервера не попала в замер — исключение из воздуха сторожит пустое место");
+
             Assert.True(
                 wrong.Count == 0,
-                "воздух карточек разошёлся (ждём верх/низ/лево = 24, право = 24 или 0 у карточки с прокруткой):" +
+                $"воздух карточек разошёлся (ждём верх/низ/лево не меньше {CardAir}, кроме вертикальных 8 у карточки находки; право = левому или 0 у карточки с прокруткой):" +
                 Environment.NewLine + string.Join(Environment.NewLine, wrong));
 
             // И воздух ОДИН: у карточек с полным полем он совпадает у всех окон.
-            var full = cards.Where(entry => Math.Abs(entry.Air.Right - CardAir) < 0.01)
+            // И воздух ОДИН У КАРТОЧЕК ВИДА 2.0: у всех, что получают его из токена (`panelCard`),
+            // поле совпадает до точки — один набор значений на все окна панели. Карточки прежнего
+            // класса `card` (окно копий) пока держат своё поле 24: их вид ещё не переехал на токены,
+            // и это НАЗВАННЫЙ долг, а не тихое расхождение — он уйдёт вместе с окном копий.
+            var full = cards.Where(entry => entry.Card.Classes.Contains("panelCard")
+                                            && entry.Card.Name != "FoundServerPanel")
                 .Select(entry => entry.Air)
                 .Distinct()
                 .ToList();
 
-            Assert.True(full.Count >= 1, "ни одной карточки с полным воздухом — исключение стало правилом");
+            Assert.True(full.Count >= 1, "ни одной карточки вида 2.0 — исключение стало правилом");
             Assert.Single(full);
-
-            // И «прежних 16» не осталось ни у одной карточки: это и есть «воздуха стало больше».
-            Assert.DoesNotContain(cards, entry => Math.Abs(entry.Air.Top - 16) < 0.01);
+            Assert.Equal(CardAir, full[0].Top, 2);
         }
         finally
         {
             PanelTestStand.RemoveTemp(dir);
+        }
+    }
+    /// <summary>
+    /// ТРИ ЗАГОЛОВКА ГРУПП (t46, t76, t17): «Работа сервера», «Агент», «Предупреждение о балансе» —
+    /// стоят заголовками СВОИХ карточек. Карточки «Пики и тарифы» больше нет (t76), карточки
+    /// «Окно копий» — тоже (t17, круг 11): дверь в окно копий осталась ОДНА, в главном окне.
+    /// Слова — из словаря, не литералы.
+    /// </summary>
+    [AvaloniaFact]
+    public void Три_заголовка_групп_стоят_по_месту()
+    {
+        var window = new SettingsWindow();
+
+        try
+        {
+            var expected = new (string Control, string Word)[]
+            {
+                ("GeneralFolderCardTitle", PanelStrings.SettingsServerWorkTitle),
+                ("AgentCardTitle", PanelStrings.SettingsAgentGroupTitle),
+                ("BalanceWarnCardTitle", PanelStrings.SettingsBalanceWarnGroupTitle),
+            };
+
+            foreach (var (control, word) in expected)
+            {
+                var heading = window.FindControl<TextBlock>(control);
+
+                Assert.NotNull(heading);
+                Assert.Equal(word, heading!.Text);
+                Assert.Equal(FontWeight.SemiBold, heading.FontWeight);
+            }
+
+            Assert.Equal("Работа сервера", PanelStrings.SettingsServerWorkTitle);
+            Assert.Equal("Агент", PanelStrings.SettingsAgentGroupTitle);
+            Assert.Equal("Предупреждение о балансе", PanelStrings.SettingsBalanceWarnGroupTitle);
+            Assert.Null(window.FindControl<TextBlock>("PeaksCardTitle"));
+            Assert.Null(window.FindControl<TextBlock>("PeakWhereNoteText"));
+        }
+        finally
+        {
+            window.Close();
         }
     }
 

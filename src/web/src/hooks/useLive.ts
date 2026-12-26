@@ -20,6 +20,8 @@ import {
   type FeedRecord,
 } from "../model/records";
 import { LiveStream, type LiveFailure, type LiveStatus } from "../live/sse";
+import { loadSession, saveSession } from "../model/offlineCache";
+import { useConnection } from "../connection/useConnection";
 
 export type LiveState = {
   status: LiveStatus;
@@ -32,6 +34,8 @@ export type LiveState = {
   earlierError: string;
   /** S4a: последний кадр `queue` из этого же потока (очередь живёт без нажатия). */
   queueFrame: QueueFrame | null;
+  /** Время офлайн-снимка ленты (мс) или null. */
+  cachedAt: number | null;
   showEarlier: () => void;
   retry: () => void;
 };
@@ -79,6 +83,7 @@ export function useLive(
   const [earlierLoading, setEarlierLoading] = useState(false);
   const [earlierError, setEarlierError] = useState("");
   const [queueFrame, setQueueFrame] = useState<QueueFrame | null>(null);
+  const [cachedAt, setCachedAt] = useState<number | null>(null);
   const stream = useRef<LiveStream | null>(null);
   const cursor = useRef(0);
 
@@ -94,6 +99,11 @@ export function useLive(
     setFailure(null);
     setQueueFrame(null);
     cursor.current = 0;
+    const cached = loadSession(sessionId);
+    if (cached !== null) {
+      setWindowRecords(cached.data);
+      setCachedAt(cached.at);
+    }
 
     const instance = new LiveStream(liveUrl(sessionId), {
       onSnapshot: (payload) => {
@@ -101,6 +111,8 @@ export function useLive(
         if (snapshot === null) return;
         const fresh = normalizeAll(snapshot.records);
         setWindowRecords(fresh);
+        saveSession(sessionId, fresh);
+        setCachedAt(null);
         setOlder((previous) => (canStitch(previous, fresh) ? previous : []));
         setDraft(snapshot.assistantDraft);
         setTitle(snapshot.header.title);
@@ -136,12 +148,17 @@ export function useLive(
     };
   }, [sessionId]);
 
+  // DEF-309 (часть 2): живой поток — только при подтверждённой панели (ONLINE). Офлайн лента
+  // остаётся последним кэшем (read-only), а на возврате ONLINE поток открывается заново
+  // (новый снимок — курсора продолжения у движка нет).
+  const connection = useConnection();
+  const online = connection.status === "ONLINE";
   useEffect(() => {
     const instance = stream.current;
     if (instance === null) return;
-    if (visible && !hiddenLong) instance.start();
+    if (visible && !hiddenLong && online) instance.start();
     else instance.stop();
-  }, [visible, hiddenLong, sessionId]);
+  }, [visible, hiddenLong, sessionId, online]);
 
   const showEarlier = useCallback(() => {
     const instance = stream.current;
@@ -178,6 +195,7 @@ export function useLive(
     earlierLoading,
     earlierError,
     queueFrame,
+    cachedAt,
     showEarlier,
     retry,
   };

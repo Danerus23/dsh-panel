@@ -163,14 +163,11 @@ public class ServerSectionLookTests
     /// показано СЕРЫМ ТЕКСТОМ без плашки (решение владельца 14.10.2026; WCAG 2.2 SC 1.4.1
     /// и GOV.UK: «Do not use colour alone»; «grey text with no background colour»).
     ///
-    /// **Что именно меряется.** Считаются НАРИСОВАННЫЕ органы: метка-плашка (`Border.stateTag`)
-    /// и серое слово (`TextBlock.stateGrey`). Их обязано быть столько же, сколько строк со словом,
-    /// у каждой плашки внутри — непустое слово, а у каждой строки с серым состоянием — НИ ОДНОЙ
-    /// плашки.
+    /// **Что именно меряется (t75).** Состояние — компактный ТОН текстом, без раздутой плашки:
+    /// цветное слово носит класс `tag*Text`, серое — `stateGrey`; плашек `Border.stateTag` нет вовсе.
+    /// Слово есть у каждого цветного состояния, а серое состояние — серым текстом.
     ///
-    /// Мутации, которые обязаны упасть здесь: **«убрать слово из метки»** (плашка осталась,
-    /// а внутри пусто) · **«покрасить серое состояние плашкой»** (серых слов не осталось) ·
-    /// **«показать состояние только цветом»**.
+    /// Мутации: **«убрать слово»** · **«вернуть плашку»** · **«показать состояние только цветом»**.
     /// </summary>
     [AvaloniaFact]
     public void Слово_стоит_внутри_каждой_метки_а_серое_состояние_идёт_текстом()
@@ -179,7 +176,9 @@ public class ServerSectionLookTests
 
         try
         {
-            var lines = owner.Report.Groups.SelectMany(group => group.Lines).ToList();
+            // ⚠️ УМЕНИЯ С 46 ЖИВУТ В СВОЕЙ КАРТОЧКЕ (`SkillsPanel`), а не в отчёте окружения:
+            // сравниваем с тем, что раздел РИСУЕТ здесь, иначе проверка требовала бы вернуть дубль.
+            var lines = Shown(owner).SelectMany(group => group.Lines).ToList();
 
             var worded = lines.Where(line => line.Word.Length > 0).ToList();
             var grey = worded.Where(line => line.State == EnvLineState.Grey).ToList();
@@ -188,28 +187,28 @@ public class ServerSectionLookTests
             Assert.NotEmpty(tagged);
             Assert.NotEmpty(grey);
 
-            var plates = EnvironmentPanel(window)
-                .GetVisualDescendants()
-                .OfType<Border>()
-                .Where(border => border.Classes.Contains("stateTag"))
+            // 1) ЦВЕТНОЕ СОСТОЯНИЕ — ТОНКИМ ТЕКСТОМ, слово на месте, плашек нет.
+            Assert.DoesNotContain(
+                EnvironmentPanel(window).GetVisualDescendants().OfType<Border>(),
+                border => border.Classes.Contains("stateTag"));
+
+            var coloredWords = Drawn(window)
+                .Where(block => block.Classes.Contains(PanelLook.GoodClass)
+                    || block.Classes.Contains(PanelLook.WarningClass)
+                    || block.Classes.Contains(PanelLook.BadClass))
                 .ToList();
 
-            // 1) ПЛАШКА — НА КАЖДОЕ ЦВЕТНОЕ СОСТОЯНИЕ, и внутри неё СЛОВО.
-            Assert.Equal(tagged.Count, plates.Count);
+            Assert.Equal(tagged.Count, coloredWords.Count);
 
-            foreach (var plate in plates)
+            foreach (var block in coloredWords)
             {
-                var inside = plate.GetVisualDescendants().OfType<TextBlock>().FirstOrDefault();
-
-                Assert.True(inside is not null, "метка состояния нарисована БЕЗ слова — цвет остался один");
                 Assert.False(
-                    string.IsNullOrWhiteSpace(inside!.Text),
-                    "в метке состояния пусто: состояние показано одним цветом (WCAG 1.4.1)");
-
-                Assert.Contains(tagged, line => line.Word == inside.Text);
+                    string.IsNullOrWhiteSpace(block.Text),
+                    "состояние показано одним цветом (WCAG 1.4.1)");
+                Assert.Contains(tagged, line => line.Word == block.Text);
             }
 
-            // 2) СЕРОЕ СОСТОЯНИЕ — ТЕКСТОМ, БЕЗ ПЛАШКИ: у него своей метки нет вовсе.
+            // 2) СЕРОЕ СОСТОЯНИЕ — ТЕКСТОМ, БЕЗ ПЛАШКИ.
             var greyWords = Drawn(window)
                 .Where(block => block.Classes.Contains("stateGrey"))
                 .ToList();
@@ -217,12 +216,7 @@ public class ServerSectionLookTests
             Assert.Equal(grey.Count, greyWords.Count);
 
             foreach (var line in grey)
-            {
                 Assert.Contains(greyWords, block => block.Text == line.Word);
-                Assert.DoesNotContain(
-                    plates,
-                    plate => plate.GetVisualDescendants().OfType<TextBlock>().Any(block => block.Text == line.Word));
-            }
         }
         finally
         {
@@ -252,29 +246,29 @@ public class ServerSectionLookTests
 
         try
         {
-            var cards = EnvironmentPanel(window).Children.OfType<Border>().ToList();
+            var shown = Shown(owner);
 
-            Assert.Equal(owner.Report.Groups.Count, cards.Count);
-            Assert.NotEmpty(cards);
+            var panel = EnvironmentPanel(window);
+            var rows = panel.Children.OfType<Border>().ToList();
 
-            for (var index = 0; index < cards.Count; index++)
+            // СТРОК СТОЛЬКО ЖЕ, СКОЛЬКО В РАЗБОРЕ (t41): отчёт живёт ВНУТРИ карточки
+            // «Что найдено», без своих заголовков и второй рамки.
+            Assert.Equal(shown.Sum(group => group.Lines.Count), rows.Count);
+            Assert.NotEmpty(rows);
+
+            foreach (var row in rows)
             {
-                var group = owner.Report.Groups[index];
-                var children = ((StackPanel)cards[index].Child!).Children;
+                Assert.Contains("envRow", row.Classes);
+                Assert.IsType<Grid>(row.Child);
+            }
 
-                // Заголовок, пояснение и ровно столько строк, сколько строк в разборе.
-                Assert.Equal(group.Lines.Count + 2, children.Count);
+            // ШАПКИ НЕТ: ни одного заголовка группы над рядами.
+            var texts = panel.GetVisualDescendants().OfType<TextBlock>().Select(block => block.Text).ToList();
 
-                Assert.Equal(group.Title, Assert.IsType<TextBlock>(children[0]).Text);
-                Assert.Equal(group.Subtitle, Assert.IsType<TextBlock>(children[1]).Text);
-
-                foreach (var child in children.Skip(2))
-                {
-                    var row = Assert.IsType<Border>(child);
-
-                    Assert.Contains("envRow", row.Classes);
-                    Assert.IsType<Grid>(row.Child);
-                }
+            foreach (var group in shown)
+            {
+                Assert.DoesNotContain(group.Title, texts);
+                Assert.DoesNotContain(group.Subtitle, texts);
             }
         }
         finally
@@ -423,7 +417,9 @@ public class ServerSectionLookTests
 
         try
         {
-            var lines = owner.Report.Groups.SelectMany(group => group.Lines).ToList();
+            // ⚠️ УМЕНИЯ С 46 ЖИВУТ В СВОЕЙ КАРТОЧКЕ (`SkillsPanel`), а не в отчёте окружения:
+            // сравниваем с тем, что раздел РИСУЕТ здесь, иначе проверка требовала бы вернуть дубль.
+            var lines = Shown(owner).SelectMany(group => group.Lines).ToList();
             var folders = lines.Where(line => line.Folder.Length > 0).ToList();
 
             Assert.Equal(3, folders.Count);
@@ -492,4 +488,170 @@ public class ServerSectionLookTests
             new[] { PanelStrings.EnvDshHome, PanelStrings.EnvWorkDir, PanelStrings.EnvSettingsFile },
             folders.Select(line => line.What).ToArray());
     }
+
+    /// <summary>
+    /// РАЗДЕЛ «СЕРВЕР» — ТРИ КАРТОЧКИ-ГРУППЫ ПО МАКЕТУ settings/04-server (t41): «Что найдено
+    /// на этой машине» (имя и пояснение группы — в её шапке), «Проверки» (два действия) и
+    /// «Умения панели…» (своя кнопка). Приёмка T22 видела здесь одну сплошную карточку.
+    ///
+    /// **Мутация, которая обязана упасть:** вернуть отчёт отдельной карточкой со своей шапкой —
+    /// тогда карточек станет четыре, а имя группы задвоится.
+    /// </summary>
+    [AvaloniaFact]
+    public void Раздел_сервер_три_карточки_по_макету()
+    {
+        var (window, _) = Serve();
+
+        try
+        {
+            var section = window.FindControl<StackPanel>("ServerSectionPanel")!;
+            var cards = section.Children.OfType<Border>().ToList();
+
+            Assert.Equal(3, cards.Count);
+            Assert.All(cards, card => Assert.Contains("panelCard", card.Classes));
+
+            Assert.Equal(
+                PanelStrings.EnvFoundTitle,
+                window.FindControl<TextBlock>("ServerFoundTitleText")!.Text);
+            Assert.Equal(
+                PanelStrings.EnvFoundSubtitle,
+                window.FindControl<TextBlock>("ServerFoundSubtitleText")!.Text);
+            Assert.Equal(
+                PanelStrings.EnvChecksTitle,
+                window.FindControl<TextBlock>("ServerChecksTitle")!.Text);
+
+            var checks = cards[1].GetVisualDescendants().OfType<Button>().Select(button => button.Name).ToList();
+
+            Assert.Contains("CheckEnvironmentButton", checks);
+            Assert.Contains("ServerInstallFolderButton", checks);
+
+            var skills = cards[2].GetVisualDescendants().OfType<Button>().Select(button => button.Name).ToList();
+
+            Assert.Contains("SkillsCheckButton", skills);
+        }
+        finally
+        {
+            window.CloseQuietly();
+        }
+    }
+
+    /// <summary>
+    /// КОЛОНКА ДЕЙСТВИЯ КАРТОЧКИ ПРОВЕРОК — РОВНО 208 px, КНОПКИ ВПРАВО И НЕ ВЫЛЕЗАЮТ (t17).
+    ///
+    /// Замечание владельца: «Открыть папку установки» в колонке действия была слишком широкая —
+    /// почти не вмещалась и ломала колонку. Макет `04-settings-server.html` держит колонку действия
+    /// фиксированной (`prow__ctl` act): 208 px — ширина самой широкой кнопки окна.
+    ///
+    /// Проверка меряет ЖИВЫЕ органы после показа окна: ширина колонки, ширина кнопки и правый край.
+    /// Мутации, которые обязаны её уронить: «вернуть колонку Auto» · «вернуть длинную подпись»
+    /// (кнопка становится шире 208 px) · «снять HorizontalAlignment» (правые края расходятся).
+    /// </summary>
+    [AvaloniaFact]
+    public void Колонка_действия_сервера_208_и_правые_края_сходятся()
+    {
+        var (window, _) = Serve();
+
+        try
+        {
+            var check = window.FindControl<Button>("CheckEnvironmentButton")!;
+            var folder = window.FindControl<Button>("ServerInstallFolderButton")!;
+
+            foreach (var button in new[] { check, folder })
+            {
+                var grid = Assert.IsType<Grid>(button.Parent);
+
+                Assert.Equal(2, grid.ColumnDefinitions.Count);
+                Assert.True(
+                    grid.ColumnDefinitions[1].Width.IsAbsolute,
+                    $"колонка действия {button.Name} не фиксированная, а {grid.ColumnDefinitions[1].Width}");
+                Assert.Equal(208, grid.ColumnDefinitions[1].Width.Value);
+
+                Assert.InRange(button.Bounds.Width, 1, 208);
+            }
+
+            var checkRight = (check.TranslatePoint(default, window)?.X ?? double.NaN) + check.Bounds.Width;
+            var folderRight = (folder.TranslatePoint(default, window)?.X ?? double.NaN) + folder.Bounds.Width;
+
+            Assert.InRange(folderRight, checkRight - 1, checkRight + 1);
+
+            // ПОДПИСЬ — КОРОТКОЕ СЛОВО ИЗ СЛОВАРЯ (t17, макет `04`: «Открыть»). Ширина одна этого
+            // не держит: длинная подпись тоже влезает в 208 px, но именно она и была замечанием
+            // владельца — поэтому проверка смотрит САМО СЛОВО. Полный смысл остаётся в подписи
+            // строки и подсказке кнопки — их и сверяем.
+            Assert.Equal(PanelStrings.SettingsOpenButton, folder.Content);
+            Assert.Equal(PanelStrings.SettingsInstallFolderButton, window.FindControl<TextBlock>("ServerInstallFolderLabel")!.Text);
+        }
+        finally
+        {
+            window.CloseQuietly();
+        }
+    }
+
+    /// <summary>
+    /// СТРОКИ СЕРВЕРА КОМПАКТНЫ, ЗНАЧЕНИЯ — СПРАВА (t62): макет 04 держит правый столбец значений
+    /// у края карточки, строки без разделителей и заметно плотнее прежних 58 px.
+    /// Мутации: вернуть разделитель · вернуть значение в левую колонку — проверка падает.
+    /// </summary>
+    [AvaloniaFact]
+    public void Строки_сервера_компактны_и_значения_справа()
+    {
+        var (window, owner) = Serve();
+
+        try
+        {
+            var rows = EnvironmentPanel(window).Children.OfType<Border>().ToList();
+
+            Assert.NotEmpty(rows);
+
+            var grids = rows.Select(row => Assert.IsType<Grid>(row.Child)).ToList();
+
+            foreach (var row in rows) Assert.InRange(row.Bounds.Height, 31, 33);
+            foreach (var grid in grids)
+            {
+                Assert.Equal(EnvironmentPanelView.NameColumn, grid.ColumnDefinitions[0].Width.Value);
+                Assert.Equal(EnvironmentPanelView.StateColumn, grid.ColumnDefinitions[2].Width.Value);
+                Assert.Equal(EnvironmentPanelView.ActionColumn, grid.ColumnDefinitions[6].Width.Value);
+            }
+
+            var first = grids.First(grid => grid.Children.OfType<TextBlock>()
+                .Any(block => Grid.GetColumn(block) == 2));
+            var label = first.Children.OfType<TextBlock>().First(block => Grid.GetColumn(block) == 0);
+            var state = first.Children.OfType<TextBlock>().First(block => Grid.GetColumn(block) == 2);
+
+            var labelX = label.TranslatePoint(default, window)?.X ?? double.NaN;
+            var stateX = state.TranslatePoint(default, window)?.X ?? double.NaN;
+
+            Assert.True(stateX > labelX, $"состояние не в своей колонке: {stateX} против {labelX}");
+
+            // ПРАВЫЙ КРАЙ ЗНАЧЕНИЯ ОДИН У ВСЕХ СТРОК: колонка действия фиксирована.
+            var rights = grids
+                .SelectMany(grid => grid.Children.OfType<TextBlock>()
+                    .Where(block => Grid.GetColumn(block) == 4 && !string.IsNullOrWhiteSpace(block.Text))
+                    .Select(block => block.TranslatePoint(default, window)?.X + block.Bounds.Width))
+                .Where(x => x is not null)
+                .Select(x => x!.Value)
+                .ToList();
+
+            Assert.NotEmpty(rights);
+            Assert.All(rights, right => Assert.InRange(right, rights[0] - 1, rights[0] + 1));
+
+            foreach (var button in rows.SelectMany(row => row.GetVisualDescendants().OfType<Button>()))
+                Assert.Equal(6, Grid.GetColumn(button));
+
+            Assert.DoesNotContain(
+                rows.SelectMany(row => row.GetVisualDescendants().OfType<Border>()),
+                border => border.Classes.Contains("stateTag"));
+        }
+        finally
+        {
+            window.CloseQuietly();
+        }
+    }
+
+    /// <summary>Группы отчёта, которые раздел РИСУЕТ карточками окружения (умения — в своей).</summary>
+    private static List<EnvironmentGroup> Shown(Stand owner) =>
+        owner.Report.Groups
+            .Where(group => group.Title != DshPanel.Localization.Loc.T(DshPanel.Server.SkillKeys.Title))
+            .ToList();
+
 }

@@ -272,7 +272,7 @@ public class EngineInstallerTests
                 "\"resolved\":\"https://registry.npmjs.org/@deepseek-ai/dsh/-/dsh-0.1.5-rc.2.tgz\"," +
                 "\"engines\":{\"node\":\">=22.19.0\"}}}}}" );
 
-            Assert.Equal("22.19.0", EngineNode.RequiredFrom(strict));
+            Assert.Equal(">=22.19.0", EngineNode.RequiredFrom(strict));
 
             var result = EngineInstaller.Install(
                 strict, Hints(), root, @"C:\Node\node.exe", @"C:\Node\npm.cmd",

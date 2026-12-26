@@ -58,14 +58,13 @@ public class PanelLookTests
     ///
     /// Замер: временная проба показала **7** `TextBlock` с классом `sectionTitle` в ПОКАЗАННОМ окне
     /// (`SettingsStand` + `Show()` + `Settle()`, 18.10.2026): «Общее» · «Резервное копирование» ·
-    /// «Баланс и тариф» · «Сервер» · «Обновление» · «Телефон» · «В этом запуске телефоном не
-    /// управляют…» — седьмой не название раздела, а строка с тем же классом; она входит в счёт, и
-    /// это записано, чтобы число не выглядело ошибкой.
-    /// ⚑ С 2.4.0 (u14) добавлен восьмой — «О программе»: раздел стал седьмым, и его заголовок
-    /// носит тот же класс. Меняется окно — проверка падает и НАЗЫВАЕТ найденные тексты.
+    /// «Баланс и тариф» · «Сервер» · «Обновление» · «Телефон» и строка состояния телефона с тем же
+    /// классом. С 2.4.0 (u14) добавился восьмой — «О программе».
+    /// ⚑ t61 (29.11.2026): строка состояния телефона переехала в тихую строку под галочкой и класс
+    /// `sectionTitle` больше не носит — видимых заголовков ровно **7** (шесть разделов + «О программе»).
     /// Отчёт: `_team\c4\r22-kadry.md`.
     /// </summary>
-    private const int SectionTitleCount = 8;
+    private const int SectionTitleCount = 7;
 
     private static Application App => Application.Current!;
 
@@ -240,12 +239,16 @@ public class PanelLookTests
         window.Show();
         PanelTestStand.Settle();
 
+        // МАКЕТ T3: карточка вердикта и плитки — один приём вида (`panelCard` / `panelTile`),
+        // и обе роли объявлены правилами из утверждённых токенов. Пять кусков: вердикт,
+        // три плитки фактов и широкая плитка Пиков.
         var cards = window.GetVisualDescendants()
             .OfType<Border>()
-            .Where(border => border.Classes.Contains("card"))
+            .Where(border => border.Classes.Contains("panelCard") || border.Classes.Contains("panelTile"))
             .ToList();
 
-        Assert.True(cards.Count >= 2, $"карточек с классом card найдено {cards.Count} — ожидались две");
+        var named = new[] { "VerdictCard", "AddressTile", "LogTile", "BalanceTile", "PeaksTile" };
+        Assert.Equal(named.Length, cards.Count(card => named.Contains(card.Name)));
 
         foreach (var card in cards)
         {
@@ -259,33 +262,97 @@ public class PanelLookTests
     }
 
     /// <summary>
-    /// ГЛАВНОЕ ДЕЙСТВИЕ ОКНА ОКРАШЕНО АКЦЕНТОМ ТЕМЫ, и этот акцент — не тот же фон, что у соседней
-    /// кнопки: «Запустить» обязана отличаться от «Остановить» и «Отвязаться».
+    /// КНОПКИ ГЛАВНОГО ОКНА — КАК В МАКЕТЕ T3c: заливка главным у ОДНОГО действия состояния,
+    /// остальные — КОНТУРНЫЕ на белом.
+    ///
+    /// Что было и почему проверка переписана: «Остановить» заливалась акцентом темы,
+    /// «Перезапустить» и подвал — серой заливкой каркаса. В утверждённом макете обе кнопки вердикта
+    /// и подвал — `.btn` (белые с рамкой), а залита только главная кнопка макета — и то не
+    /// у «Остановить»: гашение и перезапуск не самое желанное действие окна.
+    ///
+    /// Меряются НАСТОЯЩИЕ кнопки показанного окна: класс роли, её подложка в токенах И кадр —
+    /// «класс объявлен, а вида нет» в этом проекте уже бывало.
     /// </summary>
     [AvaloniaFact]
-    public void Главное_действие_окрашено_акцентом_темы()
+    public void Кнопки_главного_окна_как_в_макете_заливка_у_одного_действия()
     {
         var window = PanelTestStand.MainStand(ServerState.Stopped(0));
         window.Show();
         PanelTestStand.Settle();
 
-        var start = window.FindControl<Button>("StartServerButton");
-        var stop = window.FindControl<Button>("StopServerButton");
+        var variant = window.ActualThemeVariant;
+        var surface = ((ISolidColorBrush)Brush(PanelTokens.SurfaceKey, variant)).Color;
+        var primary = ((ISolidColorBrush)Brush(PanelTokens.PrimaryKey, variant)).Color;
 
-        Assert.NotNull(start);
-        Assert.NotNull(stop);
+        var start = window.FindControl<Button>("StartServerButton")!;
+        var restart = window.FindControl<Button>("RestartServerButton")!;
+        var stop = window.FindControl<Button>("StopServerButton")!;
 
-        Assert.Contains("accent", start!.Classes);
-        Assert.DoesNotContain("accent", stop!.Classes);
+        // ОСТАНОВЛЕН: главное действие — «Запустить», и оно ОДНО залито.
+        Assert.Contains("panelAction", start.Classes);
+        Assert.DoesNotContain("panelGhost", start.Classes);
+        Assert.Equal(primary, ((ISolidColorBrush)start.Background!).Color);
 
-        var accent = (ISolidColorBrush)Brush("AccentButtonBackground", window.ActualThemeVariant);
-        var startPresenter = Presenter(start);
-        var stopPresenter = Presenter(stop);
+        // «Перезапустить» и «Остановить» — контурные: своя рамка и белая подложка, как `.btn`.
+        Assert.Contains("panelGhost", restart.Classes);
+        Assert.DoesNotContain("panelAction", restart.Classes);
+        Assert.Equal(surface, ((ISolidColorBrush)restart.Background!).Color);
 
-        Assert.Equal(accent.Color, ((ISolidColorBrush)startPresenter.Background!).Color);
-        Assert.NotEqual(accent.Color, ((ISolidColorBrush)stopPresenter.Background!).Color);
+        Assert.Contains("panelGhost", stop.Classes);
+        Assert.DoesNotContain("panelAction", stop.Classes);
+
+        // АКЦЕНТОМ КАРКАСА ГЛАВНОЕ ОКНО БОЛЬШЕ НЕ КРАСИТСЯ: заливка — роль вида (`panelAction`).
+        foreach (var button in new[] { start, restart, stop })
+        {
+            Assert.DoesNotContain("accent", button.Classes);
+        }
+
+        // ПОДВАЛ — тоже контурный (макет T3c): белая подложка, а не серая заливка каркаса.
+        foreach (var name in new[] { "BackupsButton", "SettingsButton" })
+        {
+            var door = window.FindControl<Button>(name)!;
+
+            Assert.Contains("panelGhost", door.Classes);
+            Assert.Equal(surface, ((ISolidColorBrush)door.Background!).Color);
+        }
+
+        // И ВИД, А НЕ ТОЛЬКО СВОЙСТВО: замена роли у ЖИВОЙ кнопки меняет КАДР окна — и возвращает
+        // прежний. Меняется роль у «Запустить»: она доступна; у недоступной каркас сам гасит
+        // подложку, и кадр не отличил бы роли (на этом первая редакция проверки и попалась).
+        var filled = PanelTestStand.FrameHash(window);
+
+        start.Classes.Remove("panelAction");
+        start.Classes.Add("panelGhost");
+        PanelTestStand.Settle();
+
+        Assert.NotEqual(filled, PanelTestStand.FrameHash(window));
+
+        start.Classes.Remove("panelGhost");
+        start.Classes.Add("panelAction");
+        PanelTestStand.Settle();
+
+        Assert.Equal(filled, PanelTestStand.FrameHash(window));
 
         window.Close();
+
+        // РАБОТАЕТ: главное действие состояния — «Остановить», но в макете она КОНТУРНАЯ:
+        // заливка осталась только у «Запустить» / «Переустановить» / «Поднять заново».
+        var running = PanelTestStand.MainStand(
+            new ServerState(ServerPresence.Running, 3080, 4242, "node", "отвечает"), ServerOwner.Panel);
+
+        running.Show();
+        PanelTestStand.Settle();
+
+        var runningSurface =
+            ((ISolidColorBrush)Brush(PanelTokens.SurfaceKey, running.ActualThemeVariant)).Color;
+        var runningStop = running.FindControl<Button>("StopServerButton")!;
+
+        Assert.Contains("panelGhost", runningStop.Classes);
+        Assert.DoesNotContain("panelAction", runningStop.Classes);
+        Assert.DoesNotContain("accent", runningStop.Classes);
+        Assert.Equal(runningSurface, ((ISolidColorBrush)runningStop.Background!).Color);
+
+        running.Close();
     }
 
     /// <summary>
@@ -323,11 +390,16 @@ public class PanelLookTests
     }
 
     /// <summary>
-    /// ТОН СОСТОЯНИЯ СЕРВЕРА МЕНЯЕТСЯ ВМЕСТЕ С СОСТОЯНИЕМ — и у строки, и у кружка, и это те же
-    /// тона, что у строки сервера в меню значка (<see cref="TrayStatus.ServerTone"/>).
+    /// ТОН СОСТОЯНИЯ СЕРВЕРА — У КРУЖКА (и у строки меню значка), а СЛОВО ВЕРДИКТА ОСТАЁТСЯ
+    /// ТЕКСТОМ. Так в утверждённом макете T3: `.verdict__text` цвета не имеет, а тон несут
+    /// `.dot--ok/--warn/--bad` и красная подпись (`verdict__say--bad`).
+    ///
+    /// Что было и почему проверка переписана: кегель 24 красился тоном — вердикт «работает»
+    /// был зелёным, «повреждён» — красным. В макете этого нет: заголовок читается как главное
+    /// слово, а цвет сказан кружком.
     /// </summary>
     [AvaloniaFact]
-    public void Тон_состояния_меняется_вместе_с_состоянием_сервера()
+    public void Тон_состояния_виден_кружком_а_слово_вердикта_остаётся_текстом()
     {
         var cases = new (string Where, MainWindow Window, string Class)[]
         {
@@ -357,26 +429,32 @@ public class PanelLookTests
             Assert.NotNull(status);
             Assert.NotNull(dot);
 
-            Assert.True(
-                status!.Classes.Contains(expected),
-                $"{where}: у строки состояния нет тона «{expected}» — она не покрашена или покрашена другим");
-
             Assert.True(dot!.Classes.Contains(expected), $"{where}: кружок состояния не покрашен тоном");
-
-            Assert.NotNull(status.Foreground);
             Assert.NotNull(dot.Background);
+
+            // НА ЗАГОЛОВКЕ НЕТ НИ ОДНОГО ТОНА — и цвет его — РОЛЬ ТЕКСТА, а не тема каркаса.
+            foreach (var toneClass in new[]
+                     {
+                         PanelLook.GoodClass, PanelLook.WarningClass, PanelLook.BadClass, PanelLook.NeutralClass,
+                     })
+            {
+                Assert.DoesNotContain(toneClass, status!.Classes);
+            }
+
+            var text = (ISolidColorBrush)Brush(PanelTokens.TextKey, window.ActualThemeVariant);
+            Assert.Equal(text.Color, ((ISolidColorBrush)status!.Foreground!).Color);
 
             window.Close();
         }
     }
 
     /// <summary>
-    /// ЗАНЯТОСТЬ — ЯНТАРНЫЙ ТОН, а не «зелёный»: пока сервер не ответил, красить состояние
-    /// в «работает» значило бы соврать цветом. Тот же довод, по которому в этой ветке не дёргается
-    /// огонёк значка.
+    /// ЗАНЯТОСТЬ — ЯНТАРНАЯ ДУЖКА НА МЕСТЕ ШАРИКА, а не жёлтое слово: пока сервер не ответил,
+    /// красить состояние в «работает» значило бы соврать цветом. Движение и цвет — в одном месте
+    /// (макет `main-busy.html`: ход виден спиннером), заголовок говорит словами и остаётся текстом.
     /// </summary>
     [AvaloniaFact]
-    public void Пока_панель_занята_состояние_янтарное()
+    public void Пока_панель_занята_янтарная_дужка_а_слово_текстом()
     {
         var window = PanelTestStand.MainStand(ServerState.Stopped(0));
         window.Show();
@@ -386,14 +464,121 @@ public class PanelLookTests
         PanelTestStand.Settle();
 
         var status = window.FindControl<TextBlock>("ServerStatusText");
-        Assert.NotNull(status);
+        var spinner = window.FindControl<PathIcon>("ServerSpinner");
+        var dot = window.FindControl<Border>("ServerDot");
 
-        Assert.Contains(PanelLook.WarningClass, status!.Classes);
-        Assert.DoesNotContain(PanelLook.BadClass, status.Classes);
-        Assert.DoesNotContain(PanelLook.GoodClass, status.Classes);
+        Assert.NotNull(status);
+        Assert.NotNull(spinner);
+        Assert.NotNull(dot);
+
+        // ДУЖКА ВИДНА И ОНА ЯНТАРНАЯ, шарик на время операции спрятан.
+        Assert.True(spinner!.IsEffectivelyVisible, "пока идёт операция, дужки занятости не видно");
+        Assert.Contains(PanelLook.WarningClass, spinner.Classes);
+        Assert.False(dot!.IsVisible, "во время операции шарик и дужка стоят одновременно");
+
+        // СЛОВО — БЕЗ ТОНА: ни «зелёного», ни «красного», ни «янтарного» на 24-м заголовке.
+        // СЛОВО — БЕЗ ТОНА: ни «зелёного», ни «красного», ни «янтарного» на 24-м заголовке.
+        foreach (var toneClass in new[]
+                 {
+                     PanelLook.GoodClass, PanelLook.WarningClass, PanelLook.BadClass, PanelLook.NeutralClass,
+                 })
+        {
+            Assert.DoesNotContain(toneClass, status!.Classes);
+        }
 
         window.EndServerStart();
         window.Close();
+    }
+
+    /// <summary>
+    /// КЕГЛИ И КАПИТЕЛЬ ГЛАВНОГО ОКНА — ИЗ УТВЕРЖДЁННЫХ ТОКЕНОВ: слово вердикта — 24, надписи
+    /// плиток — 12 и КАПИТЕЛЬЮ (в макете её делает `.tile__label { text-transform: uppercase }`,
+    /// а у `TextBlock` такого свойства нет — поэтому капитель ставит окно).
+    ///
+    /// От чего заведено: кадр I1d показал слово вердикта правильного кегля, но ЗЕЛЁНЫМ, а надписи
+    /// плиток — строчными, как в старом окне. Проверка меряет показанное окно, а не стиль в файле.
+    /// </summary>
+    [AvaloniaFact]
+    public void Слово_вердикта_24_а_надписи_плиток_капителью()
+    {
+        var window = PanelTestStand.MainStand(ServerState.Stopped(0));
+        window.Show();
+        PanelTestStand.Settle();
+
+        Assert.True(
+            App.TryFindResource(PanelTokens.VerdictSizeKey, out var size),
+            "роль кегля вердикта (PanelVerdictSize) не объявлена");
+        Assert.True(size is double, "роль кегля вердикта — не число");
+        var verdictSize = (double)size!;
+
+        Assert.Equal(verdictSize, window.ServerStatusText.FontSize);
+
+        var labels = window.GetVisualDescendants()
+            .OfType<TextBlock>()
+            .Where(block => block.Classes.Contains("panelLabel") && block.IsEffectivelyVisible)
+            .ToList();
+
+        Assert.True(
+            labels.Count >= 4,
+            $"надписей плиток найдено {labels.Count} — ожидались хотя бы четыре: адрес, журнал, баланс, пики");
+
+        Assert.True(
+            App.TryFindResource(PanelTokens.LabelSizeKey, out var labelSize),
+            "роль кегля надписи (PanelLabelSize) не объявлена");
+        Assert.True(labelSize is double, "роль кегля надписи — не число");
+        var labelFont = (double)labelSize!;
+
+        foreach (var label in labels)
+        {
+            Assert.Equal(labelFont, label.FontSize);
+            Assert.Equal(label.Text!.ToUpperInvariant(), label.Text);
+        }
+
+        window.Close();
+    }
+
+    /// <summary>
+    /// ЗНАЧЕНИЯ ПЛИТОК КРАСЯТСЯ ТОЛЬКО ТОГДА, КОГДА ЕСТЬ О ЧЁМ СКАЗАТЬ (макет T3): адрес и сумма
+    /// в порядке — обычный текст роли вида, «не отвечает» — красное слово.
+    ///
+    /// Что было: каждое значение красилось своим тоном (зелёное «127.0.0.1:3080», серое имя файла),
+    /// и плитки говорили цветом там, где ничего не случилось. Меряется цвет НАСТОЯЩЕГО текста:
+    /// класс без вида уже бывало, а роль текста без класса — это чёрный каркаса, не `#0f172a`.
+    /// </summary>
+    [AvaloniaFact]
+    public void Значения_плиток_цветные_только_когда_есть_беда()
+    {
+        var healthy = PanelTestStand.MainStand(
+            new ServerState(ServerPresence.Running, 3080, 4242, "node", "отвечает"), ServerOwner.Panel);
+        healthy.Show();
+        PanelTestStand.Settle();
+
+        var text = ((ISolidColorBrush)Brush(PanelTokens.TextKey, healthy.ActualThemeVariant)).Color;
+
+        // ⚠️ ЖУРНАЛ ЗДЕСЬ НЕ В СПИСКЕ: в проверке окно живёт без корня прогона, и журнала
+        // у него НЕТ — это честная беда («журнала нет», янтарное слово), а не здоровое значение.
+        // Здоровое имя файла журнала получает тот же `tone-text` — это тот же вызов `ValueTone`.
+        foreach (var name in new[] { "AddressStatusText", "BalanceStatusText" })
+        {
+            var block = healthy.FindControl<TextBlock>(name)!;
+
+            Assert.Contains(PanelLook.TextClass, block.Classes);
+            Assert.Equal(text, ((ISolidColorBrush)block.Foreground!).Color);
+        }
+
+        healthy.Close();
+
+        // НЕ ОТВЕЧАЕТ: слово адреса — красное, и тон ровно один (текстового класса рядом нет).
+        var stopped = PanelTestStand.MainStand(ServerState.Stopped(0));
+        stopped.Show();
+        PanelTestStand.Settle();
+
+        var address = stopped.FindControl<TextBlock>("AddressStatusText")!;
+
+        Assert.Contains(PanelLook.BadClass, address.Classes);
+        Assert.DoesNotContain(PanelLook.TextClass, address.Classes);
+
+        stopped.Close();
     }
 
     /// <summary>

@@ -6,9 +6,11 @@
 // фокус. Отсюда одно число на все состояния — `--dp-bottom-reserve` на `:root`.
 //
 // Правила, которые держатся здесь:
-//   * пишет ФАКТИЧЕСКУЮ высоту стека (вместе с отбивкой сверху: 44 зацепа + 8 зазора = 52), целыми
-//     пикселями, и только когда она изменилась хотя бы на 1 px — иначе переменная дёргала бы
-//     пересчёт при каждом кадре анимации;
+//   * пишет ФАКТИЧЕСКУЮ ВИДИМУЮ высоту стека — от его низа до верха самого верхнего непустого
+//     ребёнка (очередь → композер), DEF-284: `min-height: 125px` стека — запас под будущую строку
+//     очереди, и его ПУСТОЙ верх не должен резервировать страницу (иначе последняя реплика стоит
+//     за 111 px от композера — живой кадр владельца 13.12). Пишет целыми пикселями и только когда
+//     число изменилось хотя бы на 1 px — иначе переменная дёргала бы пересчёт на каждом кадре;
 //   * пересчёт — ТОЛЬКО по `ResizeObserver` и по появлению/исчезновению самого стека. Слушателей
 //     прокрутки нет: R2 (дрожание шара) был ровно про них, и `90` №19 это подтверждает;
 //   * `MutationObserver` смотрит ТОЛЬКО прямых детей `body` — стек живёт порталом там же, а лента
@@ -41,9 +43,30 @@ export function useBottomReserve(): number {
 
     const apply = (): void => {
       if (node === null) return;
-      const height = Math.round(node.getBoundingClientRect().height);
+
+      // DEF-284: РЕЗЕРВ — ФАКТИЧЕСКАЯ ВИДИМАЯ ВЫСОТА СТЕКА, а не offsetHeight.
+      // У `.dp-bottom-session` есть `min-height: 125px` (t45) — запас под будущую строку очереди;
+      // пока очереди нет, 70 px этого min-height — ПУСТОЙ верх стека, и если считать по нему,
+      // страница резервирует лишнее, а последняя реплика стоит за 111 px от композера.
+      // Поэтому берём от НИЗА стека до ВЕРХА самого верхнего его непустого ребёнка
+      // (очередь → композер). Пустой верх остаётся прозрачным фоном: лента прокручивается ПОД него,
+      // а не заканчивается над ним. Safe-area низа входит в число само (низ стека ниже композера
+      // на padding-bottom), клавиатура/inset — тоже: они меняют геометрию детей, ResizeObserver сработает.
+      const bottom = node.getBoundingClientRect().bottom;
+      let top = bottom;
+
+      for (const child of Array.from(node.children)) {
+        if (!(child instanceof HTMLElement)) continue;
+        const box = child.getBoundingClientRect();
+        if (box.height <= 0) continue;
+        if (box.top < top) top = box.top;
+      }
+
+      const height = Math.round(bottom - top);
+      if (height <= 0) return;
       if (Math.abs(height - applied) < 1) return;
       applied = height;
+
       // ⚠️ ЗАПИСЬ — КАДРОМ, А НЕ ИЗ КОЛБЭКА ResizeObserver: переменная меняет `padding-bottom` страницы,
       // то есть размер `body`, а `body` тоже наблюдается (пин ленты) — браузер на такую цепочку отвечает
       // глобальной ошибкой «ResizeObserver loop completed with undelivered notifications», а пульт на
@@ -59,14 +82,39 @@ export function useBottomReserve(): number {
 
     const observer = new ResizeObserver(apply);
 
+    // DEF-284: САМ СТЕК НЕ МЕНЯЕТ ВЫСОТУ при появлении очереди — её скрывает `min-height: 125px`.
+    // Поэтому наблюдаем И ДЕТЕЙ: очереди появилась/ушла, композер вырос от текста или inset —
+    // резерв обязан пересчитаться, даже если коробка стека осталась те же 125 px.
+    const children = new ResizeObserver(apply);
+    const nodeMutations = new MutationObserver(() => watchChildren());
+    let watched: Element[] = [];
+
+    const watchChildren = (): void => {
+      if (node === null) return;
+
+      const current = Array.from(node.children);
+
+      for (const element of watched) if (!current.includes(element)) children.unobserve(element);
+
+      watched = current;
+
+      for (const element of current) children.observe(element);
+
+      apply();
+    };
+
     const attach = (): void => {
       const found = document.body.querySelector<HTMLElement>(BOTTOM_STACK_SELECTOR);
       if (found === node) return;
       observer.disconnect();
+      children.disconnect();
+      nodeMutations.disconnect();
+      watched = [];
       node = found;
       if (node === null) return;
       observer.observe(node);
-      apply();
+      nodeMutations.observe(node, { childList: true });
+      watchChildren();
     };
 
     attach();
@@ -76,6 +124,8 @@ export function useBottomReserve(): number {
 
     return () => {
       mutations.disconnect();
+      nodeMutations.disconnect();
+      children.disconnect();
       observer.disconnect();
       if (frame !== 0) window.cancelAnimationFrame(frame);
     };

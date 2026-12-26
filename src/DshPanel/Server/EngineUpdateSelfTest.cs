@@ -74,7 +74,8 @@ public static class EngineUpdateSelfTest
 
         // ЗАМОК — ПЕРВЫМ: из него берётся порог версии Node (решение владельца `7265d9d`),
         // и без него решение о системном Node шло бы по одной нижней границе 20.
-        var lockFile = EngineTreeLock.Load();
+        var locks = EngineTreeLocks.Load();
+        var lockFile = locks.For(EngineRpcSurface.CurrentOnVersion);
 
         Check("встроенный замок читается", lockFile.Any);
         Check("замок цел (записей столько, сколько объявлено)", lockFile.Complete);
@@ -129,14 +130,21 @@ public static class EngineUpdateSelfTest
         var fetch = new HttpEngineHintsClient(ProductLinks.EngineHintsUrl).Read();
         var hints = fetch.Ok ? EngineHints.Parse(fetch.Json) : EngineHints.Empty;
 
+        // ⚠️ ЦЕПОЧКА ОБНОВЛЕНИЯ ПРОВЕРЯЕТСЯ НА ТЕКУЩЕМ ЗАМКЕ (волна 9). Файл подсказок в сети
+        // может ещё не знать новую линию — его обновляют к выпуску, а проба меряет цепочку,
+        // а не подсказки: версия плана — версия встроенного замка.
+        var planHints = EngineHints.Parse(
+            "{\"format\":1,\"versions\":[{\"version\":\"" + lockFile.EngineVersion + "\",\"verified\":true," +
+            "\"notes\":{\"ru\":[\"проба\"]},\"troubles\":{\"ru\":[\"проба\"]}}]}");
+
         report.Add(fetch.Ok
             ? $"подсказки прочитаны: записей {hints.Versions.Count}"
             : $"подсказки НЕ прочитаны: {fetch.Detail}");
 
         // --- (2) ДВИЖОК «ДО ОБНОВЛЕНИЯ»: по замку, в свою папку --------------------------------
         var before = EngineInstaller.Install(
-            lockFile, hints, paths.EngineDir, systemNode, null, EngineInstallDoors.Real,
-            report.Add, () => node, paths.EngineStateFile);
+            lockFile, planHints, paths.EngineDir, systemNode, null, EngineInstallDoors.Real,
+            report.Add, () => node, paths.EngineStateFile, locks, lockFile.EngineVersion);
 
         Check("движок до обновления поставлен по замку", before.Ok);
 
@@ -211,8 +219,8 @@ public static class EngineUpdateSelfTest
             report.Add(line);
         }
 
-        var doors = EngineUpdateRealDoors.Update(paths, () => controller, () => hints, Say);
-        var plan = EngineUpdateFlow.Plan(hints, freshVersion: string.Empty, freshWanted: false, ownPort: started.Port);
+        var doors = EngineUpdateRealDoors.Update(paths, () => controller, () => planHints, Say);
+        var plan = EngineUpdateFlow.Plan(planHints, freshVersion: string.Empty, freshWanted: false, ownPort: started.Port);
         var result = EngineUpdateRun.Run(plan, doors, Say);
 
         report.Add($"итог пути обновления: {result.Outcome}; версия «{result.Version}»; слова: {result.Detail}");

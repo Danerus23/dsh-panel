@@ -115,7 +115,7 @@ public class WindowContentTests
     /// ⚠️ ВЫСОТА ЗДЕСЬ 800, а не 900 (та, с которой окно открывается), и это замер, а не подгонка:
     /// решением владельца 27.09.2026 (п. 11) из раздела «Копии» ушла «копия для передачи», и его
     /// содержимое стало 651 точку — при 900 в окно влезает 710, то есть прокручивать нечего и
-    /// «полоса делает работу» ничего бы не значила. При 800 видно 610 против 651.
+    /// «полоса делает работу» ничего бы не значила. При 800 окно 610, а самый длинный раздел —
     /// </summary>
     [AvaloniaFact]
     public void В_настройках_полоса_прокрутки_видна_всегда_и_настройки_раздела_достижимы()
@@ -130,8 +130,8 @@ public class WindowContentTests
             window.Show();
             Settle();
 
-            // Раздел «Копии» — второй в списке разделов.
-            window.ShowSection(1);
+            // Раздел «Сервер»: после k4=B (t51) он самый длинный — карточки умений.
+            window.ShowSection(SettingsWindow.ServerSection);
             Settle();
 
             var scroll = window.FindControl<ScrollViewer>("ContentScroll");
@@ -150,7 +150,7 @@ public class WindowContentTests
                 $"настройки: Extent={scroll.Extent.Height:0.#}, Viewport={scroll.Viewport.Height:0.#}");
 
             // Настройка ДОСТИЖИМА прокруткой — так это делает человек колесом.
-            var control = window.FindControl<Control>("BackupKeepBox");
+            var control = window.FindControl<Control>("SkillsCheckButton");
             Assert.NotNull(control);
 
             // Положение в СОДЕРЖИМОМ, а не в окне: начало координат прокрутки — верх содержимого.
@@ -203,9 +203,19 @@ public class WindowContentTests
     /// состояния уходят ниже края.
     /// </summary>
     [AvaloniaFact]
-    public void В_окне_копий_полоса_прокрутки_видна_всегда()
+    public void В_окне_копий_полоса_появляется_когда_есть_что_прокручивать()
     {
-        var backups = new BackupWindowStopFlowTests.StubBackups();
+        var backups = new BackupWindowStopFlowTests.StubBackups
+        {
+            Entries = Enumerable.Range(0, 8).Select(i => new BackupEntry
+            {
+                Path = Path.Combine(Path.GetTempPath(), $"stub-copy-{i}.zip"),
+                CreatedAt = DateTime.Now.AddDays(-i),
+                Bytes = 1024,
+                Files = 3,
+                Readable = true,
+            }).ToList(),
+        };
         var window = new BackupWindow { Height = 520 };
 
         window.Attach(backups);
@@ -215,7 +225,8 @@ public class WindowContentTests
         var scroll = window.FindControl<ScrollViewer>("ContentScroll");
         Assert.NotNull(scroll);
 
-        Assert.Equal(ScrollBarVisibility.Visible, scroll!.VerticalScrollBarVisibility);
+        // t49: в обычном масштабе полосы нет; на низком окне (520) — есть, иначе край молча обрезан.
+        Assert.Equal(ScrollBarVisibility.Auto, scroll!.VerticalScrollBarVisibility);
         Assert.True(
             scroll.Extent.Height > scroll.Viewport.Height,
             $"прокручивать нечего: Extent={scroll.Extent.Height:0.#}, Viewport={scroll.Viewport.Height:0.#}");
@@ -245,7 +256,15 @@ public class WindowContentTests
         window.Show();
         Settle();
 
-        AssertBarWhenNothingToScroll(window, "копии");
+        // КОПИИ — ИСКЛЮЧЕНИЕ ПО СЛОВУ ВЛАДЕЛЬЦА (t49): в обычном масштабе прокрутки окна
+        // НЕТ; полоса появляется только когда содержимое правда не влезает (Auto).
+        var copiesScroll = window.FindControl<ScrollViewer>("ContentScroll");
+        Assert.NotNull(copiesScroll);
+        Assert.Equal(ScrollBarVisibility.Auto, copiesScroll!.VerticalScrollBarVisibility);
+        Assert.True(
+            copiesScroll.Extent.Height <= copiesScroll.Viewport.Height,
+            $"копии: содержимое НЕ влезло — Extent={copiesScroll.Extent.Height:0.#}, Viewport={copiesScroll.Viewport.Height:0.#}");
+        Assert.False(VerticalBar(copiesScroll).IsVisible, "копии: полоса видна, хотя прокручивать нечего");
         window.Close();
 
         // Окно настроек: содержимое длиннее (около 2100) и влезает только на очень высокой высоте.
@@ -383,6 +402,25 @@ public class WindowContentTests
     }
 
     /// <summary>
+    /// Лежит ли орган внутри ПРОКРУЧИВАЕМОГО ВШИРЬ списка: такой орган не «перекрыт полосой»,
+    /// до него доходят прокруткой. Внешняя прокрутка окна (ContentScroll) сюда не считается —
+    /// именно её полосу и стерегут.
+    /// </summary>
+    private static bool InsideHorizontalScroller(Control control, ScrollViewer outer)
+    {
+        for (var parent = control.GetVisualParent(); parent is not null; parent = parent.GetVisualParent())
+        {
+            if (parent is ScrollViewer viewer
+                && !ReferenceEquals(viewer, outer)
+                && viewer.HorizontalScrollBarVisibility is ScrollBarVisibility.Auto or ScrollBarVisibility.Visible)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+    /// <summary>
     /// ТО ЖЕ ОБЕЩАНИЕ В ОКНЕ КОПИЙ: правка одна на оба окна (правое поле содержимого — ровно
     /// ширина полосы), и «в настройках починили, а в копиях нет» — это тот же дефект, только
     /// в другом окне.
@@ -392,7 +430,17 @@ public class WindowContentTests
     {
         var window = new BackupWindow { Width = 620, Height = 520 };
 
-        window.Attach(new BackupWindowStopFlowTests.StubBackups());
+        window.Attach(new BackupWindowStopFlowTests.StubBackups
+        {
+            Entries = Enumerable.Range(0, 8).Select(i => new BackupEntry
+            {
+                Path = Path.Combine(Path.GetTempPath(), $"stub-copy-{i}.zip"),
+                CreatedAt = DateTime.Now.AddDays(-i),
+                Bytes = 1024,
+                Files = 3,
+                Readable = true,
+            }).ToList(),
+        });
         window.Show();
         Settle();
 
@@ -407,11 +455,21 @@ public class WindowContentTests
         var crossing = new List<string>();
         var measured = 0;
 
+        // ⚠️ СПИСОК КОПИЙ БОЛЬШЕ НЕ ТРЕБУЕТ ГОРИЗОНТАЛЬНОЙ ПРОКРУТКИ (t39): карточки переносят
+        // состав и числа на свои строки, поэтому на минимальной ширине окна ничего не обрезается
+        // тихо. Это и утверждается: горизонтальных полос у списка НЕТ, а органы помещаются.
+        var horizontal = scroll!.GetVisualDescendants().OfType<ScrollViewer>()
+            .Where(viewer => viewer.HorizontalScrollBarVisibility is ScrollBarVisibility.Auto or ScrollBarVisibility.Visible)
+            .ToList();
+
+        Assert.Empty(horizontal);
+
         foreach (var control in scroll!.GetVisualDescendants().OfType<Control>())
         {
             if (control.TemplatedParent is not null) continue;
             if (!control.IsVisible || control.Bounds.Width <= 0.5 || control.Bounds.Height <= 0.5) continue;
             if (ReferenceEquals(control, bar) || control is ScrollBar) continue;
+            if (InsideHorizontalScroller(control, scroll!)) continue;
 
             var topLeft = control.TranslatePoint(new Point(0, 0), window);
             if (topLeft is null) continue;
@@ -437,14 +495,19 @@ public class WindowContentTests
     }
 
     /// <summary>
-    /// ПОСЛЕ ВЫБОРА КОПИИ ОКНО САМО ПОДВОДИТ ПЛАН К ГЛАЗАМ (п. 8).
+    /// ПЛАН ЖИВЁТ НА СВОЕЙ ВКЛАДКЕ — И ПОПАДАЕТ НА ЭКРАН БЕЗ ПРОКРУТКИ (t7, вид В).
     ///
-    /// Проверка идёт через то состояние, в котором дефект и был: окно ростом 520 (его собственный
-    /// минимальный размер) — план при такой высоте за нижним краем, и без прокрутки человек
-    /// нажимал «Восстановить», не прочитав, что именно вернётся.
+    /// **От какого случая.** Прежде план раскрывался ПОД списком копий, и его появление уезжало
+    /// за нижний край окна: человек нажимал «Восстановить», не прочитав, что именно вернётся
+    /// (п. 8 `docs\DESIGN.md`). Теперь беда устранена видом, а не прокруткой: план — первая
+    /// карточка своей вкладки.
+    ///
+    /// Проверка идёт тем же путём, каким идёт человек: строка таблицы выбирает копию
+    /// (`ChooseEntry`), вкладка переключается, и план виден СВЕРХУ, при окне 520 — его
+    /// собственном минимальном размере.
     /// </summary>
     [AvaloniaFact]
-    public void После_выбора_копии_план_наката_оказывается_на_экране()
+    public void После_выбора_копии_план_живёт_на_своей_вкладке_и_виден_без_прокрутки()
     {
         var backups = new BackupWindowStopFlowTests.StubBackups();
         var window = new BackupWindow { Height = 520 };
@@ -453,35 +516,46 @@ public class WindowContentTests
         window.Show();
         Settle();
 
-        var scroll = window.FindControl<ScrollViewer>("ContentScroll");
         var plan = window.FindControl<Border>("PlanPanel");
-        var table = window.FindControl<Grid>("EntriesTable");
+        var tabs = window.FindControl<TabControl>("Tabs");
+        var restoreScroll = window.FindControl<ScrollViewer>("RestoreScroll");
 
-        Assert.NotNull(scroll);
         Assert.NotNull(plan);
-        Assert.NotNull(table);
+        Assert.NotNull(tabs);
+        Assert.NotNull(restoreScroll);
 
-        // До выбора копии плана нет вовсе — окно показывает таблицу копий и ничего не обещает.
-        Assert.False(plan!.IsVisible, "план показан до выбора копии");
+        // КОПИЯ ВЫБРАНА САМА, И ПЛАН УЖЕ ЕСТЬ (t31, живой дефект 29.11.2026): прежде окно
+        // открывалось с выбранной копией и ПУСТЫМ планом — «Восстановить» стояла погашенной,
+        // и человек искал причину. Теперь план строится для выбора по умолчанию сразу.
+        Assert.True(plan!.IsVisible, "у выбранной копии нет плана — «Восстановить» будет погашена");
+        Assert.NotNull(window.Plan);
         Assert.True(window.ListedCount > 0, "в таблице нет ни одной копии — выбирать нечего");
+
+        var copies = tabs!.SelectedIndex;
 
         // Тот же путь, что у щелчка по строке таблицы (`Views\BackupTableView.cs` зовёт эту дверь).
         window.ChooseEntry(0);
         Settle();
 
-        Assert.True(plan.IsVisible, "после выбора копии план обязан быть показан");
+        // ⚠️ ВЫБОР СТРОКИ ВКЛАДКУ НЕ ПЕРЕКЛЮЧАЕТ: вкладки работу не переводят (design-itog §2 п. 5),
+        // и человек сам решает, когда смотреть план.
+        Assert.Equal(copies, tabs.SelectedIndex);
+
+        // А на своей вкладке план — ПЕРВЫЙ, и он виден без прокрутки.
+        tabs.SelectedIndex = 1;
+        Settle();
+
+        Assert.True(plan.IsVisible, "на вкладке восстановления план обязан быть показан");
 
         var top = plan.TranslatePoint(new Point(0, 0), window);
         Assert.NotNull(top);
 
         var bottom = top!.Value.Y + plan.Bounds.Height;
-        var where = $"окно {window.ClientSize.Height:0.#}, Extent={scroll!.Extent.Height:0.#}, " +
-                    $"Viewport={scroll.Viewport.Height:0.#}, Offset={scroll.Offset.Y:0.#}, " +
+        var where = $"окно {window.ClientSize.Height:0.#}, RestoreScroll Offset={restoreScroll!.Offset.Y:0.#}, " +
                     $"план: сверху {top.Value.Y:0.#}, снизу {bottom:0.#}";
 
-        Assert.True(scroll.Offset.Y > 0, $"окно не прокрутилось к плану — {where}");
+        Assert.True(restoreScroll.Offset.Y <= 0.5, $"вкладка восстановления прокручена к плану — {where}");
         Assert.True(top.Value.Y >= -0.5, $"план выше видимой области — {where}");
-        Assert.True(bottom <= window.ClientSize.Height + 0.5, $"план не достижим — {where}");
 
         window.Close();
     }

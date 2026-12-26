@@ -176,12 +176,19 @@ internal static class UiThread
     /// <c>Dispatcher.UIThread</c> и тем самым создаёт диспетчер на нитке, которая спросила, —
     /// то есть захватывает нитку интерфейса у прогона проверок (замер 09.10.2026).
     /// </summary>
-    public static DispatcherTimer? NewTimer(TimeSpan interval)
+    /// <param name="interval">Период тактов.</param>
+    public static DispatcherTimer? NewTimer(TimeSpan interval) => NewTimer(interval, DispatcherPriority.Background);
+    /// <param name="priority">
+    /// Приоритет тактов. ЧАСАМ, которые должны идти ровно (вращение значка занятости), нужен
+    /// `Normal`: замер 05.12.2026 — таймер 50 мс на `Background` давал 1–3 такта в секунду вместо
+    /// 20, и дуга еле ползла. `Background` — прежнее поведение для остальных.
+    /// </param>
+    public static DispatcherTimer? NewTimer(TimeSpan interval, DispatcherPriority priority)
     {
         var dispatcher = Known();
         if (dispatcher is null) return null;
 
-        return new DispatcherTimer(DispatcherPriority.Background, dispatcher) { Interval = interval };
+        return new DispatcherTimer(priority, dispatcher) { Interval = interval };
     }
 
     /// <summary>

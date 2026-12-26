@@ -2,7 +2,8 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="DshPanel.Views.SettingsWindow"
         Width="1080" Height="900"
-        MinWidth="820" MinHeight="420">
+        MinWidth="820" MinHeight="420"
+        Background="{DynamicResource PanelBgBrush}">
   <!--
     НИ ОДНОГО текста в разметке: и заголовок окна, и подписи, и подсказки ставятся кодом
     из PanelStrings, а тот берёт их из словаря. Правило одно на все экраны панели.
@@ -61,9 +62,9 @@
 
          Подписи ставит код из PanelStrings (правило «ни одного текста в разметке»). -->
     <Grid Grid.Row="0" ColumnDefinitions="*,Auto">
-      <TextBlock x:Name="SettingsHeadingText" Grid.Column="0" FontSize="28" FontWeight="SemiBold"
+      <TextBlock x:Name="SettingsHeadingText" Grid.Column="0"
+                 FontSize="{DynamicResource PanelValueSize}" FontWeight="SemiBold"
                  VerticalAlignment="Center" />
-      <Button x:Name="OpenFolderButton" Grid.Column="1" />
     </Grid>
 
     <!--
@@ -83,13 +84,24 @@
       <ListBox x:Name="SectionsList" Grid.Column="0" VerticalAlignment="Stretch"
                ScrollViewer.HorizontalScrollBarVisibility="Disabled" />
 
-      <Border Grid.Column="2" Classes="card" Padding="24,24,0,24">
+      <Border Grid.Column="2" Classes="paneShell">
         <ScrollViewer x:Name="ContentScroll"
                       VerticalScrollBarVisibility="Visible"
                       HorizontalScrollBarVisibility="Disabled">
           <!-- Правое поле 16 — ровно ширина полосы прокрутки: она забирает последние 16 точек
                области прокрутки, и без этого поля поля ввода уходили бы под неё. -->
           <Grid Margin="0,0,16,0">
+            <!--
+              РАЗДЕЛ РАСКЛАДЫВАЕТСЯ НА КАРТОЧКИ-ГРУППЫ, как в утверждённом макете T4
+              (`_team\redesign\settings\01-settings-general.html`): заголовок и подзаголовок раздела стоят
+              НАД карточками, а внутри — отдельные группы «Папка и хранение», «Вид и язык» и автозапуск.
+              Заголовки групп — СЛОВА ИЗ СЛОВАРЯ (t26: «Папка и хранение», «Вид и язык», «Применяется
+              сразу.»); своих новых подписей окно не выдумывает.
+
+              ⚠️ Видимость раздела по-прежнему задаёт КОД и только он: `GeneralSectionPanel.IsVisible`.
+              Внешней карточки-обёртки нет именно поэтому: вложенные карточки в карточке читались бы
+              как карточка в карточке — от этого и уходили в T11.
+            -->
             <StackPanel x:Name="GeneralSectionPanel" Spacing="12">
               <TextBlock x:Name="GeneralSectionTitle" Classes="sectionTitle" />
               <!-- Подзаголовок раздела: что именно здесь настраивается. Класс `hint` (12 пт,
@@ -97,179 +109,195 @@
                    подсказки и цветом акцента», и подзаголовок сломал бы её смысл. -->
               <TextBlock x:Name="GeneralSubtitleText" Classes="hint" />
 
-              <!-- Подписи под полем нет намеренно (замечание владельца 28.09.2026: «Это абсолютно
-                   лишнее»). Прежде здесь стояла подсказка «Из этого каталога поднимается сервер.
-                   Пусто — папка панели: так было и в панели 1.x» — она объясняла то, что человек
-                   и так видит (поле с путём), и занимала место над полем «Порт своего сервера».
-                   ⚠️ Убрана именно ПОДПИСЬ: поле и его содержимое не тронуты, а её строка убрана
-                   заодно из словарей — иначе её сторожили бы ворота «каждая строка где-то
-                   используется». ⚠️ Имени строки здесь НЕТ намеренно: ворота читают и разметку,
-                   и комментарии в ней, поэтому имя, названное в пояснении, делало бы мёртвую
-                   строку «живой» — проверка замолчала бы ровно там, где она и нужна. -->
-              <TextBlock x:Name="WorkDirLabel" />
-              <TextBox x:Name="WorkDirBox"
-                AutomationProperties.LabeledBy="{Binding #WorkDirLabel}" />
-              <StackPanel Orientation="Horizontal" Spacing="12">
-                <Button x:Name="SuggestWorkDirButton" IsVisible="False" />
-              </StackPanel>
+              <!-- ГРУППА «Папка и хранение»: где живёт сервер и на каком порту панель его поднимает. -->
+              <Border Classes="panelCard">
+                <StackPanel Spacing="8">
+                  <TextBlock x:Name="GeneralFolderCardTitle" FontWeight="SemiBold" TextWrapping="Wrap" />
 
-              <!-- ДЛИННОЕ ОБЪЯСНЕНИЕ ПОРТА — ПОД СВОЕЙ ПОДПИСЬЮ, обычным текстом; под полем
-                   остаётся ОДНА короткая фраза без точки (норма GOV.UK: «Keep hint text to a single
-                   short sentence, without any full stops»; `40-forms.md` §3 и §11(б) п. 3). Строка
-                   приходит кодом из словаря — текста здесь нет намеренно.
+                  <!-- Подписи под полем нет намеренно (замечание владельца 28.09.2026: «Это абсолютно
+                       лишнее»). Прежде здесь стояла подсказка «Из этого каталога поднимается сервер.
+                       Пусто — папка панели: так было и в панели 1.x» — она объясняла то, что человек
+                       и так видит (поле с путём), и занимала место над полем «Порт своего сервера».
+                       ⚠️ Убрана именно ПОДПИСЬ: поле и его содержимое не тронуты, а её строка убрана
+                       заодно из словарей — иначе её сторожили бы ворота «каждая строка где-то
+                       используется». -->
+                  <TextBlock x:Name="WorkDirLabel" />
+                  <TextBox x:Name="WorkDirBox"
+                    AutomationProperties.LabeledBy="{Binding #WorkDirLabel}" />
+                  <StackPanel Orientation="Horizontal" Spacing="12">
+                    <Button x:Name="SuggestWorkDirButton" IsVisible="False" />
+                  </StackPanel>
 
-                   ⚠️ ПОЧЕМУ ОНО СТОИТ ИМЕННО ЗДЕСЬ (DEF-048, кадр `settings-general`). Прежде
-                   объяснение стояло ВЫШЕ подписи «Порт своего сервера» — прямо под полем «Рабочая
-                   папка сервера», и кадр читался так, будто 3080 относится к папке. Норма §3/§11(б):
-                   длинное объяснение — над СВОИМ полем; подпись и объяснение одного поля стоят
-                   вместе, а не через чужое. -->
-              <TextBlock x:Name="PortLabel" Margin="0,4,0,0" />
-              <TextBlock x:Name="PortExplainText" TextWrapping="Wrap" />
+                  <!-- ДЛИННОЕ ОБЪЯСНЕНИЕ ПОРТА — ПОД СВОЕЙ ПОДПИСЬЮ, обычным текстом; под полем
+                       остаётся ОДНА короткая фраза без точки (норма GOV.UK: «Keep hint text to a single
+                       short sentence, without any full stops»; `40-forms.md` §3 и §11(б) п. 3). Строка
+                       приходит кодом из словаря — текста здесь нет намеренно.
 
-              <NumericUpDown x:Name="PortBox" Width="160" HorizontalAlignment="Left"
-                AutomationProperties.LabeledBy="{Binding #PortLabel}"
-                             Minimum="1" Maximum="65535" Increment="1" />
-              <TextBlock x:Name="PortHintText" Classes="hint" TextWrapping="Wrap" />
+                       ⚠️ ПОЧЕМУ ОНО СТОИТ ИМЕННО ЗДЕСЬ (DEF-048, кадр `settings-general`). Прежде
+                       объяснение стояло ВЫШЕ подписи «Порт своего сервера» — прямо под полем «Рабочая
+                       папка сервера», и кадр читался так, будто 3080 относится к папке. Норма §3/§11(б):
+                       длинное объяснение — над СВОИМ полем; подпись и объяснение одного поля стоят
+                       вместе, а не через чужое. -->
+                  <TextBlock x:Name="PortLabel" Margin="0,4,0,0" />
+                  <TextBlock x:Name="PortExplainText" TextWrapping="Wrap" />
 
-              <TextBlock x:Name="ThemeLabel" Margin="0,4,0,0" />
-              <ComboBox x:Name="ThemeBox" Width="260" HorizontalAlignment="Left"
-                AutomationProperties.LabeledBy="{Binding #ThemeLabel}" />
+                  <NumericUpDown x:Name="PortBox" Width="160" HorizontalAlignment="Left"
+                    AutomationProperties.LabeledBy="{Binding #PortLabel}"
+                                 Minimum="1" Maximum="65535" Increment="1" />
+                  <TextBlock x:Name="PortHintText" Classes="hint" TextWrapping="Wrap" />
+                </StackPanel>
+              </Border>
 
-              <!-- Язык интерфейса. Решение дирижёра: язык применяется при СЛЕДУЮЩЕМ запуске панели
-                   (пересобирать окна и меню на ходу — отдельная работа), и человеку об этом сказано
-                   словами, а не умолчанием. -->
-              <TextBlock x:Name="LanguageLabel" Margin="0,4,0,0" />
-              <ComboBox x:Name="LanguageBox" Width="260" HorizontalAlignment="Left"
-                AutomationProperties.LabeledBy="{Binding #LanguageLabel}" />
-              <TextBlock x:Name="LanguageExplainText" TextWrapping="Wrap" />
-              <TextBlock x:Name="LanguageHintText" Classes="hint" TextWrapping="Wrap" />
+              <!-- ГРУППА «Вид и язык»: тема применяется сразу, язык — со следующего запуска. -->
+              <Border Classes="panelCard">
+                <StackPanel Spacing="8">
+                  <TextBlock x:Name="GeneralLookCardTitle" FontWeight="SemiBold" TextWrapping="Wrap" />
 
-              <CheckBox x:Name="AutostartCheck" Margin="0,4,0,0" />
-              <TextBlock x:Name="AutostartNoteText" Classes="hint" Text="" />
+                  <TextBlock x:Name="ThemeLabel" Margin="0,4,0,0" />
+                  <ComboBox x:Name="ThemeBox" Width="260" HorizontalAlignment="Left"
+                    AutomationProperties.LabeledBy="{Binding #ThemeLabel}" />
+                  <TextBlock x:Name="ThemeHintText" Classes="hint" TextWrapping="Wrap" />
+
+                  <!-- Язык интерфейса. Решение дирижёра: язык применяется при СЛЕДУЮЩЕМ запуске панели
+                       (пересобирать окна и меню на ходу — отдельная работа), и человеку об этом сказано
+                       словами, а не умолчанием. -->
+                  <TextBlock x:Name="LanguageLabel" Margin="0,4,0,0" />
+                  <ComboBox x:Name="LanguageBox" Width="260" HorizontalAlignment="Left"
+                    AutomationProperties.LabeledBy="{Binding #LanguageLabel}" />
+                  <TextBlock x:Name="LanguageHintText" Classes="hint" TextWrapping="Wrap" />
+                </StackPanel>
+              </Border>
+
+              <!-- ГРУППА автозапуска: своя карточка, как в макете; заголовок — сама галочка (её слово),
+                   а ниже — строка о том, для какой копии запись и что она делает. -->
+              <Border Classes="panelCard">
+                <StackPanel Spacing="8">
+                  <CheckBox x:Name="AutostartCheck" />
+                  <TextBlock x:Name="AutostartNoteText" Classes="hint" Text="" IsVisible="False" />
+                </StackPanel>
+              </Border>
             </StackPanel>
 
             <!-- Раздел «Резервное копирование» (имя раздела — решение владельца 27.09.2026:
                  прежде он назывался «Копии» и путался с дверью в главном окне). Тексты ставятся
                  кодом из PanelStrings: правило новых экранов — подписи и подсказки живут в одном
                  месте, а не в разметке (AGENTS.md). -->
+            <!-- Раздел «Резервное копирование» (имя раздела — решение владельца 27.09.2026:
+                 прежде он назывался «Копии» и путался с дверью в главном окне). Тексты ставятся
+                 кодом из PanelStrings: правило новых экранов — подписи и подсказки живут в одном
+                 месте, а не в разметке (AGENTS.md).
+
+                 РАСКЛАДКА — КАРТОЧКАМИ-ГРУППАМИ по макету T4 (`02-settings-copies.html`): «Папка
+                 и хранение», ключи в копии и дверь в окно копий — три разные вещи и три карточки. -->
             <StackPanel x:Name="BackupSectionPanel" Spacing="12" IsVisible="False">
               <TextBlock x:Name="BackupSectionTitle" Classes="sectionTitle" />
               <TextBlock x:Name="BackupSectionSubtitleText" Classes="hint" />
 
-              <TextBlock x:Name="BackupFolderLabel" />
-              <TextBox x:Name="BackupFolderBox"
-                AutomationProperties.LabeledBy="{Binding #BackupFolderLabel}" />
-              <TextBlock x:Name="BackupFolderHintText" Classes="hint" />
+              <!-- ГРУППА «Папка и хранение»: куда снимать и сколько копий держать. -->
+              <Border Classes="panelCard">
+                <StackPanel Spacing="8">
+                  <TextBlock x:Name="BackupFolderCardTitle" FontWeight="SemiBold" TextWrapping="Wrap" />
 
-              <!-- Расписание автокопий и предел хранения (v2.2): «каждые N часов» и «хранить N последних».
-                   Обе — НАСТРОЙКИ, поэтому живут здесь, а не в окне копий (решение владельца: настройка —
-                   настройкой, действие — действием). Тексты ставятся кодом из PanelStrings. -->
-              <CheckBox x:Name="BackupScheduleCheck" Margin="0,8,0,0" />
-              <!--
-                ПОДПИСЬ ПЕРЕНОСИТСЯ, А ПОЛЕ ОСТАЁТСЯ НА МЕСТЕ (замечание владельца 27.09.2026:
-                пункт списка разделов не вмещался — колонка разделов стала шире, а карточка уже).
+                  <TextBlock x:Name="BackupFolderLabel" />
+                  <TextBox x:Name="BackupFolderBox"
+                    AutomationProperties.LabeledBy="{Binding #BackupFolderLabel}" />
+                  <TextBlock x:Name="BackupFolderHintText" Classes="hint" />
 
-                ⚠️ Прежде это была горизонтальная панель: подпись «Периодичность, часов:» и поле
-                в 140 точек стояли в строку и на минимальной ширине окна УХОДИЛИ ПОД ПОЛОСУ
-                прокрутки. Горизонтальная панель детей не переносит вовсе — она их выпускает
-                за свою ширину. Сетка `*,12,Auto` делает то, что нужно: подпись занимает
-                остаток и переносится, а поле стоит у правого края и не съезжает.
-              -->
-              <Grid ColumnDefinitions="*,12,Auto">
-                <TextBlock x:Name="BackupEveryLabel" Grid.Column="0" TextWrapping="Wrap"
-                           VerticalAlignment="Center" />
-                <NumericUpDown x:Name="BackupEveryBox" Grid.Column="2" Width="140"
-                  AutomationProperties.LabeledBy="{Binding #BackupEveryLabel}"
-                               Minimum="1" Maximum="168" Increment="1" />
-              </Grid>
-              <Grid ColumnDefinitions="*,12,Auto">
-                <TextBlock x:Name="BackupKeepLabel" Grid.Column="0" TextWrapping="Wrap"
-                           VerticalAlignment="Center" />
-                <NumericUpDown x:Name="BackupKeepBox" Grid.Column="2" Width="140"
-                  AutomationProperties.LabeledBy="{Binding #BackupKeepLabel}"
-                               Minimum="1" Maximum="20" Increment="1" />
-              </Grid>
-              <TextBlock x:Name="BackupScheduleNoteText" Classes="hint" />
-              <TextBlock x:Name="BackupKeepNoteText" Classes="hint" />
+                  <!-- ⏹ РАСПИСАНИЕ АВТОКОПИЙ И «КАЖДЫЕ N ЧАСОВ» УБРАНЫ ИЗ РАЗДЕЛА (k4=B, t51): раздел «Резервное
+                       копирование» по решению k4 — про папку, «хранить N последних», права на ключи и дверь
+                       в окно копий. Значения расписания остаются в файле и проходят через «Сохранить»
+                       НЕТРОНУТЫМИ (PendingSettings начинает с полной копии), а расписание живёт в домене копий. -->
+                  <Grid ColumnDefinitions="*,12,Auto">
+                    <TextBlock x:Name="BackupKeepLabel" Grid.Column="0" TextWrapping="Wrap"
+                               VerticalAlignment="Center" />
+                    <NumericUpDown x:Name="BackupKeepBox" Grid.Column="2" Width="140"
+                      AutomationProperties.LabeledBy="{Binding #BackupKeepLabel}"
+                                   Minimum="1" Maximum="20" Increment="1" />
+                  </Grid>
 
-              <!-- Правда о копии на ходу: сервер и агент ради копии не прерываются (решение владельца
-                   26.09.2026), поэтому целостную копию снимают вручную, когда работа не идёт. Сказано
-                   там, где человек ВКЛЮЧАЕТ расписание. -->
-              <TextBlock x:Name="BackupLiveNoteText" Classes="hint" />
+                  <TextBlock x:Name="BackupKeepNoteText" Classes="hint" />
 
-              <!-- Состав копии: ключи. Значение одно на всю панель — оно живёт в файле настроек,
-                   и то же самое показывает окно копий. Тексты ставятся кодом из PanelStrings. -->
-              <TextBlock x:Name="KeysSectionTitle" FontWeight="SemiBold" Margin="0,8,0,0" />
-              <CheckBox x:Name="BackupKeysCheck" />
-              <TextBlock x:Name="BackupKeysWarningText" Classes="hint" />
-              <TextBlock x:Name="BackupKeysDirsLabel" />
-              <TextBox x:Name="BackupKeysDirsBox" AcceptsReturn="True" Height="70" TextWrapping="Wrap"
-                AutomationProperties.LabeledBy="{Binding #BackupKeysDirsLabel}" />
-              <TextBlock x:Name="BackupKeysDirsHint" Classes="hint" />
+                  <!-- РЕЖИМ ОБЪЁМА ПЕРЕЕХАЛ СЮДА (t82): в окне копий его больше нет, а это
+                       продуктовая настройка — ей место в «Копиях». Свой фильтр — тот же режим,
+                       лишние имена хранятся в файле настроек. -->
+                  <TextBlock x:Name="BackupScopeLabel" />
+                  <ComboBox x:Name="BackupScopeBox" Width="260" HorizontalAlignment="Left"
+                            AutomationProperties.LabeledBy="{Binding #BackupScopeLabel}" />
+                  <TextBlock x:Name="BackupScopeHintText" Classes="hint" TextWrapping="Wrap" />
+                  <TextBlock x:Name="BackupScopeExtraLabel" Margin="0,4,0,0" />
+                  <TextBox x:Name="BackupScopeExtraBox" AcceptsReturn="True" Height="60"
+                           AutomationProperties.LabeledBy="{Binding #BackupScopeExtraLabel}"
+                           TextWrapping="Wrap" />
+                  <TextBlock x:Name="BackupScopeExtraHint" Classes="hint" TextWrapping="Wrap" />
+                </StackPanel>
+              </Border>
 
-              <!--
-                ⚠️ «Копии для передачи» ЗДЕСЬ БОЛЬШЕ НЕТ, и это не забывчивость. Решение владельца
-                27.09.2026 (п. 11 `docs\DESIGN.md`): *«функция по созданию копии и передачи
-                кому-либо смешалась с настройками резервных копий, хотя это просто отдельная фича»*.
-                Передача стала РАЗОВЫМ действием на одну копию: галочка живёт в окне копий и снимается
-                сама после копии, а настройки о ней не знают вовсе — иначе её унаследовали бы ночные
-                копии. Мёртвое поле `backupShareable` в файле осталось только ради чтения прежних
-                файлов (`Settings\PanelSettings.cs`).
-              -->
+              <!-- ГРУППА «Ключи в копии»: своя карточка — это разрешение на данные человека.
+                   Значение одно на всю панель — оно живёт в файле настроек, и то же самое показывает
+                   окно копий. Тексты ставятся кодом из PanelStrings. -->
+              <Border Classes="panelCard">
+                <StackPanel Spacing="8">
+                  <TextBlock x:Name="KeysSectionTitle" FontWeight="SemiBold" TextWrapping="Wrap" />
+                  <CheckBox x:Name="BackupKeysCheck" />
+                  <TextBlock x:Name="BackupKeysWarningText" Classes="hint" />
+                </StackPanel>
+              </Border>
+
+              <!-- ⏹ КАРТОЧКИ «ОКНО КОПИЙ» ЗДЕСЬ БОЛЬШЕ НЕТ (t17, круг 11, решение владельца 29.11.2026:
+                   «выглядит очень нелепо как отдельный пункт в настройках»; утверждённый вариант А —
+                   `_team\redesign\settings\02-settings-copies.html`).
+
+                   ВХОД В ОКНО КОПИЙ ОСТАЛСЯ ОДИН: кнопка «Резервное копирование…» в главном окне
+                   (App: `MainWindow.BackupsRequested → PanelShell.OpenBackups`); окно в панели ОДНО —
+                   свой слот `_backups` в `PanelShell`, второго экземпляра никто не заводит. Раздел
+                   настроек теперь про НАСТРОЙКИ, а не про двери к действиям.
+
+                   «Копии для передачи» тут не было и раньше: передача — РАЗОВОЕ действие на одну
+                   копию (решение владельца 27.09.2026, п. 11), и живёт оно в окне копий; мёртвое
+                   поле `backupShareable` в файле осталось только ради чтения прежних файлов. -->
             </StackPanel>
 
+            <!-- РАЗДЕЛ «БАЛАНС И ТАРИФ» — КАРТОЧКАМИ-ГРУППАМИ по макету T4
+                 (`03-settings-balance.html`): агент, предупреждение о балансе и пики — три карточки. -->
             <StackPanel x:Name="BalanceSectionPanel" Spacing="12" IsVisible="False">
               <TextBlock x:Name="BalanceSectionTitle" Classes="sectionTitle" />
               <TextBlock x:Name="BalanceSectionSubtitleText" Classes="hint" />
 
-              <TextBlock x:Name="ActiveAgentLabel" />
-              <ComboBox x:Name="AgentBox" Width="260" HorizontalAlignment="Left"
-                AutomationProperties.LabeledBy="{Binding #ActiveAgentLabel}" />
-              <TextBlock x:Name="AgentNoteText" Classes="hint" Text="" />
+              <!-- ГРУППА «Агент»: кем панель следит за балансом и пиками. -->
+              <Border Classes="panelCard">
+                <StackPanel Spacing="8">
+                  <TextBlock x:Name="AgentCardTitle" FontWeight="SemiBold" TextWrapping="Wrap" />
+                  <TextBlock x:Name="ActiveAgentLabel" />
+                  <ComboBox x:Name="AgentBox" Width="260" HorizontalAlignment="Left"
+                    AutomationProperties.LabeledBy="{Binding #ActiveAgentLabel}" />
+                  <TextBlock x:Name="AgentNoteText" Classes="hint" Text="" />
+                </StackPanel>
+              </Border>
 
-              <CheckBox x:Name="BalanceAutoCheck" Margin="0,4,0,0" />
-              <Grid ColumnDefinitions="*,12,Auto">
-                <TextBlock x:Name="BalancePeriodLabel" Grid.Column="0" TextWrapping="Wrap"
-                           VerticalAlignment="Center" />
-                <NumericUpDown x:Name="RefreshMinutesBox" Grid.Column="2" Width="140"
-                  AutomationProperties.LabeledBy="{Binding #BalancePeriodLabel}"
-                               Minimum="1" Maximum="1440" Increment="1" />
-              </Grid>
+              <!-- ГРУППА «Предупреждение о балансе»: галочка и порог — одна вещь, одна карточка.
+                   ⏹ АВТО-ОБНОВЛЕНИЕ БАЛАНСА И НАПОМИНАНИЕ О ПИКЕ УБРАНЫ ИЗ РАЗДЕЛА (k4=B, t51): по решению
+                   k4 здесь ровно ПОРОГ предупреждения и ВЫБРАННЫЙ АГЕНТ. Значения автообновления, периода
+                   и напоминания остаются в файле и проходят через «Сохранить» НЕТРОНУТЫМИ. -->
+              <Border Classes="panelCard">
+                <StackPanel Spacing="8">
+                  <TextBlock x:Name="BalanceWarnCardTitle" FontWeight="SemiBold" TextWrapping="Wrap" />
+                  <CheckBox x:Name="BalanceWarnCheck" />
+                  <Grid ColumnDefinitions="*,12,Auto">
+                    <TextBlock x:Name="BalanceThresholdLabel" Grid.Column="0" TextWrapping="Wrap"
+                               VerticalAlignment="Center" />
+                    <NumericUpDown x:Name="ThresholdBox" Grid.Column="2" Width="140"
+                      AutomationProperties.LabeledBy="{Binding #BalanceThresholdLabel}"
+                                   Minimum="0" Maximum="1000000" Increment="1" />
+                  </Grid>
+                </StackPanel>
+              </Border>
 
-              <CheckBox x:Name="BalanceWarnCheck" Margin="0,4,0,0" />
-              <Grid ColumnDefinitions="*,12,Auto">
-                <TextBlock x:Name="BalanceThresholdLabel" Grid.Column="0" TextWrapping="Wrap"
-                           VerticalAlignment="Center" />
-                <NumericUpDown x:Name="ThresholdBox" Grid.Column="2" Width="140"
-                  AutomationProperties.LabeledBy="{Binding #BalanceThresholdLabel}"
-                               Minimum="0" Maximum="1000000" Increment="1" />
-              </Grid>
-
-              <Grid ColumnDefinitions="*,12,Auto" Margin="0,4,0,0">
-                <TextBlock x:Name="PeakNotifyLabel" Grid.Column="0" TextWrapping="Wrap"
-                           VerticalAlignment="Center" />
-                <NumericUpDown x:Name="PeakNotifyBox" Grid.Column="2" Width="140"
-                  AutomationProperties.LabeledBy="{Binding #PeakNotifyLabel}"
-                               Minimum="0" Maximum="1440" Increment="5" />
-              </Grid>
-              <TextBlock x:Name="PeakNotifyNoteText" Classes="hint" Text="" />
-
-              <!--
-                ⚠️ ЗДЕСЬ БОЛЬШЕ НЕТ НИ РАСПИСАНИЯ ПИКОВ, НИ ТАБЛИЦЫ ЦЕН — и это не потеря,
-                а исполнение решения владельца 28.09.2026: *«мы так и не убрали в пункте „настройки“
-                обновление и пики — информацию о пиках и ценах. Для этого у нас отдельное окно,
-                вызываемое в главной панели»*.
-
-                Прежде раздел повторял собой окно «Пики и тарифы» целиком: строка состояния,
-                семь дней расписания и таблица «Стоимость». Один и тот же ответ на вопрос «сколько
-                стоит и когда дешевле» жил в двух окнах, и это читалось как два разных ответа.
-                Теперь ответ ОДИН и живёт в своём окне; здесь остались только НАСТРОЙКИ — каким
-                агентом панель следит за балансом и когда предупреждать.
-              -->
-              <TextBlock x:Name="PeakWhereNoteText" Classes="hint" TextWrapping="Wrap" />
+              <!-- КАРТОЧКИ ПРО ПИКИ ЗДЕСЬ БОЛЬШЕ НЕТ (t76): живая приёмка владельца
+                   убрала её целиком. Расписание и цены живут в окне «Пики и тарифы»,
+                   дверь в него остаётся в главной панели. -->
             </StackPanel>
 
-            <StackPanel x:Name="ServerSectionPanel" Spacing="12" IsVisible="False">
+                        <StackPanel x:Name="ServerSectionPanel" Spacing="12" IsVisible="False">
               <TextBlock x:Name="ServerSectionTitle" Classes="sectionTitle" />
 
               <!--
@@ -287,9 +315,106 @@
                 имя блока, метка состояния со словом внутри, подробность и действие строки.
                 В разметке ни одного числа и ни одной подписи: и то и другое приходит из словаря.
               -->
-              <StackPanel x:Name="EnvironmentPanel" Spacing="16" />
+              <!--
+                ЗНАЧЕНИЯ СЕРВЕРА — ТОЛЬКО ЧТЕНИЕ И ТОЛЬКО ТЕКСТОМ (слово владельца 22:47:10:
+                «версия тоже не корректно показывать как в строке ввода»). Ни одного TextBox:
+                это не настройка, а факт, и поле ввода обещало бы правку.
 
-              <Button x:Name="CheckEnvironmentButton" HorizontalAlignment="Left" />
+                ⚠️ Факты берутся у ДВЕРИ СЕРВЕРА (<c>ServerDetails</c>), а не собираются здесь:
+                версия, путь, здоровье и проверенный набор — один ответ домена.
+              -->
+              <!--
+                ТРИ КАРТОЧКИ-ГРУППЫ ПО МАКЕТУ settings/04-server (t41): «Что найдено на этой
+                машине» с фактами и отчётом окружения, «Проверки» с двумя действиями и
+                «Умения панели…». Прежде отчёт лежал отдельной карточкой старого класса card,
+                и раздел читался одной сплошной простынёй (приёмка T22: 37,38 % / 56,46 %).
+
+                ⚠️ Видимость раздела по-прежнему задаёт КОД: `ServerSectionPanel.IsVisible`.
+              -->
+              <Border Classes="panelCard">
+                <StackPanel Spacing="4">
+                  <TextBlock x:Name="ServerFoundTitleText" FontWeight="SemiBold"
+                             FontSize="{DynamicResource PanelBodySize}" TextWrapping="Wrap" />
+                  <TextBlock x:Name="ServerFoundSubtitleText" Classes="hint" TextWrapping="Wrap" />
+
+                  <!--
+                    Факты сервера остаются в разметке и в коде, но глазами их показывает
+                    ОТЧЁТ ниже (DSH · версия, DSH_HOME · путь): второй такой же список над ним
+                    был дублем и вытеснял из кадра «Проверки» и «Умения» (t41).
+                  -->
+                  <StackPanel x:Name="ServerFactsPanel" Spacing="4" Margin="0,4,0,0" IsVisible="False">
+                    <TextBlock x:Name="ServerVersionLabel" Classes="hint" />
+                    <TextBlock x:Name="ServerVersionText" TextWrapping="Wrap" />
+                    <TextBlock x:Name="ServerPathLabel" Classes="hint" Margin="0,4,0,0" />
+                    <TextBlock x:Name="ServerPathText" TextWrapping="Wrap" FontFamily="Consolas,Menlo,monospace" />
+                    <TextBlock x:Name="ServerHealthLabel" Classes="hint" Margin="0,4,0,0" />
+                    <TextBlock x:Name="ServerHealthText" TextWrapping="Wrap" />
+                    <TextBlock x:Name="ServerSetLabel" Classes="hint" Margin="0,4,0,0" />
+                    <TextBlock x:Name="ServerSetText" TextWrapping="Wrap" />
+                  </StackPanel>
+
+                  <StackPanel x:Name="EnvironmentPanel" Spacing="0" />
+                </StackPanel>
+              </Border>
+
+              <Border Classes="panelCard">
+                <StackPanel Spacing="8">
+                  <TextBlock x:Name="ServerChecksTitle" FontWeight="SemiBold" TextWrapping="Wrap" />
+                  <!-- КОЛОНКА ДЕЙСТВИЯ — ФИКСИРОВАННЫЕ 208 px (t17, макет `04-settings-server.html`,
+                       класс `prow__ctl` с модификатором `act`): 208 — ширина самой широкой кнопки окна («Проверить окружение»,
+                       замер дизайнера 197,6 px при 14 px Segoe UI). Кнопки вправо, без переноса —
+                       правые края всех строк карточки сходятся в одну линию. -->
+                  <Grid ColumnDefinitions="*,208" ColumnSpacing="12">
+                    <StackPanel Spacing="4">
+                      <TextBlock x:Name="CheckEnvironmentLabel" FontWeight="SemiBold" TextWrapping="Wrap" />
+                      <TextBlock x:Name="ServerEnvResultText" Classes="hint" TextWrapping="Wrap" IsVisible="False" />
+                    </StackPanel>
+                    <Button x:Name="CheckEnvironmentButton" Grid.Column="1"
+                            HorizontalAlignment="Right" VerticalAlignment="Center" />
+                  </Grid>
+
+                  <!-- ПОЧИНКА — ПЕРВОЙ СТРОКОЙ (t17, макет `17-settings-server-repair.html`: там
+                       «Переустановить» стоит ВЫШЕ «Открыть папку установки»). Кнопка видна только
+                       при повреждённом движке; рядом с «Открыть» она в колонку 208 px не помещается —
+                       две кнопки в одной строке сломали бы линию правых краёв.
+                       Заголовок и подсказку строки ставит код (`SrvEngineRepairButton` и строка
+                       подсказки починки) — своих слов у строки нет. -->
+                  <StackPanel x:Name="ServerRepairRow" IsVisible="False">
+                    <Grid ColumnDefinitions="*,208" ColumnSpacing="12">
+                      <StackPanel Spacing="4">
+                        <TextBlock x:Name="ServerRepairLabel" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <TextBlock x:Name="ServerRepairHint" Classes="hint" TextWrapping="Wrap" />
+                      </StackPanel>
+                      <Button x:Name="ServerRepairButton" Grid.Column="1" Classes="accent"
+                              HorizontalAlignment="Right" VerticalAlignment="Center"
+                              AutomationProperties.LabeledBy="{Binding #ServerRepairLabel}" />
+                    </Grid>
+                  </StackPanel>
+
+                  <Grid ColumnDefinitions="*,208" ColumnSpacing="12">
+                    <StackPanel Spacing="4">
+                      <TextBlock x:Name="ServerInstallFolderLabel" FontWeight="SemiBold" TextWrapping="Wrap" />
+                      <TextBlock x:Name="ServerInstallFolderHint" Classes="hint" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <Button x:Name="ServerInstallFolderButton" Grid.Column="1"
+                            HorizontalAlignment="Right" VerticalAlignment="Center"
+                            AutomationProperties.LabeledBy="{Binding #ServerInstallFolderLabel}" />
+                  </Grid>
+                </StackPanel>
+              </Border>
+
+              <Border Classes="panelCard">
+                <StackPanel Spacing="8">
+                  <TextBlock x:Name="SkillsTitleText" FontWeight="SemiBold" TextWrapping="Wrap" />
+                  <TextBlock x:Name="SkillsSubtitleText" Classes="hint" TextWrapping="Wrap" />
+                  <StackPanel x:Name="SkillsPanel" Spacing="4" />
+                  <TextBlock x:Name="SkillsTotalText" FontWeight="SemiBold" TextWrapping="Wrap" />
+                  <WrapPanel Orientation="Horizontal">
+                    <Button x:Name="SkillsCheckButton" Margin="0,0,8,0" />
+                    <TextBlock x:Name="SkillsResultText" Classes="hint" VerticalAlignment="Center" TextWrapping="Wrap" />
+                  </WrapPanel>
+                </StackPanel>
+              </Border>
             </StackPanel>
 
             <!--
@@ -310,7 +435,7 @@
               в два, и замечание вернулось бы. Что ряд действительно влезает — меряет проверка
               (`SettingsUpdateSectionTests`), а не глаз.
             -->
-            <StackPanel x:Name="UpdateSectionPanel" Spacing="12" IsVisible="False">
+                        <StackPanel x:Name="UpdateSectionPanel" Spacing="12" IsVisible="False">
               <TextBlock x:Name="UpdateSectionTitle" Classes="sectionTitle" />
               <TextBlock x:Name="UpdateSectionSubtitleText" Classes="hint" />
 
@@ -324,7 +449,7 @@
                 стиль, и он не трогается. Здесь карточки нужны по существу: у раздела ТРИ разных
                 ответа (что стоит и что на GitHub · что можно сделать · что нового).
               -->
-              <Border Classes="card">
+              <Border Classes="panelCard">
                 <StackPanel Spacing="8">
                   <!-- РЕШЕНИЕ — ПЕРВОЙ СТРОКОЙ, версии и дата — под ним. Тон строки решения — тот же
                        язык, что у строк состояния в меню значка. -->
@@ -342,7 +467,7 @@
                 </StackPanel>
               </Border>
 
-              <Border Classes="card">
+              <Border Classes="panelCard">
                 <StackPanel Spacing="8">
                   <!-- Ряд действий: проверить, открыть страницу выпуска, пропустить версию, скачать
                        и подготовить. Все четыре — в ОДНОМ ряду, как и просил владелец. -->
@@ -384,14 +509,14 @@
                 на неё, дальше — на кнопку замены. Кольцо фокуса карточки объявлено стилем
                 в `App.axaml` (тенью: толщина рамки меняла бы размер и раскладку).
               -->
-              <Border Classes="card" IsVisible="False" x:Name="UpdateReplaceCard" Focusable="True">
+              <Border Classes="panelCard" IsVisible="False" x:Name="UpdateReplaceCard" Focusable="True">
                 <StackPanel Spacing="8">
                   <TextBlock x:Name="UpdatePreparedText" TextWrapping="Wrap" />
                   <Button x:Name="UpdateReplaceButton" Classes="accent" HorizontalAlignment="Left" />
                 </StackPanel>
               </Border>
 
-              <Border Classes="card">
+              <Border Classes="panelCard">
                 <StackPanel Spacing="8">
                   <!-- Заметки к выпуску: своё поле с прокруткой и ПОСТОЯННОЙ высотой — то же решение,
                        что было в окне, и по той же причине (замечание владельца: кнопки не должны
@@ -428,7 +553,7 @@
                 открывает подтверждение. Галочек и «запомнить выбор» здесь нет: непроверенная
                 версия ставится РАЗОВО (решение владельца `f09da5d`).
               -->
-              <Border Classes="card">
+              <Border Classes="panelCard">
                 <StackPanel Spacing="8">
                   <TextBlock x:Name="EngineBlockTitle" FontWeight="SemiBold" TextWrapping="Wrap" />
 
@@ -503,132 +628,90 @@
               из кода, а на кадр (съёмка `settings-phone`) адрес попадает только в виде, который
               даёт правило выбора, и он там маскируется проверкой кадра.
             -->
-            <StackPanel x:Name="PhoneSectionPanel" Spacing="12" IsVisible="False">
+                        <StackPanel x:Name="PhoneSectionPanel" Spacing="8" IsVisible="False">
               <TextBlock x:Name="PhoneSectionTitle" Classes="sectionTitle" />
-              <TextBlock x:Name="PhoneSectionSubtitleText" Classes="hint" />
-              <!--
-                СЛОВА-ОГРАНИЧИТЕЛЬ (решение владельца 17.10.2026; формулировка 2.5.0, t22/t23):
-                своя сеть · вход по коду и QR · список сессий, лента, вопросы, задачи, очередь ·
-                наружу не выходит · трафик по HTTP без шифрования. Одна строка из словаря — та же,
-                что на странице телефона.
-              -->
-              <TextBlock x:Name="PhoneLimitsText" Classes="hint" TextWrapping="Wrap" />
 
-              <!-- КАРТОЧКА 1: состояние и рубильник. Решение — первой строкой, как в обновлении. -->
-              <Border Classes="card">
-                <StackPanel Spacing="8">
-                  <TextBlock x:Name="PhoneStatusText" TextWrapping="Wrap" />
+              <!-- КАРТОЧКА 1 — ДОСТУП С ТЕЛЕФОНА (макет 07–11): тумблер, состояние, плашка
+                   брандмауэра и одна кнопка починки. Стоит ПЕРВОЙ — это ответ «пускать ли телефон»,
+                   а уже потом «чем подключиться». -->
+              <Border Classes="panelCard">
+                <StackPanel Spacing="4">
+                  <TextBlock x:Name="PhoneAccessTitleText" FontWeight="SemiBold" TextWrapping="Wrap" />
+                  <CheckBox x:Name="PhoneAllowedCheck" FlowDirection="RightToLeft"
+                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" />
+                  <TextBlock x:Name="PhoneStatusText" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap" />
+                  <TextBlock x:Name="PhoneReasonText" TextWrapping="Wrap" IsVisible="False" />
+                  <TextBlock x:Name="PhoneGateStateText" Classes="hint" TextWrapping="Wrap"
+                             IsVisible="False" />
+                  <Border x:Name="FirewallBrokenPlate" Classes="warnPlate" IsVisible="False">
+                    <TextBlock x:Name="FirewallBrokenPlateText" TextWrapping="Wrap" />
+                  </Border>
+                  <Button x:Name="PhoneOpenButton" Classes="accent" HorizontalAlignment="Left"
+                          IsVisible="False" />
+                  <TextBlock x:Name="PhoneBeforeText" Classes="hint" TextWrapping="Wrap"
+                             IsVisible="False" />
+                  <TextBlock x:Name="PhoneAfterText" Classes="hint" TextWrapping="Wrap"
+                             IsVisible="False" />
                   <TextBlock x:Name="PhoneConsentText" Classes="hint" TextWrapping="Wrap" />
-                  <CheckBox x:Name="PhoneAllowedCheck" />
-                  <TextBlock x:Name="PhoneRightNoteText" Classes="hint" TextWrapping="Wrap" />
                 </StackPanel>
               </Border>
 
-              <!--
-                КАРТОЧКА 2: адрес для телефона и QR. Один подходящий — крупно и словами «этот адрес
-                видит телефон»; несколько — ВСЕ и выбор человеком (гадать нельзя, решение владельца);
-                ни одного — словами. Рядом — QR С ТЕМ ЖЕ АДРЕСОМ, когда адрес есть, и слова о том,
-                что ШЕСТЬ ЦИФР человек вводит руками (решение владельца 10.10.2026: в QR цифр нет —
-                в ссылке они осели бы в истории и буфере телефона).
-
-                ⚠️ QR КОДИРУЕТ РОВНО ТУ СТРОКУ, ЧТО ПОКАЗАНА СТРОКОЙ ВЫШЕ В ЭТОЙ ЖЕ КАРТОЧКЕ,
-                и берётся она из ОДНОЙ переменной. Отсюда и правило маски: в прогоне съёмки
-                (ключ `settings-phone`) адрес замаскирован (`Program.MaskAddress`), и QR кадра
-                рисуется ИЗ ЭТОЙ — замаскированной — строки (`192.168.0.х`: обычный текст без
-                номера машины, утечь из него нечему), а человеку сказано словами, что код здесь
-                образец. Рисует картинку библиотека (QRCoder), окно её только показывает.
-
-                ⚠️ **Рисует код ДВЕРЬ, и кадру она даётся ТОЛЬКО НА РИСОВАНИЕ**
-                (`Program.BuildShotSettingsWindow`: пустая калитка — ни сопряжения, ни устройств,
-                ни порта). Пропадёт она — пропадёт и код, поэтому это стережёт `PhoneShotFrameTests`
-                на живом пути съёмки, а не на своей сборке окна.
-
-                ⚠️ **КАРТОЧКА СТОИТ ВТОРОЙ, А НЕ ТРЕТЬЕЙ, и это найдено кадром, а не на глаз.**
-                Прежде адрес и QR лежали ПОСЛЕ порта, кода и списка устройств — и на кадре
-                `settings-phone` (окно 1080×900, содержимое прокручивается) карточка целиком
-                оставалась НИЖЕ СГИБА: в README уезжала шапка раздела, а главного — «вот адрес,
-                вот код» — не было видно вовсе. Порядок карточек — это порядок ответов, и первый
-                ответ у человека один: по какому адресу и по какому коду он подключит телефон.
-                Порт и список устройств — подробности, они ниже.
-              -->
-              <Border Classes="card">
+              <!-- КАРТОЧКА 2 — QR-КОД С АДРЕСОМ: QR кодирует ровно ту строку, что стоит рядом;
+                   адрес приходит из кода и в разметке не написан. -->
+              <Border Classes="panelCard">
                 <StackPanel Spacing="8">
-                  <TextBlock x:Name="PhoneAddressTitle" FontWeight="SemiBold" TextWrapping="Wrap" />
-                  <TextBlock x:Name="PhoneAddressText" FontSize="18" FontWeight="SemiBold"
-                             TextWrapping="Wrap" IsVisible="False" />
-                  <ComboBox x:Name="PhoneAddressCombo" Width="280" HorizontalAlignment="Left"
-                    AutomationProperties.LabeledBy="{Binding #PhoneAddressTitle}"
-                            IsVisible="False" />
-                  <TextBlock x:Name="PhoneAddressNoText" Classes="hint" TextWrapping="Wrap"
-                             IsVisible="False" />
+                  <TextBlock x:Name="PhoneQrTitle" FontWeight="SemiBold" TextWrapping="Wrap" />
+                  <Grid ColumnDefinitions="150,*">
+                    <StackPanel Grid.Column="0" Spacing="8">
+                      <Image x:Name="PhoneQrImage" Width="140" Height="140"
+                             HorizontalAlignment="Left" Stretch="Uniform" />
+                    </StackPanel>
 
-                  <TextBlock x:Name="PhoneQrTitle" FontWeight="SemiBold" TextWrapping="Wrap"
-                             Margin="0,4,0,0" />
-                  <!-- Размер задан, чтобы вёрстка не прыгала между «картинка есть» и «картинки нет».
-                       `Uniform` — а не `None`: настоящий QR при 8 точках на модуль бывает и крупнее,
-                       и мельче 200, и вписать его в квадрат 200×200 — работа вёрстки, а не картинки. -->
-                  <Image x:Name="PhoneQrImage" Width="200" Height="200"
-                         HorizontalAlignment="Left" Stretch="Uniform" />
-                  <TextBlock x:Name="PhoneQrNoText" Classes="hint" TextWrapping="Wrap"
-                             IsVisible="False" />
-                  <TextBlock x:Name="PhoneQrNoteText" Classes="hint" TextWrapping="Wrap" />
-
-                  <TextBlock x:Name="PhoneSeenText" Classes="hint" TextWrapping="Wrap" />
-                  <TextBlock x:Name="PhoneAddressNoteText" Classes="hint" TextWrapping="Wrap" />
+                    <StackPanel Grid.Column="1" Spacing="4" Margin="16,0,0,0">
+                      <TextBlock x:Name="PhoneAddressTitle" FontWeight="SemiBold" TextWrapping="Wrap" />
+                      <TextBlock x:Name="PhoneAddressText" FontSize="18" FontWeight="SemiBold"
+                                 TextWrapping="Wrap" IsVisible="False" />
+                      <ComboBox x:Name="PhoneAddressCombo" Width="280" HorizontalAlignment="Left"
+                                AutomationProperties.LabeledBy="{Binding #PhoneAddressTitle}" IsVisible="False" />
+                      <TextBlock x:Name="PhoneAddressNoText" Classes="hint" TextWrapping="Wrap"
+                                 IsVisible="False" />
+                      <TextBlock x:Name="PhoneAddressNoteText" Classes="hint" TextWrapping="Wrap" />
+                      <TextBlock x:Name="PhoneQrNoText" Classes="hint" TextWrapping="Wrap"
+                                 IsVisible="False" />
+                      <TextBlock x:Name="PhoneQrNoteText" Classes="hint" TextWrapping="Wrap" />
+                    </StackPanel>
+                  </Grid>
                 </StackPanel>
               </Border>
 
-              <!--
-                КАРТОЧКА 3: порт, код сопряжения и список подключённых. Код показывается КРУПНО —
-                его диктуют с экрана на телефон, — и словами: что делать и сколько он живёт.
-              -->
-              <Border Classes="card">
-                <StackPanel Spacing="8">
-                  <TextBlock x:Name="PhonePortLabel" />
-                  <NumericUpDown x:Name="PhonePortBox" Width="160" HorizontalAlignment="Left"
-                    AutomationProperties.LabeledBy="{Binding #PhonePortLabel}"
-                                 Minimum="1" Maximum="65535" Increment="1" FormatString="0" />
-                  <TextBlock x:Name="PhoneForbiddenPortsText" Classes="hint" TextWrapping="Wrap" />
-                  <TextBlock x:Name="PhonePortNoteText" Classes="hint" TextWrapping="Wrap" />
-
-                  <Button x:Name="PhoneCodeButton" HorizontalAlignment="Left" />
-                  <TextBlock x:Name="PhoneCodeText"
-                             FontSize="34" FontWeight="Bold" IsVisible="False" TextWrapping="Wrap" />
+              <!-- КАРТОЧКА 3 — КОД ДЛЯ ТЕЛЕФОНА: код справа у «Обновить код», шаги — в подсказке (t68). -->
+              <Border Classes="panelCard">
+                <StackPanel Spacing="4">
+                  <TextBlock x:Name="PhoneCodeTitleText" FontWeight="SemiBold" TextWrapping="Wrap" />
+                  <Grid ColumnDefinitions="*,12,Auto,12,Auto">
+                    <TextBlock x:Name="PhoneStepsText" Grid.Column="0" Classes="hint" TextWrapping="Wrap"
+                               IsVisible="False" VerticalAlignment="Center" />
+                    <TextBlock x:Name="PhoneCodeText" Grid.Column="2" FontSize="34" FontWeight="Bold"
+                               HorizontalAlignment="Right" IsVisible="False" TextWrapping="Wrap"
+                               VerticalAlignment="Center" />
+                    <Button x:Name="PhoneCodeButton" Grid.Column="4" HorizontalAlignment="Right"
+                            VerticalAlignment="Center" />
+                  </Grid>
                   <TextBlock x:Name="PhoneCodeNoteText" Classes="hint" TextWrapping="Wrap"
                              IsVisible="False" />
+                  <TextBlock x:Name="PhoneSeenText" Classes="hint" TextWrapping="Wrap" />
+                </StackPanel>
+              </Border>
 
+              <!-- КАРТОЧКА 4 — ПОДКЛЮЧЁННЫЕ ТЕЛЕФОНЫ: имя, время связи и «Отвязать».
+                   Пустой список говорит словами, что телефон ещё не подключался. -->
+              <Border Classes="panelCard">
+                <StackPanel Spacing="8">
                   <TextBlock x:Name="PhoneDevicesTitle" FontWeight="SemiBold" TextWrapping="Wrap" />
                   <TextBlock x:Name="PhoneDevicesCountText" />
                   <TextBlock x:Name="PhoneDevicesEmptyText" Classes="hint" TextWrapping="Wrap" />
                   <StackPanel x:Name="PhoneDevicesPanel" Spacing="8" />
-                </StackPanel>
-              </Border>
-
-              <!--
-                КАРТОЧКА 4: ПРАВИЛО БРАНДМАУЭРА (этап F4, кусок 1). Последней — и это порядок
-                ответов, а не остаток: «дотянется ли телефон» решают адрес и код (карточка 2),
-                а пропустит ли Windows входящее — уже подробность того же ответа.
-
-                ⚠️ ЧТО ЗДЕСЬ ГОВОРИТСЯ ЧЕЛОВЕКУ ДО И ПОСЛЕ (решение владельца 11.10.2026:
-                «слова ДО и одна строка ПОСЛЕ»). Слова ДО стоят на экране ПОСТОЯННО, пока действие
-                возможно (`FirewallBeforeText`): что именно изменится на машине и что Windows
-                спросит подтверждение. Строка ПОСЛЕ (`FirewallResultText`) появляется по нажатию
-                и говорит одно: сделано · не сделано · подтверждение не получено.
-
-                ⚠️ НИЧЕГО НЕ ПРОИСХОДИТ БЕЗ ЩЕЛЧКА: ни при открытии калитки, ни при старте панели,
-                и у прогона проверки двери здесь нет вовсе (`FirewallNoDoor`) — правило брандмауэра
-                ставится ТОЛЬКО кнопкой человека.
-              -->
-              <Border Classes="card">
-                <StackPanel Spacing="8">
-                  <TextBlock x:Name="FirewallTitleText" FontWeight="SemiBold" TextWrapping="Wrap" />
-                  <TextBlock x:Name="FirewallStateText" TextWrapping="Wrap" />
-                  <TextBlock x:Name="FirewallNoteText" Classes="hint" TextWrapping="Wrap" />
-                  <TextBlock x:Name="FirewallBeforeText" Classes="hint" TextWrapping="Wrap"
-                             IsVisible="False" />
-                  <Button x:Name="FirewallButton" HorizontalAlignment="Left" />
-                  <TextBlock x:Name="FirewallResultText" Classes="hint" TextWrapping="Wrap"
-                             IsVisible="False" />
+                  <TextBlock x:Name="PhoneDevicesNoteText" Classes="hint" TextWrapping="Wrap" />
                 </StackPanel>
               </Border>
             </StackPanel>
@@ -652,14 +735,14 @@
               ⚠️ ССЫЛКИ — только живые: `ProductLinks.ShouldShow` решает, есть ли строка; пустая
               ссылка = «возможности нет», кнопки в никуда в продукте не бывает.
             -->
-            <StackPanel x:Name="AboutSectionPanel" Spacing="12" IsVisible="False">
+                        <StackPanel x:Name="AboutSectionPanel" Spacing="12" IsVisible="False">
               <TextBlock x:Name="AboutSectionTitle" Classes="sectionTitle" />
 
               <!-- Версия — ЧИСЛОВОЙ частью и крупно: это первый ответ, за которым сюда приходят. -->
               <TextBlock x:Name="AboutVersionText" FontSize="18" FontWeight="SemiBold"
                          TextWrapping="Wrap" />
 
-              <Border Classes="card">
+              <Border Classes="panelCard">
                 <StackPanel Spacing="8">
                   <TextBlock x:Name="AboutPurposeHeadingText" FontWeight="SemiBold"
                              TextWrapping="Wrap" />
@@ -667,7 +750,7 @@
                 </StackPanel>
               </Border>
 
-              <Border Classes="card">
+              <Border Classes="panelCard">
                 <StackPanel Spacing="8">
                   <TextBlock x:Name="AboutLinksHeadingText" FontWeight="SemiBold"
                              TextWrapping="Wrap" />
@@ -683,7 +766,7 @@
                 </StackPanel>
               </Border>
 
-              <Border Classes="card">
+              <Border Classes="panelCard">
                 <StackPanel x:Name="AboutIssuePanel" Spacing="8">
                   <TextBlock x:Name="AboutIssueHeadingText" FontWeight="SemiBold"
                              TextWrapping="Wrap" />
@@ -692,7 +775,10 @@
                 </StackPanel>
               </Border>
 
-              <TextBlock x:Name="AboutLicenseText" TextWrapping="Wrap" />
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <TextBlock x:Name="AboutLicenseText" TextWrapping="Wrap" VerticalAlignment="Center" />
+                <Button x:Name="AboutLicenseDoorButton" VerticalAlignment="Center" Classes="smallDoor" />
+              </StackPanel>
               <TextBlock x:Name="AboutCopyrightText" Classes="hint" TextWrapping="Wrap" />
             </StackPanel>
 
@@ -709,9 +795,10 @@
          ⚠️ И ДВЕРИ «О ПРОГРАММЕ» ЗДЕСЬ БОЛЬШЕ НЕТ (u14, 2.4.0): она тоже стала РАЗДЕЛОМ списка
          (седьмым, последним) — решение владельца 27.09.2026 исполнено до конца, отдельного окна
          «О программе» в панели не осталось. Проверки: `AboutDoorTests`, `AboutSectionTests`. -->
-    <Grid Grid.Row="4" ColumnDefinitions="Auto,16,*">
+    <Grid Grid.Row="4" ColumnDefinitions="Auto,8,Auto,16,*">
       <Button x:Name="SaveButton" Grid.Column="0" />
-      <TextBlock x:Name="StatusText" Grid.Column="2" Text="" VerticalAlignment="Center"
+      <Button x:Name="CloseButton" Grid.Column="2" />
+      <TextBlock x:Name="StatusText" Grid.Column="4" Text="" VerticalAlignment="Center"
                  Opacity="0.75" TextWrapping="Wrap" />
     </Grid>
   </Grid>

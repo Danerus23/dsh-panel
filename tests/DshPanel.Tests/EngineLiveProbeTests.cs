@@ -208,30 +208,43 @@ public sealed class EngineLiveProbeTests
     }
 
     /// <summary>
-    /// ЛИНИЯ 0.2.x: СЕМЬ СНЯТЫХ С НАДОБНОСТИ ИМЁН НЕ ОБЪЯВЛЯЮТСЯ — И ЭТО НЕ ПРОВАЛ.
+    /// ЛИНИЯ 0.3.x: ОДИННАДЦАТЬ СНЯТЫХ С НАДОБНОСТИ ИМЁН НЕ ОБЪЯВЛЯЮТСЯ — И ЭТО НЕ ПРОВАЛ.
     ///
-    /// Подложный движок объявляет 77 нужных имён и 67 знакомых новых — ровно как настоящий
-    /// `0.2.1-rc.2` (замер 18.10.2026). Проба обязана пройти, признав 77 из 77 нужных, а потерю
-    /// семи назвать СТРОКОЙ, а не приговором: панель эти семь имён живьём не зовёт.
+    /// Подложный движок объявляет 73 нужных имени и 255 знакомых новых (196 новых + 59 старых) —
+    /// ровно как настоящий `0.3.0-rc.4` (замер 19.12.2026). Проба обязана пройти, признав 73 из 73
+    /// нужных, а потерю одиннадцати назвать СТРОКОЙ, а не приговором: панель эти имена живьём не зовёт.
     /// </summary>
     [Fact]
     public void Проба_принимает_движок_без_снятых_с_надобности_имён()
     {
         var declared = EngineRpcSurface.Required.Select(m => m.Endpoint)
-            .Concat(EngineRpcSurface.KnownAdded)
+            .Concat(EngineRpcSurface.KnownAddedOnCurrent)
+            .Concat(EngineRpcSurface.KnownAddedOnKnown.Where(name =>
+                !EngineRpcSurface.KnownAddedLostOnCurrent.Contains(name, StringComparer.Ordinal)))
             .ToList();
 
-        var (result, _) = ProbeAgainst("line02", "9.9.9-line02", declared);
+        Assert.Equal(EngineRpcSurface.CurrentOnDeclaredCount, declared.Count);
+        Assert.Equal(328, declared.Count);
+
+        var (result, _) = ProbeAgainst("line03", "9.9.9-line03", declared);
 
         Assert.True(result.Ok, string.Join(" | ", result.Lines));
         Assert.Equal(EngineRpcSurface.RequiredTotal, result.Total);
         Assert.Equal(EngineRpcSurface.RequiredTotal, result.Recognised);
+        Assert.Equal(73, result.Total);
 
         // Потеря названа числом и словом «снятые с надобности» — человек видит, что это не поломка.
         Assert.Contains(
             result.Lines,
             line => line.Contains(
                 $"снятые с надобности имена, которых движок больше не объявляет: {EngineRpcSurface.Retired.Count} из {EngineRpcSurface.Retired.Count}",
+                StringComparison.Ordinal));
+
+        // И знакомые новые сосчитаны честно: 255 из 263, восемь старых не объявлены.
+        Assert.Contains(
+            result.Lines,
+            line => line.Contains(
+                $"знакомых новых у движка: {EngineRpcSurface.CurrentKnownAddedPresent} из {EngineRpcSurface.KnownAddedCount}; из восьми знакомых новых 0.2.x эта версия не объявляет: {EngineRpcSurface.KnownAddedLostOnCurrent.Count}",
                 StringComparison.Ordinal));
     }
 

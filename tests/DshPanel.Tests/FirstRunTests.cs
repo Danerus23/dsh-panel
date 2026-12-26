@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
@@ -28,7 +29,9 @@ namespace DshPanel.Tests;
 /// * **окно показывается ОДИН РАЗ и только человеку** — четыре условия перебираются по сочетаниям;
 /// * **отметка живёт в настройках и старая запись читается** — настоящий файл настроек в своём
 ///   временном корне, а не подставное поле;
-/// * **безопасная кнопка справа и Esc** — разметка: <c>IsCancel</c> есть, <c>IsDefault</c> нет ни у одной;
+/// * **порядок и роль кнопок по макету T8, а клавиатура прежняя** — «Закрыть» → «Проверить снова»
+///   → главное «Открыть раздел…» (залито главным цветом и ОНО одно); <c>Esc</c> закрывает,
+///   <c>IsDefault</c> нет ни у одной — видимое место кнопки не меняет того, что делает клавиша;
 /// * **окно не говорит «не установлен»** — проверка слов: запрещённого диагноза в строках окна нет.
 ///
 /// ⚠️ **Чего эта проверка не видит:** как окно выглядит на рабочем столе владельца (кадр снимает
@@ -332,13 +335,20 @@ public class FirstRunTests
     }
 
     /// <summary>
-    /// ОКНО ПОКАЗЫВАЕТ ДВЕ СТРОКИ СЛОВАМИ СЛОВАРЯ, а внизу — безопасное действие СПРАВА.
+    /// <summary>
+    /// ОКНО ПОКАЗЫВАЕТ ДВЕ СТРОКИ СЛОВАМИ СЛОВАРЯ, а внизу — три действия В ПОРЯДКЕ МАКЕТА.
+    ///
+    /// Порядок поменялся вместе с видом (T8, слово владельца 28.11.2026): в макете «Закрыть»
+    /// стоит СЛЕВА, а справа — главное действие «Открыть раздел „Обновление“» заливкой. Клавиатура
+    /// при этом не поменялась: <c>Esc</c> закрывает, действия по Enter нет ни у одной кнопки —
+    /// прежнее обещание «безопасное действие справа» было ПРО МЕСТО, и место теперь названо макетом.
     ///
     /// **Мутации, которые обязаны упасть:** «окно не заполняется» · «кнопка «Закрыть» перестала быть
-    /// безопасной (Esc)» · «у кнопки появилось действие по Enter» · «подписи взяты литералами».
+    /// безопасной (Esc)» · «у кнопки появилось действие по Enter» · «главное действие перестало быть
+    /// залитым или залитых стало два» · «порядок кнопок съехал» · «подписи взяты литералами».
     /// </summary>
     [AvaloniaFact]
-    public void Окно_показывает_строки_и_безопасную_кнопку_справа()
+    public void Окно_показывает_строки_и_порядок_кнопок_по_макету()
     {
         var window = new FirstRunWindow();
 
@@ -364,12 +374,52 @@ public class FirstRunTests
             // ДВЕРЬ — в раздел «Обновление»: там кнопка «Установить», и это первый ответ незнакомцу.
             Assert.Equal(PanelStrings.FirstRunDoorUpdate, Button(window, "DoorButton").Content);
 
-            // ЗАКРЫТЬ — СПРАВА И БЕЗОПАСНО: Esc закрывает, действия по Enter нет ни у одной кнопки.
-            Assert.True(Button(window, "CloseButton").IsCancel, "«Закрыть» перестало закрываться по Esc");
+            // ЗАКРЫТЬ — БЕЗОПАСНО И СЛЕВА (макет T8): Esc закрывает, действия по Enter нет ни у одной.
+            var close = Button(window, "CloseButton");
+            var recheck = Button(window, "RecheckButton");
+            var door = Button(window, "DoorButton");
+
+            Assert.True(close.IsCancel, "«Закрыть» перестало закрываться по Esc");
 
             foreach (var name in new[] { "DoorButton", "RecheckButton", "CloseButton" })
             {
                 Assert.False(Button(window, name).IsDefault, $"у кнопки «{name}» появилось действие по Enter");
+            }
+
+            // ПОРЯДОК СЛЕВА НАПРАВО — как в макете: «Закрыть», «Проверить снова», главное действие.
+            static double X(Button button, Window window)
+            {
+                var point = button.TranslatePoint(new Avalonia.Point(0, 0), window);
+
+                Assert.NotNull(point);
+
+                return point!.Value.X;
+            }
+
+            Assert.True(
+                X(close, window) < X(recheck, window) && X(recheck, window) < X(door, window),
+                "порядок кнопок разошёлся с макетом T8: "
+                + $"Закрыть X {X(close, window):0.#}, Проверить снова X {X(recheck, window):0.#}, "
+                + $"дверь X {X(door, window):0.#}");
+
+            // ГЛАВНОЕ ДЕЙСТВИЕ — ОДНО И ЗАЛИТО: роль вида, а не акцент каркаса.
+            Assert.Contains("panelDialogPrimary", door.Classes);
+
+            Assert.True(
+                Avalonia.Application.Current!.TryFindResource(
+                    PanelTokens.PrimaryKey, window.ActualThemeVariant, out var primaryValue),
+                "роль PanelPrimaryBrush не объявлена — заливку главного действия взять негде");
+            Assert.True(primaryValue is Avalonia.Media.ISolidColorBrush, "PanelPrimaryBrush — не кисть");
+
+            var primary = (Avalonia.Media.ISolidColorBrush)primaryValue!;
+
+            Assert.Equal(primary.Color, ((Avalonia.Media.ISolidColorBrush)door.Background!).Color);
+
+            foreach (var other in new[] { close, recheck })
+            {
+                Assert.DoesNotContain("panelDialogPrimary", other.Classes);
+                Assert.Contains("panelSecondary", other.Classes);
+                Assert.NotEqual(primary.Color, ((Avalonia.Media.ISolidColorBrush)other.Background!).Color);
             }
 
             // Ничего ещё не нажимали — строки результата нет.
@@ -746,10 +796,13 @@ public class FirstRunTests
 
             Assert.True(failed.IsVisible, "настоящая неудача не повод закрывать окно");
             Assert.Equal(new[] { FirstRunRowKind.ServerNotStarted }, failed.Rows);
+            Assert.Equal(FirstRunState.Failed, failed.State);
             Assert.Contains(
                 PanelStrings.FirstRunReasonExitedSilent,
                 Texts(failed),
-                StringComparison.Ordinal);
+                // Причина стоит ЗАГОЛОВКОМ карточки, как в макете 03: первая буква заглавная.
+                // Это тот же словарь, меняется только регистр первой буквы — сравнение без регистра.
+                StringComparison.OrdinalIgnoreCase);
         }
         finally
         {
@@ -837,5 +890,119 @@ public class FirstRunTests
         }
 
         public void Raise() => _changed?.Invoke();
+    }
+    /// <summary>
+    /// ТРИ СОСТОЯНИЯ ОКНА ПО МАКЕТУ T8: нехватки 560×424, ход 560×360, «не поднялся» 560×400.
+    /// Заголовок ОКНА — полный (FirstRunTitle), короткое слово — заголовок СОДЕРЖИМОГО
+    /// (слово владельца 28.11.2026).
+    /// </summary>
+    [AvaloniaFact]
+    public void Три_состояния_и_размеры_из_макета()
+    {
+        var window = new FirstRunWindow();
+
+        try
+        {
+            Assert.True(window.Attach(new FirstRunFactsDoor(Clean)));
+
+            Assert.Equal(FirstRunState.Needs, window.State);
+            Assert.Equal(424, window.Height);
+            Assert.Equal(PanelStrings.FirstRunHeading, window.FindControl<TextBlock>("TitleText")!.Text);
+            Assert.Contains(PanelStrings.FirstRunTitle, window.Title ?? string.Empty, StringComparison.Ordinal);
+
+            window.ShowPreparing();
+
+            Assert.Equal(FirstRunState.Preparing, window.State);
+            Assert.Equal(360, window.Height);
+            Assert.True(window.FindControl<StackPanel>("PreparingPanel")!.IsVisible, "нет слова о ходе");
+            Assert.False(window.FindControl<Button>("CloseButton")!.IsEnabled, "в ходе окно обещает закрыться");
+            Assert.False(window.FindControl<Button>("RecheckButton")!.IsEnabled, "в ходе вторая попытка обещана");
+
+            window.ShowFailure(FirstRunReason.PortBusy);
+
+            Assert.Equal(FirstRunState.Failed, window.State);
+            Assert.Equal(400, window.Height);
+            Assert.Contains(
+                PanelStrings.FirstRunReasonPortBusy,
+                window.FindControl<TextBlock>("RowOneTitle")!.Text ?? string.Empty,
+                StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("panelDialogPrimary", window.FindControl<Button>("RecheckButton")!.Classes);
+            Assert.True(window.FindControl<Button>("RecheckButton")!.IsEnabled, "из ошибки нет повтора");
+            Assert.True(window.FindControl<Button>("CloseButton")!.IsEnabled, "из ошибки нечем выйти");
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+    /// <summary>
+    /// КАРТОЧКА ОШИБКИ И ПОЛОСА ДЕЙСТВИЙ ПО МАКЕТУ 03 (t57): карточка причины — 46 px
+    /// и на 16 px ниже вступления, ряд кнопок — 20 px от низа. Прежде кнопки стояли сразу
+    /// под карточкой в середине окна, а карточка была 55 px.
+    /// Мутации: убрать Grid-низ — кнопки уедут; убрать Margin/Padding ошибки — карточка станет 55.
+    /// </summary>
+    [AvaloniaFact]
+    public void Ошибка_карточка_и_полоса_действий_по_макету()
+    {
+        var window = new FirstRunWindow();
+
+        try
+        {
+            Assert.True(window.Attach(new FirstRunFactsDoor(Clean)));
+            window.Show();
+            PanelTestStand.Settle();
+            window.ShowFailure(FirstRunReason.PortBusy);
+            PanelTestStand.Settle();
+
+            var card = window.FindControl<Border>("RowOneCard")!;
+            var recheck = window.FindControl<Button>("RecheckButton")!;
+            var root = (Visual)window.Content!;
+            var top = card.TranslatePoint(default, root)?.Y ?? double.NaN;
+            var buttonTop = recheck.TranslatePoint(default, root)?.Y ?? double.NaN;
+            Assert.False(double.IsNaN(top), "карточка причины не померилась");
+            Assert.InRange(top, 104, 114);
+            Assert.InRange(card.Bounds.Height, 45, 52);
+
+            Assert.False(double.IsNaN(buttonTop), "кнопка повтора не померилась");
+            // Низ окна = нижнее поле сетки 16 + отступ полосы 4 = 20, как `.actions` макета.
+            var grid = (Grid)root;
+            Assert.Equal(4, root.Bounds.Height - (buttonTop + recheck.Bounds.Height), 1);
+            Assert.Equal(16, grid.Margin.Bottom);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+
+    /// ХОД — ОТ НАСТОЯЩЕЙ ПОПЫТКИ СТАРТА, а не по таймеру: контроллер сказал `Starting` — окно
+    /// показывает ход; пока попытка идёт, кнопки недоступны. Сторож — срок самого запуска.
+    /// </summary>
+    [AvaloniaFact]
+    public void Окно_показывает_ход_при_настоящей_попытке_старта()
+    {
+        var server = new SlowStartServer();
+        var facts = Clean();
+
+        // Снимок сервера ВЫСТАВЛЯЕТ попытку — так же, как живой контроллер в `TryRefresh`.
+        _ = FirstRunDecisions.ServerSnapshot(server);
+
+        var window = new FirstRunWindow();
+
+        try
+        {
+            Assert.True(window.Attach(new FirstRunFactsDoor(() => facts), facts, server));
+
+            Assert.Equal(FirstRunState.Preparing, window.State);
+            Assert.Equal(360, window.Height);
+            Assert.True(window.FindControl<StackPanel>("PreparingPanel")!.IsVisible);
+            Assert.False(window.FindControl<Button>("CloseButton")!.IsEnabled);
+            Assert.False(window.FindControl<Button>("RecheckButton")!.IsEnabled);
+        }
+        finally
+        {
+            window.Close();
+        }
     }
 }

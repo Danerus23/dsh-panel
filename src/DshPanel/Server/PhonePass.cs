@@ -23,10 +23,16 @@ public sealed record PhoneDevice(
     [property: JsonPropertyName("address")] string Address,
     [property: JsonPropertyName("addedAt")] string AddedAt,
     [property: JsonPropertyName("lastSeen")] string LastSeen,
-    [property: JsonPropertyName("name")] string Name)
+    [property: JsonPropertyName("name")] string Name,
+    // DEF-271 (вариант 1): DISPLAY-ONLY приметы для группировки «телефон → сеансы браузеров».
+    // Опциональны: старые пропуска без них читаются и показываются честно (null → пусто).
+    // ⚠️ НИКОГДА не участвуют в auth/HMAC/cookie/лимитах/белом списке/rate-ключах — только подпись.
+    [property: JsonPropertyName("model")] string? Model = null,
+    [property: JsonPropertyName("browser")] string? Browser = null,
+    [property: JsonPropertyName("description")] string? Description = null)
 {
     /// <summary>Строка устройства, какой её ВИДИТ телефон: без адреса и без чего-либо ещё лишнего.</summary>
-    public PhoneDeviceView Safe() => new(Id, AddedAt, LastSeen, Name);
+    public PhoneDeviceView Safe() => new(Id, AddedAt, LastSeen, Name, Model ?? string.Empty, Browser ?? string.Empty, Description ?? string.Empty);
 }
 
 /// <summary>
@@ -38,7 +44,7 @@ public sealed record PhoneDevice(
 /// разобранное при сопряжении (<see cref="PhoneDecisions.DeviceName"/>). Пусто — значит телефон
 /// себя не назвал: и страница, и панель скажут «телефон», а не выдумают имя.
 /// </summary>
-public sealed record PhoneDeviceView(string Id, string AddedAt, string LastSeen, string Name = "");
+public sealed record PhoneDeviceView(string Id, string AddedAt, string LastSeen, string Name = "", string Model = "", string Browser = "", string Description = "");
 
 /// <summary>
 /// ДВЕРЬ К ФАЙЛУ ПРОПУСКА: чтение и запись приходят делегатами, а не путём.
@@ -486,13 +492,13 @@ public sealed class PhonePass
     /// <paramref name="name"/> — КОРОТКОЕ ИМЯ ТЕЛЕФОНА из <c>User-Agent</c> (решение владельца
     /// 12.10.2026), уже разобранное и обрезанное. Пусто — телефон себя не назвал: так и запишем.
     /// </summary>
-    public PhonePass WithNewDevice(string id, string? address, string at, string? name = null)
+    public PhonePass WithNewDevice(string id, string? address, string at, string? name = null, string? model = null, string? browser = null, string? description = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
 
         var basis = _token.Length > 0 ? this : Create();
 
-        return basis.WithDevice(id, address, at, name);
+        return basis.WithDevice(id, address, at, name, model, browser, description);
     }
 
     /// <summary>
@@ -504,12 +510,15 @@ public sealed class PhonePass
     /// в другой раз иначе (другой браузер, иная строка), не должен терять уже записанное имя —
     /// «не знаю» не имеет права затирать «знаю».
     /// </summary>
-    public PhonePass WithDevice(string id, string? address, string at, string? name = null)
+    public PhonePass WithDevice(string id, string? address, string at, string? name = null, string? model = null, string? browser = null, string? description = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
 
         var wanted = id.Trim();
         var fresh = (name ?? string.Empty).Trim();
+        var freshModel = (model ?? string.Empty).Trim();
+        var freshBrowser = (browser ?? string.Empty).Trim();
+        var freshDescription = (description ?? string.Empty).Trim();
         var list = new List<PhoneDevice>(_devices.Count + 1);
         var updated = false;
 
@@ -524,6 +533,9 @@ public sealed class PhonePass
                     Address = (address ?? string.Empty).Trim(),
                     LastSeen = at,
                     Name = fresh.Length > 0 ? fresh : device.Name,
+                    Model = freshModel.Length > 0 ? freshModel : device.Model,
+                    Browser = freshBrowser.Length > 0 ? freshBrowser : device.Browser,
+                    Description = freshDescription.Length > 0 ? freshDescription : device.Description,
                 });
 
                 updated = true;
@@ -533,7 +545,7 @@ public sealed class PhonePass
             list.Add(device);
         }
 
-        if (!updated) list.Add(new PhoneDevice(wanted, (address ?? string.Empty).Trim(), at, at, fresh));
+        if (!updated) list.Add(new PhoneDevice(wanted, (address ?? string.Empty).Trim(), at, at, fresh, freshModel, freshBrowser, freshDescription));
 
         return new PhonePass(_token, list);
     }

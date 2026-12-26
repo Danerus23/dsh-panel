@@ -177,17 +177,39 @@ public static class ServerDiscovery
     }
 
     /// <summary>
+    /// СКОЛЬКО ЖДАТЬ ОТВЕТА НА ЗАПРОС ОТПЕЧАТКА, — жёсткий предел на один запрос, а не на весь прогон.
+    ///
+    /// **Зачем таймаут у самой пробы.** Порт может принять соединение и молчать (зависшая программа,
+    /// чужая служба, недоподнятый движок). Без предела ожидание ответа на `GET /` бросало бы работу
+    /// панели в бесконечное ожидание; с ним молчание — это честное «не DSH» за две секунды, и
+    /// `--server-selftest` на неотвечающем сервере кончается отказом, а не висит. Замер разведки
+    /// 19.12.2026: на 0.3.0 без опознания нового отпечатка selftest ждал 480 с — именно потому, что
+    /// ждал ОТВЕТА, которого не признавал; сам запрос ограничен был и тогда.
+    /// </summary>
+    public static readonly TimeSpan FingerprintTimeout = TimeSpan.FromSeconds(2);
+
+    /// <summary>
     /// Ответил ли на порту сервер DSH. Единственный признак владения, который у нас есть,
     /// и он же — то, по чему панель отличает свой сервер от чужой программы на порту.
     ///
     /// Ошибка сети означает «не ответил», а не «наверное, наш»: молчание — не подтверждение.
+    /// Ждём не дольше <see cref="FingerprintTimeout"/>; собственный таймаут вызывающего — только короче.
     /// </summary>
-    public static bool AnswersFingerprint(int port)
+    public static bool AnswersFingerprint(int port) => AnswersFingerprint(port, FingerprintTimeout);
+
+    /// <summary>
+    /// Тот же вопрос с явным сроком ожидания (проверки дают короткий срок, чтобы не ждать две секунды).
+    /// Срок больше <see cref="FingerprintTimeout"/> не даётся: предел — часть ответа, а не пожелание.
+    /// </summary>
+    public static bool AnswersFingerprint(int port, TimeSpan timeout)
     {
+        if (timeout <= TimeSpan.Zero) timeout = FingerprintTimeout;
+        if (timeout > FingerprintTimeout) timeout = FingerprintTimeout;
+
         try
         {
             using var handler = new HttpClientHandler { UseProxy = false };
-            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(2) };
+            using var client = new HttpClient(handler) { Timeout = timeout };
 
             using var response = client
                 .GetAsync($"http://127.0.0.1:{port}/", HttpCompletionOption.ResponseContentRead)

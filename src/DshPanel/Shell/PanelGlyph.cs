@@ -119,26 +119,31 @@ public static class PanelGlyph
     /// <item><description><see cref="Circle"/> — «Перезапустить» и «Обновить баланс»: круговая
     /// стрелка, то есть «сделать заново»;</description></item>
     /// <item><description><see cref="External"/> — «Открыть панель»: стрелка из рамки, то есть
-    /// «наружу, в браузер».</description></item>
+    /// «наружу, в браузер»;</description></item>
+    /// <item><description><see cref="Bars"/> — «Пики и тарифы…»: четыре столбика на базовой линии,
+    /// то есть сутки с окнами (макет, круг 13).</description></item>
     /// </list>
     /// </summary>
-    private static readonly Geometry?[] ButtonCache = new Geometry?[5];
+    private static readonly Geometry?[] ButtonCache = new Geometry?[6];
+
+    /// <summary>
+    /// Размер значка двери Пиков — 16 px (макет: `.btn__icon` 16). У прочих кнопок значок 13:
+    /// у этой рядом стоит слово, и значок-столбики мельче 16 не читаются как сутки.
+    /// </summary>
+    public const double PeakDoorIcon = 16;
 
     /// <summary>«Запустить» — треугольник воспроизведения.</summary>
     public static Geometry Play => Cached(0, "M3,2 L14,8 L3,14 Z");
 
     /// <summary>«Остановить» — квадрат.</summary>
     public static Geometry Stop => Cached(1, "M3.5,3.5 H12.5 V12.5 H3.5 Z");
-
     /// <summary>
-    /// «Перезапустить» — ДВА ЗНАКА РЯДОМ: треугольник запуска и квадрат остановки. Так эта кнопка
-    /// и устроена («ровно эти два действия подряд»), а круговая стрелка у неё была бы неотличима
-    /// от «Обновить баланс» — проверка `Значки_разных_действий_различаются` поймала это на первом
-    /// же прогоне.
+    /// «Перезапустить» — КРУГОВАЯ СТРЕЛКА (слово владельца 29.11.2026): та же форма, что у
+    /// «Обновить», но у кнопки своя анимация; прежние два знака рядом отменены.
     /// </summary>
     public static Geometry Restart => Cached(
         4,
-        "M2,3 L7,8 L2,13 Z M9,3 H14 V13 H9 Z");
+        "M12.5,4.6 A6,6 0 1 0 14,8 H11.6 A3.7,3.7 0 1 1 10.6,5.8 V2.6 L15,5.4 L10.6,8.2 Z");
 
     /// <summary>«Обновить баланс» — круговая стрелка: «сделать заново».</summary>
     public static Geometry Circle => Cached(
@@ -149,6 +154,18 @@ public static class PanelGlyph
     public static Geometry External => Cached(
         3,
         "M9,1.5 H14.5 V7 H12.5 V5 L8,9.5 L6.5,8 L11,3.5 H9 Z M2,5 H6 V7 H4 V12 H9 V10 H11 V14 H2 Z");
+    /// <summary>
+    /// «Пики и тарифы…» — ЧЕТЫРЕ СТОЛБИКА НА БАЗОВОЙ ЛИНИИ (макет, круг 13: SVG-штрих 1,75 в поле 16).
+    /// Заливкой те же четыре штриха: столбики — прямые линии, и при 16 px заливка шириной 1,75 единицы
+    /// неотличима от штриха, а `PathIcon` умеет только заливку (заливка документа в круге 13 читалась
+    /// прямоугольником — здесь формы другие, искажать нечего).
+    /// </summary>
+    public static Geometry Bars => Cached(
+        5,
+        "M2.5,12.1 H13.5 V13.9 H2.5 Z "
+        + "M3.7,9 H5.4 V13.9 H3.7 Z "
+        + "M7.2,5 H8.9 V13.9 H7.2 Z "
+        + "M10.7,7.5 H12.4 V13.9 H10.7 Z");
 
     private static Geometry Cached(int slot, string path) =>
         ButtonCache[slot] ??= Geometry.Parse(path);

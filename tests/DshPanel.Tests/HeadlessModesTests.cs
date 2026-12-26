@@ -340,7 +340,7 @@ public class HeadlessModesTests
         var differs = RestoreEngine.VersionNote("0.1.5-rc.2", "0.1.7-rc.2");
         Assert.Contains("0.1.5-rc.2", differs, StringComparison.Ordinal);
         Assert.Contains("0.1.7-rc.2", differs, StringComparison.Ordinal);
-        Assert.Contains("может не открыть", differs, StringComparison.Ordinal);
+        Assert.Contains("прежний сервер DSH может не увидеть", differs, StringComparison.Ordinal);
 
         var same = RestoreEngine.VersionNote("0.1.5-rc.2", "0.1.5-rc.2");
         Assert.Contains("той же версии", same, StringComparison.Ordinal);

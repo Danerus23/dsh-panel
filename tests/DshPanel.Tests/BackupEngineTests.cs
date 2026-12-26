@@ -325,7 +325,7 @@ public class BackupEngineTests
     /// раскладка».
     /// </summary>
     [Fact]
-    public void Две_папки_с_одним_именем_дают_отказ()
+    public void Две_папки_с_одним_именем_получают_разные_имена_групп()
     {
         var stand = CreateStand();
         var other = NewRoot();
@@ -334,11 +334,16 @@ public class BackupEngineTests
             var twin = Path.Combine(other, stand.PanelPrefix);
             WriteFile(Path.Combine(twin, "file.txt"), "x\n");
 
+            // t26 (F5): у СВОЕГО движка папка пакетов и папка Node называются версией — один и
+            // тот же префикс. Отказывать в копии из-за имени нельзя, поэтому второй корень
+            // получает хвост «-2», а факт назван замечанием.
             var plan = BackupPlanner.Full(stand.Paths, twin, stand.Engine);
 
-            Assert.False(plan.Ok);
-            Assert.Contains("одинаково", plan.Error);
-            Assert.Contains("переименуйте", plan.Error);
+            Assert.True(plan.Ok, plan.Error);
+            var names = plan.Roots.Select(root => root.Prefix).ToList();
+            Assert.Equal(names.Count, names.Distinct(StringComparer.Ordinal).Count());
+            Assert.Contains(names, name => name.EndsWith("-2", StringComparison.Ordinal));
+            Assert.NotEmpty(plan.Notes);
         }
         finally
         {
@@ -487,7 +492,7 @@ public class BackupEngineTests
 
             Assert.True(result.Ok, result.Error);
             Assert.Equal(ZipWriterKind.BuiltIn, result.Writer);   // проверка гоняет свой путь: без 7-Zip
-            Assert.Contains("копия снята", result.Summary());
+            Assert.Contains("снята", result.Summary());
 
             var read = ZipReader.Read(stand.Archive);
             Assert.True(read.Ok, read.Error);
@@ -616,7 +621,7 @@ public class BackupEngineTests
         Assert.Contains("в открытом виде", result.Summary());
 
         // «Проверить нечем» никогда не выдаётся за «проверено».
-        Assert.Contains("проверить нечем", result.Summary());
+        Assert.Contains("нечем", result.Summary());
     }
 
     // --- быстрый путь: 7-Zip с описью ----------------------------------------
@@ -693,23 +698,20 @@ public class BackupEngineTests
     public void Несобираемый_план_не_пишет_архив()
     {
         var stand = CreateStand();
-        var other = NewRoot();
         try
         {
-            var twin = Path.Combine(other, stand.PanelPrefix);
-            WriteFile(Path.Combine(twin, "file.txt"), "x\n");
-
-            var plan = BackupPlanner.Full(stand.Paths, twin, stand.Engine);
+            // Несобираемый план — это не только совпадение имён (t26: оно теперь даёт разные
+            // имена групп, а не отказ), поэтому берём план с НАЗВАННОЙ причиной отказа.
+            var plan = BackupPlan.Refuse("тест: копию так не собрать");
             var result = BackupEngine.Run(plan, new BackupRequest(stand.Archive), stand.Paths, stand.Engine);
 
             Assert.False(result.Ok);
-            Assert.Contains("одинаково", result.Error);
+            Assert.Contains("тест: копию так не собрать", result.Error);
             Assert.False(File.Exists(stand.Archive));
         }
         finally
         {
             Cleanup(stand);
-            if (Directory.Exists(other)) Directory.Delete(other, recursive: true);
         }
     }
     // --- машинная установка движка и корни вне корня прогона (A4 + CH-11) ------

@@ -217,8 +217,8 @@ public class SettingsSectionsTests
     /// ⚠️ ВЫСОТА ОКНА ЗДЕСЬ 800, а не 900, и это замер, а не подгонка: решением владельца 27.09.2026
     /// (п. 11) из раздела «Копии» ушла «копия для передачи», и его содержимое стало 651 точку —
     /// при высоте 900 в окно влезает 710, то есть прокручивать В НЁМ нечего, и «полоса делает
-    /// работу» ничего бы не значила. При 800 видно окно 610 против содержимого 651: раздел «Копии»
-    /// и остаётся самым длинным (у остальных 610).
+    /// работу» ничего бы не значила. При 800 окно 610, а самый длинный раздел — «Сервер»: его
+    /// карточки умений длиннее окна (после k4=B раздел «Копии» стал коротким, t51).
     /// </summary>
     [AvaloniaFact]
     public void Содержимое_раздела_прокручивается_и_полоса_видна()
@@ -239,7 +239,7 @@ public class SettingsSectionsTests
 
             // Самый длинный раздел — «Копии»: единственная настройка, спасающая копии
             // от ротации («сколько копий хранить»), стоит в нём.
-            window.ShowSection(Backup);
+            window.ShowSection(Server);
             Settle();
 
             Assert.True(
@@ -257,7 +257,7 @@ public class SettingsSectionsTests
             Assert.True(bar.Maximum > 0, $"полосе нечего прокручивать: Maximum={bar.Maximum:0.#}");
 
             // Последняя настройка раздела достижима прокруткой — так это делает человек колесом.
-            var keep = window.FindControl<NumericUpDown>("BackupKeepBox");
+            var keep = window.FindControl<Button>("SkillsCheckButton");
             Assert.NotNull(keep);
 
             var inViewport = keep!.TranslatePoint(new Point(0, 0), scroll);

@@ -45,10 +45,15 @@ public class EngineSurfaceRegressionTests
     {
         Assert.Equal(84, EngineRpcSurface.MeasuredCount);
         Assert.Equal(84, EngineRpcSurface.Methods.Count);
-        Assert.Equal(7, EngineRpcSurface.Retired.Count);
-        Assert.Equal(77, EngineRpcSurface.RequiredTotal);
+        Assert.Equal(11, EngineRpcSurface.Retired.Count);
+        Assert.Equal(73, EngineRpcSurface.RequiredTotal);
 
         Assert.Equal(EngineRpcSurface.MeasuredCount, EngineRpcSurface.RequiredTotal + EngineRpcSurface.Retired.Count);
+        Assert.Equal(7, EngineRpcSurface.RetiredOnKnown.Count);
+        Assert.Equal(4, EngineRpcSurface.RetiredOnCurrent.Count);
+        Assert.Equal(
+            77,
+            EngineRpcSurface.Methods.Count(m => !EngineRpcSurface.RetiredOnKnown.Contains(m.Endpoint, StringComparer.Ordinal)));
 
         // Нужные — ЭТО СНИМОК МИНУС СНЯТЫЕ, и ни одного второго списка: проверяется по именам.
         var expected = EngineRpcSurface.Methods
@@ -70,12 +75,31 @@ public class EngineSurfaceRegressionTests
     {
         Assert.Equal("0.2.1-rc.2", EngineRpcSurface.KnownOnVersion);
         Assert.Equal(144, EngineRpcSurface.KnownOnDeclaredCount);
-        Assert.Equal(67, EngineRpcSurface.KnownAddedCount);
-        Assert.Equal(16, EngineRpcSurface.KnownAddedFamilies);
+        Assert.Equal(67, EngineRpcSurface.KnownAddedCountOnKnown);
+        Assert.Equal(16, EngineRpcSurface.KnownAddedFamiliesOnKnown);
         Assert.Equal(77, EngineRpcSurface.RequiredCountOnKnown);
+        Assert.Equal(EngineRpcSurface.KnownOnDeclaredCount, EngineRpcSurface.RequiredCountOnKnown + EngineRpcSurface.KnownAddedCountOnKnown);
 
-        Assert.Equal(EngineRpcSurface.KnownOnDeclaredCount, EngineRpcSurface.RequiredCountOnKnown + EngineRpcSurface.KnownAddedCount);
-
+        // Третий снимок (0.3.x): 328 = 73 + 255; KnownAdded 263 = 67 + 196 в 44 семействах.
+        Assert.Equal("0.3.0-rc.4", EngineRpcSurface.CurrentOnVersion);
+        Assert.Equal(328, EngineRpcSurface.CurrentOnDeclaredCount);
+        Assert.Equal(73, EngineRpcSurface.CurrentRequiredCount);
+        Assert.Equal(196, EngineRpcSurface.CurrentAddedCount);
+        Assert.Equal(255, EngineRpcSurface.CurrentKnownAddedPresent);
+        Assert.Equal(
+            EngineRpcSurface.CurrentOnDeclaredCount,
+            EngineRpcSurface.CurrentRequiredCount + EngineRpcSurface.CurrentKnownAddedPresent);
+        Assert.Equal(EngineRpcSurface.CurrentRequiredCount, EngineRpcSurface.RequiredTotal);
+        Assert.Equal(
+            EngineRpcSurface.KnownAddedCount,
+            EngineRpcSurface.KnownAddedCountOnKnown + EngineRpcSurface.CurrentAddedCount);
+        Assert.Equal(263, EngineRpcSurface.KnownAddedCount);
+        Assert.Equal(44, EngineRpcSurface.KnownAddedFamilies);
+        Assert.Equal(EngineRpcSurface.KnownAddedCountOnKnown, EngineRpcSurface.KnownAddedOnKnown.Count);
+        Assert.Equal(EngineRpcSurface.CurrentAddedCount, EngineRpcSurface.KnownAddedOnCurrent.Count);
+        Assert.Equal(
+            EngineRpcSurface.KnownAddedCount,
+            EngineRpcSurface.KnownAddedOnKnown.Count + EngineRpcSurface.KnownAddedOnCurrent.Count);
         Assert.Equal(EngineRpcSurface.KnownAddedCount, EngineRpcSurface.KnownAdded.Count);
         Assert.Equal(EngineRpcSurface.KnownAddedFamilies, EngineRpcSurface.KnownAddedNamespaces.Count);
 
@@ -130,27 +154,42 @@ public class EngineSurfaceRegressionTests
     [Fact]
     public void Правила_потери_и_незнакомого_имени_работают_как_замерено()
     {
-        // Движок отдал ровно снимок нашей линии: потерь нет, снятые на месте, знакомых новых 0.
+        // Движок отдал ровно снимок нашей линии: потерь нет, знакомых новых 0.
         var ours = EngineRpcSurface.Methods.Select(m => m.Endpoint).ToList();
 
         Assert.Empty(EngineRpcSurface.MissingRequired(ours));
         Assert.Empty(EngineRpcSurface.LostKnown(ours));
         Assert.Equal(0, EngineRpcSurface.KnownAddedPresent(ours));
+        Assert.Empty(EngineRpcSurface.UnknownAdded(ours));
 
-        // Движок отдал снимок линии переезда: нужные все на месте, снятых нет вовсе (это НЕ провал —
-        // панель говорит о них строкой), знакомых новых — все 67.
-        var moved = EngineRpcSurface.Required
-            .Select(m => m.Endpoint)
-            .Concat(EngineRpcSurface.KnownAdded)
+        // 0.2.1: 144 = 77 + 67; семь снятых отсутствуют, знакомых новых все 67.
+        var moved = EngineRpcSurface.Methods.Select(m => m.Endpoint)
+            .Where(name => !EngineRpcSurface.RetiredOnKnown.Contains(name, StringComparer.Ordinal))
+            .Concat(EngineRpcSurface.KnownAddedOnKnown)
             .ToList();
 
+        Assert.Equal(EngineRpcSurface.KnownOnDeclaredCount, moved.Count);
         Assert.Empty(EngineRpcSurface.MissingRequired(moved));
-        Assert.Equal(EngineRpcSurface.Retired.Count, EngineRpcSurface.LostKnown(moved).Count);
-        Assert.Equal(EngineRpcSurface.KnownAddedCount, EngineRpcSurface.KnownAddedPresent(moved));
+        Assert.Equal(EngineRpcSurface.RetiredOnKnown.Count, EngineRpcSurface.LostKnown(moved).Count);
+        Assert.Equal(EngineRpcSurface.KnownAddedCountOnKnown, EngineRpcSurface.KnownAddedPresent(moved));
         Assert.Empty(EngineRpcSurface.UnknownAdded(moved));
 
+        // 0.3.0: 328 = 73 + 255; одиннадцать снятых отсутствуют, 255 знакомых новых (8 старых ушли).
+        var current = EngineRpcSurface.Required.Select(m => m.Endpoint)
+            .Concat(EngineRpcSurface.KnownAddedOnCurrent)
+            .Concat(EngineRpcSurface.KnownAddedOnKnown.Where(name =>
+                !EngineRpcSurface.KnownAddedLostOnCurrent.Contains(name, StringComparer.Ordinal)))
+            .ToList();
+
+        Assert.Equal(EngineRpcSurface.CurrentOnDeclaredCount, current.Count);
+        Assert.Empty(EngineRpcSurface.MissingRequired(current));
+        Assert.Equal(EngineRpcSurface.Retired.Count, EngineRpcSurface.LostKnown(current).Count);
+        Assert.Equal(EngineRpcSurface.CurrentKnownAddedPresent, EngineRpcSurface.KnownAddedPresent(current));
+        Assert.Empty(EngineRpcSurface.UnknownAdded(current));
+        Assert.Equal(EngineRpcSurface.KnownAddedLostOnCurrent.Count, EngineRpcSurface.LostKnownAdded(current).Count);
+
         // А вот НЕЗНАКОМОЕ имя правило называет — и на нём проба обязана упасть.
-        var withStranger = moved.Concat(new[] { "dshPanelProbe/suchMethod" }).ToList();
+        var withStranger = current.Concat(new[] { "dshPanelProbe/suchMethod" }).ToList();
 
         Assert.Equal(new[] { "dshPanelProbe/suchMethod" }, EngineRpcSurface.UnknownAdded(withStranger));
     }
@@ -173,8 +212,9 @@ public class EngineSurfaceRegressionTests
     /// <summary>
     /// СНЯТЫЕ С НАДОБНОСТИ НЕ ЗОВУТСЯ ЖИВЬЁМ И НЕ ПОПАДАЮТ В ТЕЛЕФОН: они живут только в каталоге.
     /// Проверка держит границу блока A — «проба зовёт 77, а не 84» — и заодно не даёт вернуть снятое
-    /// имя в белый список телефона (там ровно 14 своих вызовов — 13 прежних и 14-е `workspace/follow`
-    /// по слову владельца 11.11.2026, и семь снятых — не среди них).
+    /// имя в белый список телефона (с S6 там **13** своих вызовов — `directoryPicker/list` убран
+    /// находкой F-03, а `workspace/follow` остаётся четырнадцатым по счёту ДОБАВЛЕННЫМ, слово
+    /// владельца 11.11.2026; снятых — не среди них).
     /// </summary>
     [Fact]
     public void Снятые_имена_не_зовутся_пробой_и_не_попали_в_телефон()
@@ -183,10 +223,14 @@ public class EngineSurfaceRegressionTests
 
         Assert.All(EngineRpcSurface.Retired, name => Assert.DoesNotContain(name, probeCalls, StringComparer.Ordinal));
 
-        // Белый список телефона — ровно 14 имён, и ни одного снятого среди них.
-        Assert.Equal(14, DshPanel.Server.PhoneDecisions.Allowed.Count);
-        Assert.All(
-            EngineRpcSurface.Retired,
-            name => Assert.DoesNotContain(name, DshPanel.Server.PhoneDecisions.Allowed.Select(c => c.Endpoint), StringComparer.Ordinal));
+        // Белый список телефона — ровно 13 имён (S6). Трек B (0.3.0): `session/modelCatalog` снят
+        // движком и заменён на `models/catalog`, поэтому из одиннадцати снятых в телефоне НЕТ НИ ОДНОГО.
+        // Сторож держит правило без исключения: любой снятый в телефоне — красное. Что замена
+        // действительно сделана, а не просто вычеркнута, сказано отдельно.
+        var phone = DshPanel.Server.PhoneDecisions.Allowed.Select(c => c.Endpoint).ToList();
+        Assert.Equal(13, phone.Count);
+        Assert.Contains("models/catalog", phone, StringComparer.Ordinal);
+        Assert.DoesNotContain("session/modelCatalog", phone, StringComparer.Ordinal);
+        Assert.Empty(EngineRpcSurface.Retired.Where(phone.Contains).OrderBy(name => name, StringComparer.Ordinal));
     }
 }

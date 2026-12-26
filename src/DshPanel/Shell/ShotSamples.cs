@@ -91,10 +91,10 @@ public static class ShotSamples
     public const string Currency = "USD";
 
     /// <summary>Когда «проверяли» баланс — выдуманное, но правдоподобное время.</summary>
-    public static readonly DateTimeOffset CheckedAt = new(2026, 11, 14, 12, 40, 0, TimeSpan.FromHours(3));
+    public static readonly DateTimeOffset CheckedAt = new(2026, 12, 26, 12, 40, 0, TimeSpan.FromHours(3));
 
     /// <summary>
-    /// ДАТА ОБРАЗЦОВОГО ВЫПУСКА НА КАДРЕ — 14.11.2026, И ЭТО ОДИН ИСТОЧНИК ДЛЯ ВСЕХ КАДРОВ.
+    /// ДАТА ОБРАЗЦОВОГО ВЫПУСКА НА КАДРЕ — 26.12.2026 (плановая дата выпуска 2.6.0), И ЭТО ОДИН ИСТОЧНИК ДЛЯ ВСЕХ КАДРОВ.
     ///
     /// **От какого случая.** Кадр «Обновление» обязан называть ту дату, которая есть у выпуска.
     /// Прежде здесь стояли даты прошлых циклов, и витрина называла дату, которой у выпуска нет
@@ -103,10 +103,11 @@ public static class ShotSamples
     ///
     /// Значение — строка в том виде, в каком её отдаёт GitHub (`published_at`): её разбирает
     /// и печатает ОДНО место (<see cref="DshPanel.Update.UpdateLines.PublishedLine"/>).
-    /// Время — 10:00 UTC, чтобы при любом поясе от −9 до +13 местная дата оставалась 14.11.2026
-    /// (полночь по UTC показала бы 15.11 у нас — и кадр снова соврал бы).
+    /// Время — 10:00 UTC, чтобы при любом поясе от −9 до +13 местная дата оставалась 26.12.2026
+    /// (полночь по UTC показала бы 27.12 у нас — и кадр снова соврал бы). Если фактическая публикация
+    /// в другую дату — литерал правится пост-релизным коммитом вместе с пересъёмом update.png, тег не двигается.
     /// </summary>
-    public const string ReleasePublished = "2026-11-14T10:00:00Z";
+    public const string ReleasePublished = "2026-12-26T10:00:00Z";
 
     /// <summary>
     /// ВЕРСИЯ ОБРАЗЦОВОГО ВЫПУСКА — ОДИН ИСТОЧНИК ДЛЯ КАДРОВ ОБНОВЛЕНИЯ (DEF-009, 2.4.1).
@@ -119,27 +120,27 @@ public static class ShotSamples
     /// ⚠️ Значение — БЕЗ `v`: так версия выглядит в имени папки подготовки. Приставку `v` дописывает
     /// тот, кто говорит о выпуске (`ShotUpdateControl`).
     /// </summary>
-    public const string UpdateVersion = "2.5.0";
+    public const string UpdateVersion = "2.6.0";
 
     /// <summary>
-    /// УСТАНОВЛЕННАЯ ВЕРСИЯ НА КАДРАХ ОБНОВЛЕНИЯ — **2.5.0**, ТА ЖЕ, ЧТО ОБРАЗЦОВЫЙ ВЫПУСК
-    /// (решение капитана 14.11.2026, остаток DEF-009).
+    /// УСТАНОВЛЕННАЯ ВЕРСИЯ НА КАДРАХ ОБНОВЛЕНИЯ — **2.6.0**, ТА ЖЕ, ЧТО ОБРАЗЦОВЫЙ ВЫПУСК
+    /// (решение капитана 14.11.2026, остаток DEF-009; редакция 2.6.0 — 26.12.2026, t5 публикации).
     ///
     /// **От какого случая.** Прежде здесь стояла версия СТАРЕЕ выпуска, чтобы кадр показывал
     /// «есть новее». Для витрины 2.5.0 это неверно: на кадре «Обновление» и на кадре «О программе»
     /// обязан стоять ОДИН номер, иначе один витринный ряд противоречит сам себе (`about` говорит
-    /// 2.5.0, а `update` называет другую установленную версию). Поэтому обе версии равны,
+    /// 2.6.0, а `update` называет другую установленную версию). Поэтому обе версии равны,
     /// и кадр честно говорит: у вас последняя.
     ///
-    /// ⚠️ Значение — **реально выпущенная** версия (2.5.0 вышла 14.11.2026): кадр не имеет
-    /// права называть версию, которой нет (`_team\241\d1-normy.md` §2).
+    /// ⚠️ Значение — версия выпуска этой волны (2.6.0; публикация — фаза 4 по слову владельца):
+    /// номер закреплён в csproj, кадр готовится к выпуску (`_team\241\d1-normy.md` §2).
     /// </summary>
-    public const string UpdateInstalled = "2.5.0";
+    public const string UpdateInstalled = "2.6.0";
 
     /// <summary>
-    /// КОГДА ПРОВЕРЯЛИ ОБРАЗЦОВЫЙ ВЫПУСК — 14.11.2026, день выпуска, 12:00 UTC (15:00 по машине).
+    /// КОГДА ПРОВЕРЯЛИ ОБРАЗЦОВЫЙ ВЫПУСК — 26.12.2026, день выпуска, 12:00 UTC (15:00 по машине).
     /// </summary>
-    public static readonly DateTimeOffset ReleaseCheckedAt = new(2026, 11, 14, 12, 0, 0, TimeSpan.Zero);
+    public static readonly DateTimeOffset ReleaseCheckedAt = new(2026, 12, 26, 12, 0, 0, TimeSpan.Zero);
 
     /// <summary>
     /// СНИМОК ЦЕН ДЛЯ КАДРА «ПИКИ И ТАРИФЫ» — ЧИСЛА СТРАНИЦЫ ЦЕН (U16, 2.4.0).
@@ -219,6 +220,51 @@ public static class ShotSamples
         Process,
         string.Format(CultureInfo.CurrentCulture, PanelStrings.SrvAnswersFormat, Port));
 
+    /// <summary>
+    /// ХВОСТ ОБРАЗЦОВОГО ПАДЕНИЯ: обычная ошибка загрузки модуля Node — ничьих данных в ней нет.
+    /// </summary>
+    public const string CrashTailLine =
+        "node:internal/modules/cjs/loader:1228 throw err; Error: Cannot find module";
+
+    /// <summary>
+    /// СОСТОЯНИЕ «СЕРВЕР ЗАВЕРШИЛСЯ САМ» (кадр `main-crash`, замечание владельца t85).
+    ///
+    /// **Слова — от домена, а не от кадра.** Текст собирает `ServerCrashText.WindowText` — тот же
+    /// код, что и у живого окна после падения, поэтому кадр не может разойтись с ним словами
+    /// (в окне останется только КОРОТКАЯ строка, полный текст — в подсказке).
+    ///
+    /// **Числа образцовые:** код выхода 1 и номер процесса 4242 — те же литералы, что у остальных
+    /// кадров; пути файла журнала в кадре нет вовсе (ничьих путей), и «где искать» домен говорит сам.
+    /// </summary>
+    public static ServerState Crash()
+    {
+        const int pid = 4242;
+        const int exitCode = 1;
+
+        var crash = new ServerCrash(
+            pid,
+            exitCode,
+            CheckedAt,
+            new[] { CrashTailLine });
+
+        var evidence = new EngineCrashEvidence(
+            pid,
+            exitCode,
+            CodeUnknown: false,
+            CheckedAt,
+            LogPath: string.Empty,
+            LogFileExists: false,
+            LogBytes: 0,
+            LogLines: 0);
+
+        // ФАЙЛА ЖУРНАЛА У КАДРА НЕТ (ничьи пути не подставляем), а говорим то же, что сказал бы
+        // домен после падения: полный вывод — в журнале панели, файл этого запуска.
+        var note = ServerCrashText.WindowNote(
+            pid, EngineLogAbsence.None, exists: true, empty: false, maskedPath: string.Empty);
+
+        return ServerState.Stopped(0, ServerCrashText.WindowText(crash, note), evidence);
+    }
+
     /// <summary>Запись о найденном сервере для кадра «два найденных сервера» — выдуманная.</summary>
     public static FoundServer Found(int port, int pid, string? ownVersion = null) =>
         new(port, pid, Process, ownVersion is null ? string.Empty : EngineDir, ownVersion ?? string.Empty);
@@ -248,6 +294,15 @@ public static class ShotSamples
     public static PeakState Peak() => PeakDecisions.State(AgentCatalog.DeepSeek, CheckedAt);
 
     /// <summary>
+    /// ПИК ИДЁТ: состояние на понедельник 02:00 UTC — внутри окна 01:00–04:00 UTC будних дней
+    /// (так агент публикует пик, `AgentProfile.PeakWindows`). Момент фиксированный: кадр не должен
+    /// зависеть от того, когда его сняли.
+    /// </summary>
+    public static PeakState PeakInPeak() => PeakDecisions.State(
+        AgentCatalog.DeepSeek,
+        new DateTimeOffset(2026, 11, 16, 2, 0, 0, TimeSpan.Zero));
+
+    /// <summary>
     /// ТЕЛЕФОН НА КАДРЕ: разрешён, калитка слушает, два устройства, живой код и адрес под маской.
     ///
     /// ⚠️ **Устройства выдуманы, и внутренние номера тут НЕ показываются** — их место занимает
@@ -260,11 +315,17 @@ public static class ShotSamples
     public static PhoneSectionInfo Phone() => new(
         Allowed: true,
         Listening: true,
-        DeviceCount: 2,
+        DeviceCount: 3,
         Devices: new[]
         {
             new PhoneDeviceView("phone-1", "12.10.2026, 11:02", "12.10.2026, 12:40", "Pixel 8"),
-            new PhoneDeviceView("phone-2", "12.10.2026, 11:31", "12.10.2026, 12:12", string.Empty),
+            // DEF-282 (живой кадр владельца 13.12): старый пропуск Яндекса БЕЗ клиентской модели —
+            // модель только в Description; рядом Chrome ТОГО ЖЕ телефона с model из client hint.
+            // На кадре до фикса это ДВЕ карточки одного телефона, после — одна с двумя сеансами.
+            new PhoneDeviceView("phone-2", "12.10.2026, 11:31", "12.10.2026, 12:12", "SM-F926B", string.Empty,
+                "yandex-inapp", "Samsung · Android 15 · SM-F926B"),
+            new PhoneDeviceView("phone-3", "13.12.2026, 21:40", "13.12.2026, 21:44", "Android", "SM-F926B",
+                "chrome", "Samsung · Android 10 · SM-F926B"),
         },
         LiveCode: true,
         ConsentText: PricingDecisions.CheckedText(PricingDecisions.Stamp(CheckedAt)),
@@ -295,8 +356,8 @@ public static class ShotSamples
                 Skill(PanelStrings.EnvSkillEntryLink, PanelStrings.EnvSkillChecked, EnvLineState.Ok, PanelStrings.EnvSkillHowLive),
                 Skill(PanelStrings.EnvSkillSessionList, PanelStrings.EnvSkillChecked, EnvLineState.Ok, PanelStrings.EnvSkillHowLive),
                 Skill(PanelStrings.EnvSkillQuestionAnswer, PanelStrings.EnvSkillChecked, EnvLineState.Ok, PanelStrings.EnvSkillHowLive),
-                // ⚠️ У постановки задачи и отмены метка — «не поддерживается сервером», а НЕ
-                // «не работает» (DEF-048, D-9): сервер такого вызова не объявляет, чинить нечего.
+                // ⚠️ У постановки задачи и отмены метка — «нет у сервера» (слово D2, 14.11.2026),
+                // а НЕ «не работает» (DEF-048, D-9): сервер такого вызова не объявляет, чинить нечего.
                 // Слово берётся тем же ключом, каким его назовёт `SkillPhrases.Word` в живом окне.
                 Skill(PanelStrings.EnvSkillTaskPrompt, PanelStrings.EnvSkillNotDeclared, EnvLineState.Error, PanelStrings.EnvSkillTaskPromptNo),
                 Skill(PanelStrings.EnvSkillTaskCancel, PanelStrings.EnvSkillNotDeclared, EnvLineState.Error, PanelStrings.EnvSkillTaskCancelNo),
@@ -426,11 +487,16 @@ public static class ShotSamples
     }
 
     /// <summary>
-    /// ТРИ ОБРАЗЦОВЫЕ КОПИИ для окна «Копии»: полная, полная и снятая перед накатом.
+    /// ПЯТЬ ОБРАЗЦОВЫХ КОПИЙ для окна «Резервное копирование»: снятая на ходу и с приватными
+    /// ключами, две обычные, снятая после поломки сервера и одна с чужим сервером внутри.
     /// ⚠️ Тип — НАСТОЯЩИЙ (<see cref="BackupEntry"/>), а не своя запись на месте: список копий
     /// раскладывает ОДИН разбор (<c>Views\BackupTableView</c>), и подставлять в него чужую форму
     /// значило бы проверять не тот вид, который увидит человек. Имя файла — выдуманное, путь —
     /// под маской, размер и число файлов — тоже выдуманы.
+    ///
+    /// ⚠️ Пометки на кадре — те же, что человек увидит в жизни (S05/S12/S18): «снята на ходу»,
+    /// «снята после поломки», «сервер не проверен», «с приватными ключами». Без них кадр
+    /// доказывал бы только колонки, а не то, ради чего таблица переделана.
     /// </summary>
     public static IReadOnlyList<BackupEntry> Backups() => new[]
     {
@@ -443,8 +509,10 @@ public static class ShotSamples
             WithEngine = true,
             WithSessions = true,
             WithCredentials = true,
+            WithKeyRing = true,
             Readable = true,
             EngineVersion = EngineVersion,
+            LiveCopy = true,
         },
         new BackupEntry
         {
@@ -454,6 +522,7 @@ public static class ShotSamples
             Files = 5_398,
             WithEngine = true,
             WithSessions = true,
+            WithCredentials = true,
             Readable = true,
             EngineVersion = EngineVersion,
         },
@@ -464,6 +533,36 @@ public static class ShotSamples
             Bytes = 126_320_640,
             Files = 5_377,
             WithEngine = true,
+            Readable = true,
+            EngineVersion = EngineVersion,
+            EngineForeign = true,
+        },
+
+        // СНЯТА ПОСЛЕ ПОЛОМКИ СЕРВЕРА: строкой видно «снята после поломки» и «сервера DSH нет»
+        // в колонке «Что внутри» — то есть копия есть, а сервера в ней нет.
+        new BackupEntry
+        {
+            Path = BackupFolder + "\\dsh2-backup-2026-10-09-0300.zip",
+            CreatedAt = new DateTime(2026, 10, 9, 3, 0, 0),
+            Bytes = 121_110_528,
+            Files = 5_201,
+            WithSessions = true,
+            WithCredentials = true,
+            Readable = true,
+            EngineBroken = true,
+            EngineMissing = 3,
+            EngineFirstMissing = "cordis",
+        },
+
+        new BackupEntry
+        {
+            Path = BackupFolder + "\\dsh2-backup-2026-10-08-0300.zip",
+            CreatedAt = new DateTime(2026, 10, 8, 3, 0, 0),
+            Bytes = 120_874_112,
+            Files = 5_188,
+            WithEngine = true,
+            WithSessions = true,
+            WithCredentials = true,
             Readable = true,
             EngineVersion = EngineVersion,
         },

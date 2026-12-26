@@ -45,7 +45,16 @@ public sealed record BackupRunResult(
     TimeSpan Took,
     bool Restricted,
     bool? Verified,
-    IReadOnlyList<string> Notes)
+    IReadOnlyList<string> Notes,
+
+    /// <summary>Состав сверен: файлов в готовом архиве столько же, сколько записано в описи (S19).</summary>
+    bool CompositionChecked = false,
+
+    /// <summary>Сколько файлов насчитано в ГОТОВОМ архиве — число для строки «сверена по составу».</summary>
+    int CompositionFiles = 0,
+
+    /// <summary>Запись отказала из-за нехватки места (S09): причина называется своими словами.</summary>
+    bool DiskFull = false)
 {
     /// <summary>
     /// Строка для отчёта и журнала. Путь показывается через маскировку, а «не проверено» никогда
@@ -56,20 +65,36 @@ public sealed record BackupRunResult(
     {
         if (!Ok) return string.Format(CultureInfo.CurrentCulture, PanelStrings.BackupNotTakenFormat, Error);
 
-        var text = string.Format(
+        var detail = string.Format(
             CultureInfo.CurrentCulture, PanelStrings.BackupEngineDoneFormat,
             BackupFormat.Size(Bytes), BackupFormat.Size(SourceBytes), Files,
             BackupFormat.Duration(Took), Reason);
 
-        text += Restricted
+        detail += Restricted
             ? PanelStrings.BackupRightsOwnerOnly
             : PanelStrings.BackupRightsOpenWarning;
 
-        text += Verified switch
+        // ТРИ ИСХОДА ПРОВЕРКИ — ТРИ РАЗНЫХ СЛОВА (S19/§5 п. 9): «проверено 7-Zip», «сверено по
+        // составу» и «не проверено» не сливаются в одно «готово». Второе — проверка БЕЗ 7-Zip:
+        // число файлов в готовом архиве против числа в описи; она ловит оборванную запись.
+        var text = Verified switch
         {
-            true => PanelStrings.BackupZipVerified,
-            false => PanelStrings.BackupZipBroken,
-            _ => PanelStrings.BackupZipUnverifiable,
+            // 7-Zip проверил — это единственное «проверена».
+            true => string.Format(
+                CultureInfo.CurrentCulture, PanelStrings.BackupDoneCheckedFormat,
+                detail + PanelStrings.BackupZipVerified),
+
+            // Проверка была и НЕ прошла (результат отказа — отдельной строкой ниже).
+            false => string.Format(
+                CultureInfo.CurrentCulture, PanelStrings.BackupNotTakenFormat, PanelStrings.BackupZipBroken),
+
+            // 7-Zip не было, но состав сверен: честное «сверена по составу», а не «проверена».
+            _ => CompositionChecked
+                ? string.Format(
+                    CultureInfo.CurrentCulture, PanelStrings.BackupDoneCompositionFormat, CompositionFiles)
+                  + " · " + detail
+                : string.Format(CultureInfo.CurrentCulture, PanelStrings.BackupDoneUncheckedFormat, detail)
+                  + " · " + PanelStrings.BackupDoneUncheckedNote,
         };
 
         return Notes.Count == 0 ? text : text + " · " + string.Join(" · ", Notes);
@@ -181,7 +206,9 @@ public static class BackupEngine
         // здесь же: они нужны только записи и проверке.
         try
         {
-            var manifest = BuildManifest(prepared, paths, engine);
+            // Здоровье сервера DSH считается ДО записи, в одной двери с описью: опись говорит
+            // то, что было на момент снятия, а не то, что хотелось бы (S05).
+            var manifest = BuildManifest(prepared, paths, engine, live: request.ServerRunning);
             var sevenZipPath = request.SevenZipPath ?? SevenZip.Find();
 
             var created = ZipWriter.Write(
@@ -255,18 +282,31 @@ public static class BackupEngine
             }
             catch (Exception exception)
             {
+                // Нехватка места бывает и на публикации: тогда причина называется своими
+                // словами, а не текстом системы (S09).
                 return Failed(
                     string.Format(
                         CultureInfo.CurrentCulture, PanelStrings.ZipCreateFailedFormat,
                         DisplayMask.Path(full), exception.Message),
                     full,
                     started.Elapsed,
-                    notes);
+                    notes,
+                    diskFull: DiskSpace.IsFull(exception));
             }
+
+            // СВЕРКА СОСТАВА БЕЗ 7-Zip (S19): перечитываем ГОТОВЫЙ архив и сверяем число файлов
+            // с описью. Контрольных сумм она не заменяет, но ловит оборванную запись и
+            // потерянные записи — и то, что проверено, можно назвать человеку.
+            // В архиве лежит ещё и САМА ОПИСЬ — она запись архива, но не файл данных (ZipWriter
+            // считает её так же). Поэтому сравниваем данные: всего записей минус одна опись.
+            var archiveEntries = ZipWriter.CountFileEntries(full);
+            var compositionFiles = archiveEntries > 0 ? archiveEntries - 1 : 0;
+            var compositionOk = archiveEntries > 0 && compositionFiles == manifest.Files.Count;
 
             return new BackupRunResult(
                 true, string.Empty, full, created.Bytes, created.Files, created.SourceBytes, created.Writer,
-                created.Reason, created.Took, restricted.Ok, verified, notes);
+                created.Reason, created.Took, restricted.Ok, verified, notes,
+                CompositionChecked: compositionOk, CompositionFiles: compositionFiles);
         }
         finally
         {
@@ -301,7 +341,7 @@ public static class BackupEngine
 
     // --- опись ---------------------------------------------------------------
 
-    private static BackupManifest BuildManifest(BackupPlan plan, AppPaths paths, DshEngine? engine)
+    private static BackupManifest BuildManifest(BackupPlan plan, AppPaths paths, DshEngine? engine, bool live)
     {
         var manifest = new BackupManifest
         {
@@ -320,6 +360,21 @@ public static class BackupEngine
             WithCredentials = false,
         };
 
+        // ЗДОРОВЬЕ СЕРВЕРА DSH НА МОМЕНТ СНЯТИЯ (S05). Сверка — ТА ЖЕ дверь, что у старта и наката
+        // (`EngineHealth.Check`): своих правил здесь нет, иначе опись и окно решили бы по-разному.
+        // Отдельный случай — BROKEN: копия снимается, но она НЕ СПАСЕНИЕ, и это сказано в описи.
+        var health = EngineHealth.Check(paths.EngineDir, paths.StateDir);
+        manifest.EngineChecked = health.Checked;
+        manifest.EngineBroken = health.Broken;
+        manifest.EngineMissing = health.Missing;
+        manifest.EngineFirstMissing = health.FirstMissing;
+
+        // ЧУЖОЙ СЕРВЕР (S02): движок нашёлся, но лежит ВНЕ папки панели — его ставил не панель
+        // и не проверяла. Флаг считается по пути, а не по слову вызывающего.
+        manifest.EngineForeign =
+            engine is not null && !OwnEngine.IsOwnBinPath(engine.BinPath, paths.EngineDir);
+
+        manifest.LiveCopy = live;
         foreach (var root in plan.Roots)
         {
             manifest.Paths[root.Prefix] = root.Directory;
@@ -338,7 +393,13 @@ public static class BackupEngine
             }
         }
 
-        FillVersions(manifest, engine);
+        // ВЕРСИЯ ПИШЕТСЯ, ТОЛЬКО ЕСЛИ ДВИЖОК ДЕЙСТВИТЕЛЬНО В КОПИИ (t26, F3). Прежде версия бралась
+        // у найденного движка даже тогда, когда его группу в копию не взяли (изолированный прогон,
+        // машинная установка без права): накат читал «копия снята сервером DSH X — той же версии»
+        // и предлагал «поставить ту же», хотя внутри архива движка нет. Теперь ноль версий = «движка
+        // в копии нет», и VersionNote говорит именно это.
+        var withEngine = plan.Roots.Any(root => BackupRootKinds.IsEngine(root.Kind));
+        FillVersions(manifest, engine, withEngine);
         return manifest;
     }
 
@@ -368,8 +429,12 @@ public static class BackupEngine
     /// у программ значило бы запускать чужие процессы во время копии. v1 так делала; в 2.0
     /// это названо, а не унаследовано молча.
     /// </summary>
-    private static void FillVersions(BackupManifest manifest, DshEngine? engine)
+    private static void FillVersions(BackupManifest manifest, DshEngine? engine, bool withEngine)
     {
+        // ДВИЖКА В КОПИИ НЕТ — И ВЕРСИИ ЕГО В ОПИСИ НЕТ (t26, F3). Иначе накат читает версию
+        // машинной установки как «движок внутри» и сравнивает её с той, что стоит сейчас.
+        if (!withEngine) return;
+
         var npm = engine is null ? null : BackupPlanner.NpmDirectory(engine);
         if (npm is null) return;
 
@@ -604,8 +669,10 @@ public static class BackupEngine
 
     // --- мелочи --------------------------------------------------------------
 
-    private static BackupRunResult Failed(string error, string archivePath, TimeSpan took, IReadOnlyList<string> notes) =>
-        new(false, error, archivePath, 0, 0, 0, ZipWriterKind.BuiltIn, string.Empty, took, false, null, notes);
+    private static BackupRunResult Failed(
+        string error, string archivePath, TimeSpan took, IReadOnlyList<string> notes, bool diskFull = false) =>
+        new(false, error, archivePath, 0, 0, 0, ZipWriterKind.BuiltIn, string.Empty, took, false, null, notes,
+            DiskFull: diskFull);
 
     /// <summary>
     /// Вывод чужой программы в строку отчёта: обрезаем и маскируем — в нём есть путь архива,

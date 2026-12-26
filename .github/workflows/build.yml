@@ -150,13 +150,30 @@ jobs:
 
       # Архив раздатки: панель — один exe, но комплект «распаковал и запустил» людям нужен.
       # Имя архива — как у 1.x: оно жёстко зашито в инструментах winget и в панели.
+      #
+      # ⚠️ В АРХИВЕ НЕ ТОЛЬКО EXE, И ЭТО НЕ «ЛИШНИЕ ФАЙЛЫ»: LICENSE и THIRD-PARTY-NOTICES.md
+      # обязаны уехать человеку ВНУТРИ раздатки — тем же комплектом, что и в установщике
+      # (долг из журнала решений закрывается в 2.6.0). Файлы кладёт в `dist` шаг установщика
+      # (`installer/build-installer.ps1` кладёт их в папку публикации), поэтому здесь не
+      # копия, а ПРОВЕРКА «они на месте»: собрать архив без лицензий молча хуже, чем упасть.
+      #
+      # ПОРЯДОК: exe ПЕРВЫМ, лицензии за ним. Панель распаковывает архив целиком
+      # (`ZipFile.ExtractToDirectory`) и версию читает из файла по ИМЕНИ `DshPanel.exe`, а не
+      # «из единственного exe в архиве» — лишние файлы распаковку и сверку версии не ломают
+      # (проверки обновления: UpdateInstallTests, UpdateCleanupTests, UpdateRefusalLanguageTests).
+      # Порядок всё равно оставлен «панель первой»: архив открывают и руками, и первым
+      # в списке человек должен видеть то, что запускает.
       - name: Собрать архив
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         shell: pwsh
         run: |
           $zip = Join-Path (Get-Location) 'dist/DshPanel.zip'
           if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
-          Compress-Archive -Path 'dist/DshPanel.exe' -DestinationPath $zip -CompressionLevel Optimal
+          $pack = @('dist/DshPanel.exe', 'dist/LICENSE', 'dist/THIRD-PARTY-NOTICES.md')
+          foreach ($item in $pack) {
+            if (-not (Test-Path -LiteralPath $item)) { throw "в раздатке нет файла: $item" }
+          }
+          Compress-Archive -Path $pack -DestinationPath $zip -CompressionLevel Optimal
           Get-Item $zip | ForEach-Object { Write-Host ("архив: {0:N1} МБ" -f ($_.Length / 1MB)) }
 
       # Файл сумм: панель сверяет по нему скачанное, и формат у него свой —

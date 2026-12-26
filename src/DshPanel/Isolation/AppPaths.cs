@@ -194,6 +194,21 @@ public sealed class AppPaths
     public string PhonePassFile { get; }
 
     /// <summary>
+    /// КАТАЛОГ HTTPS-КАЛИТКИ: закрытый ключ и сертификат локального CA, лист для текущего адреса.
+    /// Лежит в состоянии панели (а не в репозитории и не в <c>~/.dsh</c>), поэтому изолированный
+    /// прогон получает СВОЙ CA под своим корнем и не трогает доверие владельца.
+    /// </summary>
+    public string PhoneTlsDir { get; }
+
+    public string PhoneCaCertFile => Path.Combine(PhoneTlsDir, "ca.crt");
+
+    public string PhoneCaKeyFile => Path.Combine(PhoneTlsDir, "ca.key");
+
+    public string PhoneLeafCertFile => Path.Combine(PhoneTlsDir, "server.crt");
+
+    public string PhoneLeafKeyFile => Path.Combine(PhoneTlsDir, "server.key");
+
+    /// <summary>
     /// Каталог ключей SSH текущего пользователя — тот, который по решению владельца 26.09.2026
     /// снова может попасть в копию и вернуться из неё.
     ///
@@ -229,6 +244,7 @@ public sealed class AppPaths
         InstalledFile = Path.Combine(state, "installed.json");
         EngineStateFile = Path.Combine(state, "engine.json");
         PhonePassFile = Path.Combine(state, PhonePassFileName);
+        PhoneTlsDir = Path.Combine(state, "tls");
     }
 
     /// <summary>
@@ -315,7 +331,8 @@ public sealed class AppPaths
     {
         Root, StateDir, DataDir, BackupsDir, LogFile, SettingsFile, EngineDir, NodeDir, AutostartFile,
         DshHome, CredentialsPath, SshDir, EntryLinkFile, OwnServerFile, PricingHistoryFile,
-        InstalledFile, EngineStateFile, PhonePassFile,
+        InstalledFile, EngineStateFile, PhonePassFile, PhoneTlsDir,
+        PhoneCaCertFile, PhoneCaKeyFile, PhoneLeafCertFile, PhoneLeafKeyFile,
     };
 
     /// <summary>

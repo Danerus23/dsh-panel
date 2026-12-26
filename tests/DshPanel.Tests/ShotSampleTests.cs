@@ -181,7 +181,7 @@ public class ShotSampleTests
                 $"образцовая дверь «{door}» не доезжает до окна: в разборе съёмки нет ни одного «drawers.{door}»");
         }
 
-        Assert.Contains("ShotDrawers.Backup()", program, StringComparison.Ordinal);
+        Assert.Contains("ShotDrawers.Backup(", program, StringComparison.Ordinal);
 
         // АВТОЗАПУСК И ФАКТЫ ПЕРВОГО ЗАПУСКА — ТОЖЕ ОБРАЗЦОВЫЕ, и это стережёт не только
         // «дверь доехала»: без этих двух строк кадр снова зависел бы от машины (A3) либо окно
@@ -205,7 +205,8 @@ public class ShotSampleTests
 
     /// <summary>
     /// ОБРАЗЦОВЫЕ ВЕРСИИ КАДРОВ ОБНОВЛЕНИЯ ЗАКРЕПЛЕНЫ ЧИСЛАМИ, И НОМЕРА НЕ РАСХОДЯТСЯ
-    /// С «О ПРОГРАММЕ» (DEF-009; редакция 2.5.0 — решение капитана 14.11.2026, t23).
+    /// С «О ПРОГРАММЕ» (DEF-009; редакция 2.5.0 — решение капитана 14.11.2026, t23;
+    /// редакция 2.6.0 — 26.12.2026, t5 публикации).
     ///
     /// **От какого случая.** Прежде установленная версия на кадре была СТАРЕЕ выпуска, чтобы
     /// показать «есть новее»; для витрины 2.5.0 это давало ДВА разных номера в одном витринном
@@ -218,21 +219,21 @@ public class ShotSampleTests
     /// противоречить друг другу, даже когда каждое число по отдельности верно.
     ///
     /// Мутации, которые обязаны упасть: вернуть установленную 2.4.5 (номера разойдутся) ·
-    /// назвать доступным выпуск, которого нет (2.6.0).
+    /// назвать доступным выпуск, которого нет (2.7.0).
     /// </summary>
     [Fact]
     public void Образцовые_версии_кадров_обновления_закреплены_и_выпуск_новее()
     {
-        Assert.Equal("2.5.0", ShotSamples.UpdateInstalled);
-        Assert.Equal("2.5.0", ShotSamples.UpdateVersion);
+        Assert.Equal("2.6.0", ShotSamples.UpdateInstalled);
+        Assert.Equal("2.6.0", ShotSamples.UpdateVersion);
 
         Assert.False(
             UpdateDecisions.IsNewer("v" + ShotSamples.UpdateVersion, ShotSamples.UpdateInstalled),
             "номера разошлись — один витринный ряд снова покажет два разных «установлено»");
 
-        // ВЕРСИИ, КОТОРОЙ НЕТ, НА КАДРАХ НЕТ: 2.6.0 ещё не выпущена.
-        Assert.NotEqual("2.6.0", ShotSamples.UpdateVersion);
-        Assert.NotEqual("2.6.0", ShotSamples.UpdateInstalled);
+        // ВЕРСИИ, КОТОРОЙ НЕТ, НА КАДРАХ НЕТ: 2.7.0 ещё не выпущена.
+        Assert.NotEqual("2.7.0", ShotSamples.UpdateVersion);
+        Assert.NotEqual("2.7.0", ShotSamples.UpdateInstalled);
     }
 
     /// <summary>
@@ -257,12 +258,12 @@ public class ShotSampleTests
     {
         var door = ShotDrawers.PreparedInstall();
 
-        var prepared = door.Prepare("v2.5.0", ReleaseAssets.None);
+        var prepared = door.Prepare("v2.6.0", ReleaseAssets.None);
 
         Assert.True(prepared.Ok, "дверь кадра «подготовлено» отказывает — карточки замены в кадре не будет");
 
         // ПУТЬ СБОРКИ — ЛИТЕРАЛ ПОД МАСКОЙ: так его увидит человек, и личного в нём нет.
-        Assert.Equal(@"~\AppData\Local\DshPanel2\state\update\2.5.0", prepared.StagedFolder);
+        Assert.Equal(@"~\AppData\Local\DshPanel2\state\update\2.6.0", prepared.StagedFolder);
         Assert.DoesNotContain("Users", prepared.StagedFolder, StringComparison.OrdinalIgnoreCase);
 
         // ЗАМЕНА — ОТКАЗ СЛОВАМИ: на кадре нажимать некому, а «успех» соврал бы о работе, которой
@@ -277,7 +278,7 @@ public class ShotSampleTests
 
         // И СОСЕДНЯЯ ДВЕРЬ НЕ ТРОНУТА: прочие кадры по-прежнему снимаются с отказом.
         Assert.False(
-            ShotDrawers.Install().Prepare("v2.5.0", ReleaseAssets.None).Ok,
+            ShotDrawers.Install().Prepare("v2.6.0", ReleaseAssets.None).Ok,
             "дверь остальных кадров начала «готовить» — записанное правило съёмки подменено");
     }
 
@@ -294,18 +295,31 @@ public class ShotSampleTests
     [Fact]
     public void У_кадров_съёмки_есть_что_показать()
     {
-        Assert.Equal(2, ShotSamples.Phone().Devices.Count);
+        // DEF-282: в образце ТРИ записи — старый пропуск Яндекса (Model пуст) + Chrome того же
+        // телефона (Model=SM-F926B) и другой телефон; после группировки на кадре «2 · 3».
+        Assert.Equal(3, ShotSamples.Phone().Devices.Count);
+        Assert.Equal(ShotSamples.Phone().DeviceCount, ShotSamples.Phone().Devices.Count);
         Assert.True(ShotSamples.Phone().Listening);
         Assert.True(ShotSamples.Phone().LiveCode);
         Assert.False(string.IsNullOrWhiteSpace(ShotSamples.PhoneCode));
 
-        Assert.Equal(3, ShotSamples.Backups().Count);
+        // ПЯТЬ КОПИЙ: на кадре должны быть видны ВСЕ пометки строки (t7) — «снята на ходу»,
+        // «снята после поломки», «сервер не проверен», «с приватными ключами», — и копия без сервера.
+        Assert.Equal(5, ShotSamples.Backups().Count);
         Assert.All(ShotSamples.Backups(), entry =>
         {
             Assert.True(entry.Bytes > 0, $"{entry.Name}: размер копии нулевой — в кадре будет «0 Б»");
             Assert.True(entry.Files > 0, $"{entry.Name}: число файлов копии нулевое");
             Assert.True(entry.Readable, $"{entry.Name}: копия помечена нечитаемой");
         });
+
+        // И пометки на кадре — НАСТОЯЩИЕ: их собирает сам список копий из полей записи.
+        var marks = ShotSamples.Backups().SelectMany(entry => entry.Marks).ToList();
+
+        Assert.Contains(PanelStrings.BackupFeatureLive, marks);
+        Assert.Contains(PanelStrings.BackupFeatureBroken, marks);
+        Assert.Contains(PanelStrings.BackupFeatureForeign, marks);
+        Assert.Contains(PanelStrings.BackupFeaturePrivateKeys, marks);
 
         Assert.True(ShotSamples.Balance > 0, "баланс на кадре нулевой — это читается как «денег нет»");
 

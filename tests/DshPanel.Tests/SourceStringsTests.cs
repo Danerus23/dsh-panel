@@ -189,6 +189,32 @@ public class SourceStringsTests
 
     // ---- проверка 1: каждая строка панели где-то используется -------------------------------
 
+    /// <summary>
+    /// СЛОВА, ОБЪЯВЛЕННЫЕ ДО СВОЕГО ОКНА, — и это НАЗВАННОЕ исключение, а не тишина.
+    ///
+    /// Основание: слово владельца 28.11.2026 — 13 слов и 5 строк `aria-valuetext` внести ОДНИМ
+    /// общим шагом ДО кода окон, «чтобы код не изобрёл своё». Пока окно не написано, показывать
+    /// их негде, и проверка «каждая строка где-то используется» назвала бы их мёртвыми.
+    ///
+    /// ⚠️ Список стережётся С ДВУХ СТОРОН, как исключения `PanelRhythmTests`:
+    ///   * слово из списка, которое УЖЕ показывают, — провал («показали — уберите из списка»),
+    ///     иначе список тихо разрешал бы будущую мёртвую строку;
+    ///   * имя из списка, которого нет в `PanelStrings`, — тоже провал (опечатка сторожа).
+    /// Поэтому список может только сокращаться: каждое новое окно уносит из него свои слова.
+    /// </summary>
+    public static readonly (string Name, string Why)[] StagedForNextWindows =
+    {
+        ("BackupWhereLabel", "t12 копии: подпись «Куда»"),
+        ("BackupConsentsLabel", "t12 копии: подпись группы разрешений «Согласия»"),
+        ("BackupRestoredLabel", "t12 копии: подпись итога «Что вернулось»"),
+        ("BackupUnreadableNote", "t12 копии: «Копия прочитана, но разложить её нельзя.»"),
+        ("SettingsRepairSectionTitle", "t11 настройки: раздел «Починка»"),
+        ("AboutCodeButtonFixedNote", "t11 настройки: строка «Исправлено: кнопка выпуска кода…»"),
+        ("PhoneShowAllButton", "t11 настройки: кнопка «Показать все» при >3 устройствах"),
+        ("PricingChangeCurrentNote", "t14 история цен: «текущие · цены выросли на входе»"),
+        ("AriaUpdateRunning", "полоса хода обновления: aria-valuetext «обновление идёт»"),
+    };
+
     [Fact]
     public void Каждая_строка_панели_где_то_используется()
     {
@@ -198,7 +224,11 @@ public class SourceStringsTests
         var members = PanelStringMembers();
         Assert.True(members.Count > 200, $"членов PanelStrings: {members.Count} — отражение вернуло не тот тип");
 
-        var unused = UnusedMembers(members, sources);
+        var staged = StagedForNextWindows.Select(entry => entry.Name).ToHashSet(StringComparer.Ordinal);
+
+        var unused = UnusedMembers(members, sources)
+            .Where(name => !staged.Contains(name))
+            .ToList();
 
         Assert.True(
             unused.Count == 0,
@@ -206,6 +236,43 @@ public class SourceStringsTests
             $"Имена ({NameList(unused)}). " +
             "Проверка только называет их: удалять строку или заводить ей вызов — решение дирижёра, " +
             "и принимать его молча эта проверка не даёт.");
+    }
+
+    /// <summary>
+    /// ОБРАТНАЯ СТОРОНА СПИСКА «СЛОВА ДО СВОЕГО ОКНА»: он не смеет ни протухнуть, ни отрасти молча.
+    ///
+    /// Провал, если слово из списка УЖЕ показывают: значит окно написано, и слово обязано уйти
+    /// из списка — иначе список станет разрешением на будущую мёртвую строку.
+    /// Провал, если имени из списка нет в `PanelStrings`: сторож стережёт пустое место.
+    /// </summary>
+    [Fact]
+    public void Слова_до_своего_окна_не_залежались()
+    {
+        var root = RequireRepositoryRoot();
+        var sources = ProductSourceText(ReadProductSources(root));
+
+        var members = PanelStringMembers();
+        var unused = UnusedMembers(members, sources).ToHashSet(StringComparer.Ordinal);
+
+        var unknown = StagedForNextWindows
+            .Select(entry => entry.Name)
+            .Where(name => !members.Contains(name))
+            .ToList();
+
+        Assert.True(
+            unknown.Count == 0,
+            "в списке «слова до своего окна» имена, которых нет в PanelStrings: " +
+            string.Join(", ", unknown));
+
+        var alreadyShown = StagedForNextWindows
+            .Where(entry => !unused.Contains(entry.Name))
+            .Select(entry => entry.Name + " (" + entry.Why + ")")
+            .ToList();
+
+        Assert.True(
+            alreadyShown.Count == 0,
+            "слово уже показывают, а оно всё ещё в списке «до своего окна» — уберите его оттуда: " +
+            string.Join("; ", alreadyShown));
     }
 
     private static List<string> PanelStringMembers() =>

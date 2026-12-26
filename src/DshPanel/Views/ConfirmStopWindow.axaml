@@ -1,18 +1,45 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="DshPanel.Views.ConfirmStopWindow"
-        Width="560" SizeToContent="Height"
+        Width="560" Height="300"
         MinWidth="440"
         CanResize="False"
         ShowInTaskbar="False"
-        WindowStartupLocation="CenterOwner">
-  <!-- Текстов в разметке нет: заголовок, вопрос и подписи кнопок ставит `Attach` из PanelStrings. -->
-  <StackPanel Margin="24" Spacing="16">
-    <TextBlock x:Name="QuestionText" TextWrapping="Wrap" FontSize="14" />
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource PanelBgBrush}">
+  <!--
+    ШАБЛОН УТВЕРЖДЁННОГО ДИАЛОГА (T7, `dialogs/01-confirm-stop.html`, слово владельца 28.11.2026):
+    метка тона КРУЖКОМ 32 со знаком «!» (`bad` — вопрос про остановку живого сервера, и это не
+    «просто да/нет»), ЗАГОЛОВОК 20 отдельной строкой, тело 14; действия — «Отмена» СЛЕВА,
+    опасное действие справа, красной заливкой (`panelDanger`).
 
-    <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Right">
-      <Button x:Name="ConfirmButton" />
-      <Button x:Name="CancelButton" IsCancel="True" />
+    Текстов в разметке нет: заголовок, вопрос и подписи кнопок ставит код из PanelStrings.
+
+    ⚠️ КЛАВИАТУРА НЕ РАВНА ВИЗУАЛЬНОМУ ПОРЯДКУ: `Esc` закрывает окно ответом «нет»
+    (`IsCancel` у «Отмены»), а действия по Enter нет ни у одной кнопки — случайное нажатие
+    не должно гасить живой сервер. Место кнопки и её клавиша — разные решения.
+  -->
+  <Grid Margin="24,16" RowDefinitions="Auto,14,Auto,*,16,Auto">
+
+    <!-- МЕТКА ТОНА И ЗАГОЛОВОК: кружок «плохо» и слово из словаря (`ConfirmStopTitle`). -->
+    <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="12">
+      <Border x:Name="ToneMark" Classes="panelMark" Background="{DynamicResource PanelBadBgBrush}">
+        <Path Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center"
+              Stretch="Uniform" Stroke="{DynamicResource PanelBadBrush}" StrokeThickness="1.8"
+              StrokeLineCap="Round"
+              Data="M10,2.4 A7.6,7.6 0 1 1 9.99,2.4 M10,6.5 V10.7 M10,13.6 H10.01" />
+      </Border>
+
+      <TextBlock x:Name="HeadingText" TextWrapping="Wrap" VerticalAlignment="Center"
+                 FontSize="{DynamicResource PanelValueSize}" FontWeight="SemiBold" />
     </StackPanel>
-  </StackPanel>
+
+    <TextBlock x:Name="QuestionText" Grid.Row="2" TextWrapping="Wrap"
+               FontSize="{DynamicResource PanelBodySize}" />
+
+    <StackPanel Grid.Row="5" Orientation="Horizontal" Spacing="12" HorizontalAlignment="Right" Margin="0,0,0,4">
+      <Button x:Name="CancelButton" Classes="panelSecondary" IsCancel="True" />
+      <Button x:Name="ConfirmButton" Classes="panelDanger" />
+    </StackPanel>
+  </Grid>
 </Window>

@@ -15,8 +15,20 @@
 // видимым над ней; (2) если браузер всё равно дёрнул прокрутку из-за ввода, возвращаем её на место
 // (якорь — позиция до ввода). Второе ограничено 200 мс после ввода, чтобы не спорить с человеком,
 // который сам листает ленту.
+//
+// DEF-311 (15.12): якорь — позиция до ввода ПРИ ТОЙ ЖЕ клавиатуре. Смена врезки после фокуса
+// (клавиатура открылась/закрылась) законно двигает страницу через DEF-297; возврат к старому
+// якорю на первом символе давал дрейф ленты без роста композера. Тогда якорь перебазируется.
+//
+// DEF-314 (15.12, живая находка владельца): фокус/клавиатура при чтении ВЫШЕ низа тоже двигали
+// ленту. Нативный scroll-into-view телефона (кадр: +185 px плавно при подъёме клавиатуры) никто не
+// возвращал, а возврат к якорю фокуса на вводе, наоборот, уводил к низу после того, как человек сам
+// прокрутил вверх при открытой клавиатуре. Теперь с лентой (`stick`): ввод не скроллит вовсе; выше
+// низа — сторож позиции чтения на фокусе/клавиатуре (отменяется своим touchmove/wheel), у низа —
+// прежнее поведение DEF-311 (якорь фокуса). Без ленты («Новая задача») — тот же якорь.
 
 import { useEffect, type RefObject } from "react";
+import { bottomInset } from "./useVisualViewportInset";
 
 /** Насколько сдвиг считается «дёрганьем», а не намеренной прокруткой. */
 const JUMP_PX = 4;
@@ -24,44 +36,59 @@ const JUMP_PX = 4;
 /** Сколько ждём прокрутку браузера после ввода, прежде чем вернуть своё место. */
 const RESTORE_MS = 200;
 
+/** Досев сторожа позиции чтения после фокуса/подъёма клавиатуры (DEF-314): нативный
+ *  scroll-into-view на телефоне идёт ~84 мс, клавиатура — сотни мс; за этот срок сторож успевает. */
+const HOLD_DELAYS = [80, 160, 240, 320, 480, 700] as const;
+
+/** Сдвиг пальца, с которого касание считается прокруткой, а не дребезгом тапа (DEF-314). */
+const TOUCH_SCROLL_PX = 8;
+
 /**
  * Держит полосу над клавиатурой и не даёт браузеру увести ленту при наборе.
  * `fieldRef` — поле задачи: якорь прокрутки ставится на фокус, проверяется после ввода.
  */
-export function useKeyboardInset(fieldRef: RefObject<HTMLTextAreaElement | null>): void {
+export function useKeyboardInset(
+  fieldRef: RefObject<HTMLTextAreaElement | null>,
+  /** Экран с лентой (`SessionScreen`): прокруткой владеет лента, только пока `stick.current`.
+   *  Не передан («Новая задача») — хук возвращает якорь фокуса на вводе, как раньше. */
+  stick?: RefObject<boolean>,
+): void {
   // (1) Величина клавиатуры → CSS-переменная. Нет `visualViewport` — нет и клавиатуры в расчёте.
   useEffect(() => {
     const viewport = window.visualViewport;
     if (viewport === null || viewport === undefined) return;
 
+    // ВРЕЗКА — ТОЛЬКО КЛАВИАТУРА (t14): `bottomInset()` отдаёт 0 на адресную строку, иначе при
+    // каждой прокрутке ленты (`visualViewport.scroll`/`resize` с промежуточными высотами) поле
+    // отрывалось бы от низа и пристыковывалось обратно после отпускания пальца.
     const apply = () => {
-      const inset = Math.max(
-        0,
-        Math.round(window.innerHeight - (viewport.height + viewport.offsetTop)),
-      );
-      document.documentElement.style.setProperty("--dp-keyboard-inset", `${inset}px`);
+      document.documentElement.style.setProperty("--dp-keyboard-inset", `${bottomInset()}px`);
     };
 
     apply();
+    // Слушаем ТОЛЬКО `resize` (клавиатура) — `scroll` вьюпорта не слушаем: он и есть прокрутка (t14).
     viewport.addEventListener("resize", apply);
-    viewport.addEventListener("scroll", apply);
     return () => {
       viewport.removeEventListener("resize", apply);
-      viewport.removeEventListener("scroll", apply);
       document.documentElement.style.removeProperty("--dp-keyboard-inset");
     };
   }, []);
 
-  // (2) Возврат прокрутки после ввода: браузер прокручивает страницу к каретке — лента «уезжает».
+  // (2a) БЕЗ ЛЕНТЫ («Новая задача» и прочие формы): прежний возврат к якорю фокуса на вводе.
+  // С экраном, который сам держит низ (`stick`), эта ветка не работает — см. (2b).
   useEffect(() => {
+    if (stick !== undefined) return;
     const field = fieldRef.current;
     if (field === null) return;
 
     let anchor: number | null = null;
+    /** Врезка клавиатуры в миг якоря: если она сменилась, якорь уже не «место до ввода» (DEF-311). */
+    let anchorInset = 0;
     let timer = 0;
 
     const remember = () => {
       anchor = window.scrollY;
+      anchorInset = bottomInset();
     };
 
     const restore = (target: number) => {
@@ -69,7 +96,16 @@ export function useKeyboardInset(fieldRef: RefObject<HTMLTextAreaElement | null>
     };
 
     const onInput = () => {
-      if (anchor === null) anchor = window.scrollY;
+      // DEF-311 (замечание №3 владельца 15.12): клавиатура открылась/закрылась ПОСЛЕ фокуса —
+      // страница законно сдвинулась вместе с врезкой (DEF-297 держит живой конец). Старый якорь
+      // уже не «место до ввода»: возврат к нему на первом же символе уводил ленту вниз даже без
+      // роста композера. Перебазируемся на текущую позицию и дальше стережём уже её.
+      const inset = bottomInset();
+      if (anchor === null || inset !== anchorInset) {
+        anchor = window.scrollY;
+        anchorInset = inset;
+        return;
+      }
       const target = anchor;
       // Браузер прокручивает и синхронно, и кадром позже — проверяем оба раза.
       requestAnimationFrame(() => restore(target));
@@ -84,5 +120,125 @@ export function useKeyboardInset(fieldRef: RefObject<HTMLTextAreaElement | null>
       field.removeEventListener("input", onInput);
       window.clearTimeout(timer);
     };
-  }, [fieldRef]);
+  }, [fieldRef, stick]);
+
+  // (2b) ЭКРАН С ЛЕНТОЙ (DEF-314): прокруткой владеет лента (`SessionScreen`, `stick` — «человек у низа»).
+  //   • ВЫШЕ низа (stick=false): фокус/клавиатура/ввод не двигают страницу. Нативный scroll-into-view
+  //     фокуса на телефоне (замер владельца: +185 px плавно при подъёме клавиатуры) возвращается к
+  //     позиции, снятой на фокусе; ввод сам по себе не скроллит.
+  //   • У низа (stick=true): прежнее поведение DEF-311 (якорь фокуса, перебазирование при смене врезки).
+  //   • Своя прокрутка человека (touchmove/wheel) отменяет сторож — не спорим с чтением.
+  useEffect(() => {
+    if (stick === undefined) return;
+    const field = fieldRef.current;
+    if (field === null) return;
+
+    let anchor: number | null = null;
+    /** Врезка клавиатуры в миг якоря (DEF-311) — для ветки «у низа, прежнее поведение» */
+    let anchorInset = 0;
+    let holding = false;
+    let userMoved = false;
+    let holdTimers: number[] = [];
+    let bottomTimer = 0;
+
+    const clearHold = () => {
+      for (const item of holdTimers) window.clearTimeout(item);
+      holdTimers = [];
+    };
+    const stopHold = () => {
+      clearHold();
+      holding = false;
+      anchor = null;
+    };
+    // Своя прокрутка человека: тап (даже с дребезгом < 8 px) сторож не отменяет; жест прокрутки — да.
+    let touchStart: { x: number; y: number } | null = null;
+    const markUser = () => {
+      userMoved = true;
+      stopHold();
+    };
+    const onTouchStart = (event: TouchEvent) => {
+      const point = event.touches[0];
+      touchStart = point === undefined ? null : { x: point.clientX, y: point.clientY };
+    };
+    const onTouchMove = (event: TouchEvent) => {
+      const point = event.touches[0];
+      if (point === undefined || touchStart === null) return;
+      if (
+        Math.hypot(point.clientX - touchStart.x, point.clientY - touchStart.y) > TOUCH_SCROLL_PX
+      ) {
+        markUser();
+      }
+    };
+    const onTouchEnd = () => {
+      touchStart = null;
+    };
+    const restore = (target: number) => {
+      if (Math.abs(window.scrollY - target) > JUMP_PX) window.scrollTo(0, target);
+    };
+    const holdRestore = () => {
+      if (!holding || userMoved || anchor === null) return;
+      restore(anchor);
+    };
+    const scheduleHold = () => {
+      if (!holding) return;
+      clearHold();
+      holdRestore();
+      for (const delay of HOLD_DELAYS) holdTimers.push(window.setTimeout(holdRestore, delay));
+    };
+    const onFocus = () => {
+      userMoved = false;
+      stopHold();
+      anchor = window.scrollY;
+      anchorInset = bottomInset();
+      // Читает выше низа — стережём позицию, пока поднимается клавиатура: нативный
+      // scroll-into-view фокуса на телефоне уводил ленту вниз (DEF-314, замер +185 px).
+      if (!stick.current) {
+        holding = true;
+        scheduleHold();
+      }
+    };
+    const onInput = () => {
+      // Выше низа ввод НЕ двигает ленту (DEF-314): ни к якорю фокуса, ни к низу.
+      if (!stick.current) return;
+      // У низа — прежнее поведение DEF-311 (якорь фокуса; смена врезки — перебазирование).
+      const inset = bottomInset();
+      if (anchor === null || inset !== anchorInset) {
+        anchor = window.scrollY;
+        anchorInset = inset;
+        return;
+      }
+      const target = anchor;
+      window.requestAnimationFrame(() => restore(target));
+      window.clearTimeout(bottomTimer);
+      bottomTimer = window.setTimeout(() => restore(target), RESTORE_MS);
+    };
+    const onViewportResize = () => {
+      // Клавиатура поднимается уже после фокуса — продлеваем сторож позиции чтения.
+      if (holding) scheduleHold();
+    };
+    const onBlur = () => stopHold();
+
+    field.addEventListener("focus", onFocus);
+    field.addEventListener("input", onInput);
+    field.addEventListener("blur", onBlur);
+    window.visualViewport?.addEventListener("resize", onViewportResize);
+    window.addEventListener("touchstart", onTouchStart, { passive: true });
+    window.addEventListener("touchmove", onTouchMove, { passive: true });
+    window.addEventListener("touchend", onTouchEnd, { passive: true });
+    window.addEventListener("touchcancel", onTouchEnd, { passive: true });
+    window.addEventListener("wheel", markUser, { passive: true });
+    return () => {
+      field.removeEventListener("focus", onFocus);
+      field.removeEventListener("input", onInput);
+      field.removeEventListener("blur", onBlur);
+      window.visualViewport?.removeEventListener("resize", onViewportResize);
+      window.removeEventListener("touchstart", onTouchStart);
+      window.removeEventListener("touchmove", onTouchMove);
+      window.removeEventListener("touchend", onTouchEnd);
+      window.removeEventListener("touchcancel", onTouchEnd);
+      window.removeEventListener("wheel", markUser);
+      clearHold();
+      window.clearTimeout(bottomTimer);
+    };
+  }, [fieldRef, stick]);
 }

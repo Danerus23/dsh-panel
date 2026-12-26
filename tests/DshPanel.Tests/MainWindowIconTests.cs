@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Avalonia.VisualTree;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using DshPanel.Server;
@@ -36,8 +37,9 @@ public class MainWindowIconTests
     /// <summary>Подписи кнопок, которые обязаны нести значок, — по ИМЕНИ органа.</summary>
     private static readonly string[] IconButtons =
     {
-        "StartServerButton", "RestartServerButton", "StopServerButton",
-        "OpenAgentButton", "RefreshBalanceButton", "PeakButton",
+        // «Открыть агента» убрана владельцем (T3c): на её месте выбор агента — выпадающий
+        // список, а не кнопка со значком.
+        "StartServerButton", "StopServerButton", "RestartServerButton", "PeakButton",
         "SettingsButton", "BackupsButton",
     };
 
@@ -88,31 +90,25 @@ public class MainWindowIconTests
         // `ToString()` отдаёт ИМЯ ТИПА («Avalonia.Media.StreamGeometry»), и сравнение выходило бы
         // «равны» для любых двух значков. На этом проверка попалась дважды — сначала на органе,
         // потом на самой форме.
-        var play = PanelGlyph.Play.Bounds;
-        var stop = PanelGlyph.Stop.Bounds;
-        var restart = PanelGlyph.Restart.Bounds;
-        var refresh = PanelGlyph.Circle.Bounds;
+        // СЛОВО ВЛАДЕЛЬЦА 29.11.2026: у действий строки ТЕПЕРЬ есть значки — квадрат и стрелка.
+        var start = window.FindControl<Button>("StartServerButton")!;
 
-        Assert.NotEqual(play, stop);
-        Assert.NotEqual(play, restart);
-        Assert.NotEqual(stop, restart);
+        Assert.NotNull(PanelTestStand.Icon(start));
 
-        // «Обновить баланс» — тоже со своей формой: круговая стрелка не должна совпасть
-        // ни с одной из кнопок сервера.
-        Assert.NotEqual(refresh, play);
-        Assert.NotEqual(refresh, stop);
-        Assert.NotEqual(refresh, restart);
-
-        // И на экране у четырёх кнопок четыре РАЗНЫХ органа-значка: форма доехала до окна,
-        // а не осталась в описании.
-        var shown = new[] { "StartServerButton", "RestartServerButton", "StopServerButton", "RefreshBalanceButton" }
-            .Select(name => PanelTestStand.Icon(window.FindControl<Button>(name)!)!.Data)
+        var shapes = new[] { "StartServerButton", "StopServerButton", "RestartServerButton" }
+            .Select(name => PanelTestStand.Icon(window.FindControl<Button>(name)!)!.Data!.Bounds)
             .Distinct()
             .Count();
 
-        Assert.Equal(4, shown);
+        Assert.Equal(3, shapes);
 
-        // И у дверей значки тоже разные: копии, настройки и пики — разные вещи.
+        // ⚠️ «ОБНОВИТЬ БАЛАНС» — ИСКЛЮЧЕНИЕ, И ОНО НАЗВАНО: владелец попросил иконку в правом
+        // нижнем углу плитки баланса (T3c, `.balrefresh`), а не текстовую дверь. Значок есть,
+        // видимой подписи нет — её заменяет доступное имя (его стережёт AccessibleNamesTests).
+        var refresh = window.FindControl<Button>("RefreshBalanceButton")!;
+        Assert.NotNull(PanelTestStand.Icon(refresh));
+        Assert.True(string.IsNullOrWhiteSpace(PanelTestStand.Label(refresh)));
+        // И у дверей значки разные: копии, настройки и пики — разные вещи.
         var doors = new[] { "BackupsButton", "SettingsButton", "PeakButton" }
             .Select(name => PanelTestStand.Icon(window.FindControl<Button>(name)!)!.Data)
             .Distinct()
@@ -124,7 +120,7 @@ public class MainWindowIconTests
     }
 
     /// <summary>
-    /// ПОДПИСЬ КНОПКИ СЕРВЕРА МЕНЯЕТСЯ ВМЕСТЕ СО ЗНАЧКОМ. У найденного и взятого под управление
+    /// ПОДПИСЬ КНОПКИ СЕРВЕРА МЕНЯЕТСЯ, А ЗНАЧОК ОСТАЁТСЯ (слово 29.11.2026 отменило DEF-233).
     /// сервера «Остановить» и «Перезапустить» спрашивают подтверждения и подписываются иначе —
     /// и после смены состояния ЗНАЧОК ОБЯЗАН ОСТАТЬСЯ: прямое присваивание `Content` стёрло бы
     /// его и оставило голый текст.
@@ -143,8 +139,6 @@ public class MainWindowIconTests
 
         var before = PanelTestStand.Label(window.FindControl<Button>("StopServerButton")!);
 
-        Assert.NotNull(PanelTestStand.Icon(window.FindControl<Button>("StopServerButton")!));
-
         // Сервер работает и он ВСТРОЕННЫЙ (взят под управление, подтверждения ещё не запоминали):
         // кнопки обязаны предложить спросить — «Остановить…» вместо «Остановить».
         var adopted = new PanelTestStand.StubServer(
@@ -162,10 +156,150 @@ public class MainWindowIconTests
 
         var stop = second.FindControl<Button>("StopServerButton")!;
 
+        // СЛОВО 29.11.2026: значок не теряется при смене подписи.
         Assert.NotNull(PanelTestStand.Icon(stop));
         Assert.False(string.IsNullOrWhiteSpace(PanelTestStand.Label(stop)));
 
         second.Close();
+        window.Close();
+    }
+    /// <summary>
+    /// <summary>
+    /// ОСТАНОВКА — ИНДИКАТОР ОДИН, У ВЕРДИКТА (t82, решение владельца 05.12.2026).
+    ///
+    /// **Что снято и почему.** t81 крутила значок нажатой кнопки, и рядом с точкой вердикта
+    /// получалось ДВА индикатора; владелец выбрал один — дугу у вердикта. Значок кнопки теперь
+    /// СТАТИЧЕН всё время операции: вращающегося преобразования у него нет вовсе, и он не
+    /// подменяется. Проверка утверждает именно это, а не «флаг анимации снят».
+    /// </summary>
+    [AvaloniaFact]
+    public void Остановка_не_крутит_значок_индикатор_у_вердикта()
+    {
+        var stub = new PanelTestStand.StubServer(Running, ServerOwner.Panel);
+        var window = PanelTestStand.MainWith(stub);
+
+        window.Show();
+        PanelTestStand.Settle();
+
+        var stop = window.FindControl<Button>("StopServerButton")!;
+        var restart = window.FindControl<Button>("RestartServerButton")!;
+        var stopIcon = PanelTestStand.Icon(stop);
+        var restartIcon = PanelTestStand.Icon(restart);
+
+        Assert.NotNull(stopIcon);
+        Assert.NotNull(restartIcon);
+
+        // БЕЗ Settle: мгновенный StubServer успел бы кончить операцию, и мерился бы покой.
+        stop.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+
+        Assert.True(window.BusyForTests, "остановка кончилась до замера — это не занятость");
+        Assert.True(window.VerdictArcVisible, "дуги вердикта нет — индикатора нет вовсе");
+        Assert.True(window.VerdictArcSpinning, "дуга вердикта не вращается");
+        Assert.False(window.ServerDot.IsVisible, "точка и дуга видны одновременно");
+        Assert.False(window.ServerSpinner.IsVisible, "общая дужка и дуга видны одновременно");
+        Assert.False(stop.IsEnabled);
+        Assert.False(restart.IsEnabled);
+
+        // ЗНАЧОК СТАТИЧЕН: тот же самый и без вращающегося преобразования.
+        Assert.Same(stopIcon, PanelTestStand.Icon(stop));
+        Assert.Same(restartIcon, PanelTestStand.Icon(restart));
+        Assert.Null(stopIcon!.RenderTransform);
+        Assert.Null(restartIcon!.RenderTransform);
+
+        // Остальное окно не получает ОБЩЕГО busy: плитки не гаснут.
+        Assert.DoesNotContain("panelTileQuiet", window.AddressTile.Classes);
+
+        window.EndServerStart();
+        PanelTestStand.Settle();
+
+        Assert.False(window.VerdictArcVisible, "дуга осталась после операции");
+        Assert.False(window.VerdictArcSpinning);
+        Assert.True(window.ServerDot.IsVisible, "точка не вернулась на место");
+
+        window.Close();
+    }
+
+    /// <summary>
+    /// ПЕРЕЗАПУСК — зеркальная половина t82: значок статичен, индикатор один — дуга вердикта.
+    /// Старое вращение стрелки перезапуска СНЯТО: владелец видел два индикатора и выбрал один.
+    /// </summary>
+    [AvaloniaFact]
+    public void Перезапуск_не_крутит_значок_индикатор_у_вердикта()
+    {
+        var stub = new PanelTestStand.StubServer(Running, ServerOwner.Panel);
+        var window = PanelTestStand.MainWith(stub);
+
+        window.Show();
+        PanelTestStand.Settle();
+
+        var stop = window.FindControl<Button>("StopServerButton")!;
+        var restart = window.FindControl<Button>("RestartServerButton")!;
+        var stopIcon = PanelTestStand.Icon(stop);
+        var restartIcon = PanelTestStand.Icon(restart);
+
+        Assert.NotNull(stopIcon);
+        Assert.NotNull(restartIcon);
+
+        restart.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+
+        Assert.True(window.BusyForTests, "перезапуск кончился до замера — это не занятость");
+        Assert.True(window.VerdictArcVisible, "дуги вердикта нет — индикатора нет вовсе");
+        Assert.True(window.VerdictArcSpinning, "дуга вердикта не вращается");
+        Assert.False(window.ServerDot.IsVisible, "точка и дуга видны одновременно");
+        Assert.False(window.ServerSpinner.IsVisible, "общая дужка и дуга видны одновременно");
+        Assert.False(stop.IsEnabled);
+        Assert.False(restart.IsEnabled);
+
+        Assert.Same(stopIcon, PanelTestStand.Icon(stop));
+        Assert.Same(restartIcon, PanelTestStand.Icon(restart));
+        Assert.Null(stopIcon!.RenderTransform);
+        Assert.Null(restartIcon!.RenderTransform);
+
+        window.EndServerStart();
+        PanelTestStand.Settle();
+
+        Assert.False(window.VerdictArcVisible, "дуга осталась после операции");
+        Assert.False(window.VerdictArcSpinning);
+        Assert.True(window.ServerDot.IsVisible, "точка не вернулась на место");
+
+        window.Close();
+    }
+
+    /// <summary>
+    /// ДВЕРИ-ЗНАЧКИ ПЛИТОК РИСУЮТСЯ ШТРИХОМ (t86/t87, круг 13): значок — ЛИНИИ из макета в поле
+    /// 16, показанном в 14 px.
+    ///
+    /// Мутация «сделать значок заливкой (`PathIcon`)» роняет проверку: залитый документ читался
+    /// вертикальным прямоугольником (отношение чернил 0,63 вместо 1,05), и владелец сказал
+    /// про это дважды (круги 13 и 14).
+    /// </summary>
+    [AvaloniaFact]
+    public void Двери_плиток_несут_значок_штрихом()
+    {
+        var window = Window(Running);
+        window.Show();
+        PanelTestStand.Settle();
+
+        foreach (var name in new[] { "OpenAddressButton", "OpenEngineLogButton" })
+        {
+            var button = window.FindControl<Button>(name);
+            Assert.True(button is not null, $"двери «{name}» нет в окне");
+
+            var glyph = button!.GetVisualDescendants()
+                .OfType<Avalonia.Controls.Shapes.Path>()
+                .FirstOrDefault(path => path.Classes.Contains(TileDoor.Class));
+
+            Assert.True(glyph is not null, $"у двери «{name}» нет значка-штриха");
+            Assert.NotNull(glyph!.Data);
+            Assert.Equal(TileDoor.Weight, glyph.StrokeThickness, 3);
+            Assert.NotNull(glyph.Stroke);
+
+            // ПОЛЕ МАКЕТА 16 ПОКАЗАНО В 14 px: значок не растянут по своим чернилам.
+            var box = Assert.IsType<Viewbox>(button.Content);
+            Assert.Equal(TileDoor.Size, box.Width);
+            Assert.Equal(TileDoor.Size, box.Height);
+        }
+
         window.Close();
     }
 }

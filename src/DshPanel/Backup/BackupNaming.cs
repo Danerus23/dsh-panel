@@ -170,6 +170,20 @@ public static class BackupNaming
     public static bool IsLegacy(string? name) => Kind(name) == BackupFileKind.Legacy;
 
     /// <summary>
+    /// НЕДОДЕЛАННЫЙ архив (<c>&lt;имя копии&gt;.part</c>, S10). Копией он НЕ считается и в список
+    /// не попадает, но именно он занимает место и говорит «прошлая копия не завершилась». Поиск
+    /// опирается на те же префиксы, что и всё остальное: чужой файл с хвостом .part — не наш.
+    /// </summary>
+    public static bool IsPartial(string? name)
+    {
+        var text = (name ?? string.Empty).Trim();
+        if (!text.EndsWith(".part", StringComparison.OrdinalIgnoreCase)) return false;
+
+        var kind = Kind(text[..^5]);
+        return kind is BackupFileKind.Copy or BackupFileKind.Safety or BackupFileKind.Legacy;
+    }
+
+    /// <summary>
     /// Момент копии, ВЫЧИТАННЫЙ ИЗ ИМЕНИ, — для ЧАСОВ 2.0: <c>dsh2-backup-2026-09-26-013500-full.zip</c>
     /// → 26.09.2026 01:35:00. Не разобралось — <c>null</c> («время неизвестно»), и это честный ответ:
     /// имя могло быть написано руками или остаться от прежней версии.

@@ -1,6 +1,21 @@
+using DshPanel.Shell;
 using DshPanel.Views;
 
 namespace DshPanel.Backup;
+
+/// <summary>
+/// ДЛЯ ЧЕГО СПРАШИВАЕМ ПРО СЕРВЕР. Слова вопроса и отказ гашения разные: при копии человек
+/// «снимает копию», при накате — «восстанавливает»; один и тот же текст про другое действие
+/// читался бы как обращение не к тому (S11).
+/// </summary>
+public enum BackupPurpose
+{
+    /// <summary>Снять копию.</summary>
+    Copy,
+
+    /// <summary>Разложить копию обратно (восстановление).</summary>
+    Restore,
+}
 
 /// <summary>
 /// Решение окна копий по вопросу «сервер работает — погасить?» и по тому, чем этот вопрос кончился.
@@ -15,6 +30,38 @@ namespace DshPanel.Backup;
 /// </summary>
 public static class BackupStopDecisions
 {
+    /// <summary>
+    /// Чем назвать отказ гашения: у копии и у наката СВОИ слова (S11). До этой правки при накате
+    /// человек читал «копия не снята», хотя он восстанавливал.
+    /// </summary>
+    public static string StopFailedFormat(BackupPurpose purpose) =>
+        purpose == BackupPurpose.Restore ? PanelStrings.RestoreStopFailedFormat : PanelStrings.BackupStopFailedFormat;
+
+    /// <summary>
+    /// СЛОВА ВОПРОСА — ОДНО МЕСТО НА ДВА ДЕЙСТВИЯ (S11). Окно берёт их отсюда, а не выбирает само:
+    /// у выбора есть проверка без экрана, у окна — нет.
+    /// </summary>
+    public static StopWords Words(BackupPurpose purpose) =>
+        purpose == BackupPurpose.Restore
+            ? new StopWords(
+                PanelStrings.RestoreStopTitle,
+                PanelStrings.RestoreStopQuestionFormat,
+                PanelStrings.BackupStopCancel,
+                PanelStrings.RestoreStopNo,
+                PanelStrings.RestoreStopYes,
+                PanelStrings.TipRestoreStopCancelButton,
+                PanelStrings.TipRestoreStopLiveButton,
+                PanelStrings.TipRestoreStopStopButton)
+            : new StopWords(
+                PanelStrings.BackupStopTitle,
+                PanelStrings.BackupStopQuestionFormat,
+                PanelStrings.BackupStopCancel,
+                PanelStrings.BackupStopNo,
+                PanelStrings.BackupStopYes,
+                PanelStrings.TipBackupStopCancelButton,
+                PanelStrings.TipBackupStopLiveButton,
+                PanelStrings.TipBackupStopStopButton);
+
     /// <summary>
     /// Чем кончилось решение человека и попытка гашения.
     /// </summary>
@@ -62,3 +109,18 @@ public static class BackupStopDecisions
         };
     }
 }
+
+/// <summary>
+/// Слова вопроса гашения на одно действие: заголовок, вопрос (с портом), три подписи и три
+/// подсказки. Собраны записью, а не шестью свойствами, чтобы окно не могло взять половину от
+/// копии, а половину от наката.
+/// </summary>
+public sealed record StopWords(
+    string Title,
+    string QuestionFormat,
+    string Cancel,
+    string Live,
+    string Stop,
+    string TipCancel,
+    string TipLive,
+    string TipStop);

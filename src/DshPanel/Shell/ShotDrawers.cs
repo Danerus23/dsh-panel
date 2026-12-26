@@ -43,8 +43,21 @@ public static class ShotDrawers
         return (settings, new ShotServer(), new ShotBalance(settings), new ShotPhone());
     }
 
-    /// <summary>Дверь копий для кадра: три образцовые копии, ничего не читается и не снимается.</summary>
-    public static IBackupControl Backup() => new ShotBackup();
+    /// <summary>
+    /// Дверь копий для кадра: образцовые копии, ничего не читается и не снимается.
+    ///
+    /// <paramref name="state"/> — какое состояние окна снимаем (t7): «копии есть», «пусто»
+    /// или «отказ/поломка». Список копий разный не от машины, а от названного состояния:
+    /// кадр обязан быть воспроизводимым.
+    /// </summary>
+    public static IBackupControl Backup(BackupShotState state = BackupShotState.Copies) => new ShotBackup(state);
+
+    /// <summary>
+    /// ДВЕРЬ РЕМОНТА ДЛЯ КАДРА: отвечает ПРАВДОЙ кадра, а не делом. Нажимать её в съёмке некому,
+    /// а ответ говорит, что было бы сделано, — притворяться, что версия поставлена, нельзя.
+    /// </summary>
+    public static Func<string> RepairEngine =>
+        () => PanelStrings.EngineUpdateUnavailable;
 
     /// <summary>
     /// ДВЕРЬ АВТОЗАПУСКА ДЛЯ КАДРА — ОБРАЗЦОВАЯ ЗАПИСЬ, А НЕ МАШИННАЯ (находка C1, пачка A).
@@ -367,14 +380,45 @@ public sealed class ShotEngine : IEngineUpdateSection
 }
 
 /// <summary>
-/// КОПИИ НА КАДРЕ: три образцовые строки (полная, полная, перед накатом) — и ничего больше.
+/// СОСТОЯНИЕ ОКНА КОПИЙ НА КАДРЕ (t7): их три, и все три обещаны приёмке.
+/// </summary>
+public enum BackupShotState
+{
+    /// <summary>Копии есть: таблица с пометками и объяснение под ней.</summary>
+    Copies,
+
+    /// <summary>Папка пуста: «Копий в этой папке нет» и что делать.</summary>
+    Empty,
+
+    /// <summary>Сервер DSH повреждён: отказ «сначала ремонт», числа сверки и дверь ремонта.</summary>
+    Broken,
+
+    /// <summary>Идёт снятие копии: кнопки заняты, строка хода (макет 04).</summary>
+    Running,
+
+    /// <summary>Копия снята: итог словами и новый список (макет 05).</summary>
+    Success,
+
+    /// <summary>Копия не снята: причина словами (макет 06).</summary>
+    Error,
+
+    /// <summary>Накат лёг не полностью: сколько файлов не записалось (макет 08).</summary>
+    Partial,
+}
+
+/// <summary>
+/// КОПИИ НА КАДРЕ: образцовые строки — и ничего больше.
 ///
 /// ⚠️ Папка владельца НЕ читается вовсе, копия не снимается и накат не запускается: у двери нет
-/// ни путей, ни права. Прежде кадр показывал окно копий ПУСТЫМ («как прогон проверки») — и по нему
-/// нельзя было судить ни о таблице, ни о строках, ни о ширине колонок.
+/// ни путей, ни права. Строки различаются не машиной, а названным СОСТОЯНИЕМ КАДРА:
+/// «копии есть» и «отказ/поломка» дают образцовый список, «пусто» — пустую папку.
 /// </summary>
 public sealed class ShotBackup : IBackupControl
 {
+    private readonly BackupShotState _state;
+
+    public ShotBackup(BackupShotState state = BackupShotState.Copies) => _state = state;
+
     public string Folder => ShotSamples.BackupFolder;
 
     /// <summary>Папка названа человеком, а не взята по умолчанию: на кадре видно рабочую панель.</summary>
@@ -382,13 +426,26 @@ public sealed class ShotBackup : IBackupControl
 
     public bool Writable => true;
 
-    public IReadOnlyList<BackupEntry> Entries { get; } = ShotSamples.Backups();
+    public IReadOnlyList<BackupEntry> Entries => ShotEntries();
+
+
+    private IReadOnlyList<BackupEntry> ShotEntries() => _state == BackupShotState.Empty
+        ? Array.Empty<BackupEntry>()
+        : ShotSamples.Backups();
 
     public string ListProblem => string.Empty;
 
+    /// <summary>На кадре брошенных недоделанных архивов нет: это образец вида, а не папка человека.</summary>
+    public string OrphanNote => string.Empty;
+
     public string InstalledEngineVersion => ShotSamples.EngineVersion;
 
-    public bool WithKeys => true;
+    /// <summary>
+    /// Кадр показывает РАЗРЕШЕНИЕ ВЫКЛЮЧЕННЫМ (умолчание владельца 26.09.2026), а пометка
+    /// «с приватными ключами» на одной из копий — НАСТОЯЩАЯ: та копия снята с разрешением.
+    /// Разница важна: настройка говорит, что разрешено СЕЙЧАС, пометка — что лежит в копии.
+    /// </summary>
+    public bool WithKeys => false;
 
     public bool CanChangeComposition => true;
 
@@ -400,7 +457,11 @@ public sealed class ShotBackup : IBackupControl
 
     public bool SetExtraExclusions(IReadOnlyList<string> names) => true;
 
-    public BackupEstimate Estimate(BackupScope scope) => new(true, 0);
+    /// <summary>
+    /// Замер объёма — образцовый, но НЕ НУЛЕВОЙ: «Примерно 0 Б до сжатия» на кадре читается как
+    /// «копировать нечего», хотя это просто пустой ответ подставной двери.
+    /// </summary>
+    public BackupEstimate Estimate(BackupScope scope) => new(true, 1_450_000_000);
 
     public bool Busy => false;
 
@@ -514,11 +575,39 @@ public sealed class ShotSettings : ISettingsControl
 /// </summary>
 public sealed class ShotServer : IServerControl
 {
-    public ServerState State { get; private set; } = ShotSamples.Server();
+    private readonly IReadOnlyList<FoundServer> _found;
 
-    public ServerOwner Owner => ServerOwner.Panel;
+    /// <summary>
+    /// СОСТОЯНИЕ КАДРА ЗАДАЁТСЯ ДОВОДАМИ, а не сеттером: кадры девяти состояний (t33) — это
+    /// ЛИТЕРАЛЫ, и мутировать дверь после сборки значило бы оставить второй источник правды.
+    /// </summary>
+    public ShotServer(
+        ServerState? state = null,
+        ServerOwner owner = ServerOwner.Panel,
+        bool consent = false,
+        IReadOnlyList<FoundServer>? found = null,
+        bool engineBroken = false,
+        string engineBrokenText = "")
+    {
+        State = state ?? ShotSamples.Server();
+        Owner = owner;
+        ConsentRemembered = consent;
+        _found = found ?? Array.Empty<FoundServer>();
+        EngineBroken = engineBroken;
+        EngineBrokenText = engineBrokenText;
+    }
 
-    public bool ConsentRemembered => false;
+    public ServerState State { get; }
+
+    public ServerOwner Owner { get; }
+
+    public bool ConsentRemembered { get; }
+
+    /// <summary>Свой сервер повреждён (кадр «ошибка»): сверка состава не сошлась.</summary>
+    public bool EngineBroken { get; }
+
+    /// <summary>Слова о поломке — те же, что дала бы живая сверка, но короткие: кадр — литерал.</summary>
+    public string EngineBrokenText { get; }
 
     public ServerState Refresh() => State;
 
@@ -530,7 +619,9 @@ public sealed class ShotServer : IServerControl
 
     /// <summary>Ничего не найдено: на кадре главного окна показывается СВОЙ работающий сервер,
     /// а «два найденных сервера» — отдельный кадр со своей подставной пробой.</summary>
-    public DiscoveryResult Scan() => DiscoveryResult.Nothing;
+    public DiscoveryResult Scan() => _found.Count == 0
+        ? DiscoveryResult.Nothing
+        : new DiscoveryResult(true, _found);
 
     public ServerState Adopt(FoundServer found) => State;
 
@@ -565,19 +656,29 @@ public sealed class ShotBalance : IBalanceControl
 {
     private readonly ISettingsControl _settings;
 
-    public ShotBalance(ISettingsControl settings)
+    public ShotBalance(
+        ISettingsControl settings,
+        PeakState? peak = null,
+        bool busy = false,
+        string? peakText = null,
+        string? nextText = null)
     {
         _settings = settings;
-        Peak = ShotSamples.Peak();
+        Peak = peak ?? ShotSamples.Peak();
+        Busy = busy;
+        _peakText = peakText;
+        _nextText = nextText;
     }
 
+    private readonly string? _peakText;
+    private readonly string? _nextText;
     public AgentProfile Agent => AgentCatalog.Find(_settings.Settings.ActiveAgent);
 
     public BalanceResult Result { get; } = ShotSamples.BalanceResult();
 
     public PeakState Peak { get; }
 
-    public bool Busy => false;
+    public bool Busy { get; }
 
     public bool Allowed => true;
 
@@ -603,9 +704,9 @@ public sealed class ShotBalance : IBalanceControl
 
     public string DetailText => Result.Detail;
 
-    public string PeakText => PeakTable.NowText(Peak);
+    public string PeakText => _peakText ?? PeakTable.NowText(Peak);
 
-    public string NextText => PeakTable.NextText(Peak);
+    public string NextText => _nextText ?? PeakTable.NextText(Peak);
 
     /// <summary>Своя дата на кадре — из образцовой отметки, тем же решением, что и в живом окне.</summary>
     public string PeakCheckedText => string.Format(

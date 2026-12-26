@@ -1,0 +1,46 @@
+{
+  "id": "/",
+  "name": "DSH Panel",
+  "short_name": "DSH",
+  "description": "DSH Panel on the phone",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#101013",
+  "theme_color": "#16161a",
+  "icons": [
+    {
+      "src": "/assets/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "New task",
+      "short_name": "New task",
+      "description": "Open the new task form",
+      "url": "/?new=1",
+      "icons": [
+        {
+          "src": "/assets/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
+  ]
+}

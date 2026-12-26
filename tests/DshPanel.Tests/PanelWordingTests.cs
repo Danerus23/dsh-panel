@@ -224,8 +224,9 @@ public class PanelWordingTests
             Text("ru", nameof(PanelStrings.BackupWindowTitle)),
             System.StringComparison.Ordinal);
 
-        // Заголовок ВНУТРИ окна копий — то же слово «копии», без второго имени.
-        Assert.Equal("Копии", Text("ru", nameof(PanelStrings.BackupHeading)));
+        // Заголовок ВНУТРИ окна — ИМЯ РАЗДЕЛА, а не слово «Копии» (t7, слово владельца 13.10.2026
+        // исполнено на пятом месте из пяти; «Копии» осталось подписью ВКЛАДКИ).
+        Assert.Equal("Резервное копирование", Text("ru", nameof(PanelStrings.BackupHeading)));
 
         // Дверь и заголовок окна называют одно и то же, и на трёх языках оно не расходится:
         // en — «backup», zh — 「备份»: прежние «backups and restore» и 「备份与恢复」 ушли (DEF-042).
@@ -238,6 +239,10 @@ public class PanelWordingTests
     /// для неё человек и читал как разные вещи (п. 20). Исключения — НАЗВАНИЕ ПРОЦЕССА, а не вещи:
     /// раздел настроек, дверь в главном окне, заголовок её окна и список функций
     /// («Резервное копирование», решение владельца 13.10.2026; с DEF-042 их четыре, а не один).
+    ///
+    /// ⚠️ **С t7 мест ПЯТЬ:** тот же заголовок стоит ВНУТРИ окна копий (`BackupHeading`) —
+    /// последнее место, где решение 13.10.2026 не было исполнено. Слово «Копии» осталось там,
+    /// где оно значит ВЕЩЬ, а не раздел: в подписи вкладки и в словах о самих копиях.
     ///
     /// Проверяются ВСЕ строки всех трёх словарей, а не только те, что помнили: следующая строка
     /// со словом «резервн» заведётся не сейчас, а через месяц — и её поймает именно этот прогон.
@@ -256,7 +261,8 @@ public class PanelWordingTests
                 if (key is nameof(PanelStrings.BackupSectionTitle)
                         or nameof(PanelStrings.BackupsButton)
                         or nameof(PanelStrings.BackupWindowTitle)
-                        or nameof(PanelStrings.PanelFunctionCopies))
+                        or nameof(PanelStrings.PanelFunctionCopies)
+                        or nameof(PanelStrings.BackupHeading))
                 {
                     continue;
                 }

@@ -1,4 +1,6 @@
 using System.Threading.Tasks;
+using Avalonia.Automation;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Templates;
 using Avalonia.Input;
@@ -8,6 +10,7 @@ using Avalonia.Markup.Xaml;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using DshPanel.Agents;
 using DshPanel.Autostart;
 using DshPanel.Backup;
@@ -52,6 +55,12 @@ namespace DshPanel.Views;
 /// </summary>
 public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow, IAboutSectionWindow
 {
+    // ⏹ СОБЫТИЯ «ОТКРЫТЬ ОКНО КОПИЙ» У ОКНА НАСТРОЕК БОЛЬШЕ НЕТ (t17, круг 11). Карточка
+    // «Окно копий» снята из раздела «Копии» по слову владельца 29.11.2026 («выглядит очень нелепо
+    // как отдельный пункт в настройках»), и поднимать здесь больше нечего: мёртвое событие давало
+    // CS0067, а мёртвая подписка в App — читалась как живая дверь. Вход в окно копий остался ОДИН:
+    // кнопка «Резервное копирование…» в главном окне (`App: MainWindow.BackupsRequested`).
+
     private ISettingsControl? _settings;
     private IAutostartControl? _autostart;
     private IBalanceControl? _balance;
@@ -91,8 +100,9 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
     /// <summary>
     /// СВОЯ нитка интерфейса, взятая при постройке окна (t13 — тот же класс, что Н-1).
     ///
-    /// ⚠️ Через неё возвращаются ответы фоновой работы: пожарная дверь (OnFirewallClick →
-    /// FinishFirewall) и подготовка обновления (PrepareNow). Память общей двери одна на процесс,
+    /// ⚠️ Через неё возвращаются ответы фоновой работы: главное действие раздела (OnPhoneOpenClick →
+    /// FinishPhoneOpen), тихая уборка (OnFirewallRemoveClick → FinishFirewallRemove) и подготовка
+    /// обновления (PrepareNow). Память общей двери одна на процесс,
     /// и её забывает проверка «нитки нет вовсе», идущая параллельно; тогда ответ не доходил,
     /// а кнопка брандмауэра / раздел обновления оставались занятыми навсегда.
     /// </summary>
@@ -110,6 +120,40 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
 
     /// <summary>Идёт изменение: кнопка выключена, второй раз не жмётся, сказано «ждём подтверждения».</summary>
     private bool _firewallBusy;
+
+    /// <summary>
+    /// ЗАНЯТОСТЬ «ПРОВЕРИТЬ ОКРУЖЕНИЕ» (t46): работа — чтение диска, netsh и версий, и она идёт
+    /// в стороне от нитки окна. Кнопка гаснет ВМЕСТЕ с операцией и оживает её концом.
+    /// </summary>
+    private bool _envBusy;
+
+    /// <summary>Подписка на «факты пробы пришли» — снимается при повторной привязке окна.</summary>
+    private Action? _skillsChanged;
+
+    /// <summary>Строка-действие «Живая проба умений» — ВНЕ списка умений (t38, F1): своя форма.
+    /// Держим её, чтобы перерисовка не плодила копии в карточке.</summary>
+    private Border? _skillsProbeLine;
+
+
+    /// <summary>
+    /// СЛОВО ПОСЛЕ ГЛАВНОГО ДЕЙСТВИЯ (карточка 1) — ВМЕСТЕ СО СНИМКОМ СОСТОЯНИЯ, О КОТОРОМ ОНО СКАЗАНО.
+    ///
+    /// ⚠️ **Без снимка строка врала (находка F1 ревью t8).** 14.11.2026 после успешного нажатия под
+    /// главной строкой «Подключение с телефона не открыто» оставалось «Подключение с телефона открыто:
+    /// входящие на порт 43127 разрешены» — дверь к тому времени уже упала, а слово жило своей жизнью.
+    /// Теперь строка держится только пока Allowed, Listening и наличие правила ТЕ ЖЕ, что при её
+    /// появлении; сменились — она гаснет (тот же класс лжи, что DEF-163, только об исходе действия).
+    /// </summary>
+    private sealed record PhoneAfterNote(string Text, bool Allowed, bool Listening, FirewallPresence? Presence);
+
+    /// <summary>Слово после, уже привязанное к состоянию. <c>null</c> — строки нет.</summary>
+    private PhoneAfterNote? _phoneAfter;
+
+    /// <summary>
+    /// Слово после, ЖДУЩЕЕ БЛИЖАЙШЕЙ ОТРИСОВКИ: снимок состояния есть только там (окно знает его
+    /// из того же чтения, из которого рисует карточку). Ставится в <c>FinishPhoneOpen</c>.
+    /// </summary>
+    private string _phoneAfterPending = string.Empty;
 
     /// <summary>Проверка выпусков для РАЗДЕЛА «Обновление» — единственное место, где он показан.</summary>
     private IUpdateControl? _update;
@@ -193,8 +237,11 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
     /// <summary>Последний выпущенный код — для проверок без экрана (человеку он виден крупно).</summary>
     public string PhoneCode { get; private set; } = string.Empty;
 
-    /// <summary>Человек тронул поле порта телефона — только тогда порт считается выбранным им.</summary>
-    private bool _phonePortTouched;
+    /// <summary>
+    /// ИДЁТ ВЫПУСК НОВОГО КОДА (t45): кнопка гаснет ВМЕСТЕ с операцией, второй щелчок не проходит.
+    /// Код выпускает дверь, и ожидание — это её работа, а не таймер окна.
+    /// </summary>
+    private bool _phoneCodeBusy;
 
     /// <summary>
     /// Идёт подстановка значений раздела «Телефон» при отрисовке. Один флаг на рубильник и порт:
@@ -209,6 +256,7 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
     private bool _updatingAutostart;
     private bool _updatingTheme;
     private bool _updatingPort;
+    private bool _updatingBackupScope;
     private bool _saved;
 
     /// <summary>
@@ -243,6 +291,12 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
         SettingsHeadingText.Text = PanelStrings.SettingsTitle;
         GeneralSectionTitle.Text = PanelStrings.SettingsGeneral;
         GeneralSubtitleText.Text = PanelStrings.SettingsGeneralSubtitle;
+
+        // ЗАГОЛОВКИ КАРТОЧЕК-ГРУПП РАЗДЕЛА (макет T4, `01-settings-general.html`) — СЛОВА ИЗ СЛОВАРЯ,
+        // внесённые до кода (t26): своих названий групп окно не выдумывает.
+        GeneralFolderCardTitle.Text = PanelStrings.SettingsServerWorkTitle;
+        GeneralLookCardTitle.Text = PanelStrings.SettingsLookAndLanguageTitle;
+        ThemeHintText.Text = PanelStrings.SettingsAppliesAtOnceNote;
         WorkDirLabel.Text = PanelStrings.SettingsWorkDirLabel;
         WorkDirBox.PlaceholderText = PanelStrings.SettingsWorkDirPlaceholder;
         SuggestWorkDirButton.Content = PanelStrings.SettingsSuggestButton;
@@ -258,24 +312,30 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
         LanguageHintText.Text = PanelStrings.SettingsLanguageAppliesNextStart;
 
         // Длинное — НАД полем, короткое — под ним (`40-forms.md` §3, §11(б) п. 3).
-        LanguageExplainText.Text = PanelStrings.SettingsLanguageExplain;
+        // ОДНО ПОЯСНЕНИЕ К ЯЗЫКУ (DEF-236): «применится при следующем запуске» видно строкой,
+        // а длинное объяснение — подсказкой у поля (второй строки в S1 нет).
+        PanelToolTip.Set(LanguageBox, PanelStrings.SettingsLanguageExplain);
         AutostartCheck.Content = PanelStrings.AutostartCheck;
 
         BalanceSectionTitle.Text = PanelStrings.SettingsBalanceSection;
         BalanceSectionSubtitleText.Text = PanelStrings.BalanceSectionSubtitle;
+        AgentCardTitle.Text = PanelStrings.SettingsAgentGroupTitle;
         ActiveAgentLabel.Text = PanelStrings.SettingsActiveAgentLabel;
-        BalanceAutoCheck.Content = PanelStrings.SettingsBalanceAuto;
-        BalancePeriodLabel.Text = PanelStrings.SettingsBalancePeriodLabel;
+
+        // ПОРОГ И ГАЛОЧКА — ЕДИНСТВЕННЫЕ ОРГАНЫ РАЗДЕЛА, КРОМЕ АГЕНТА (k4=B, t51). Автообновление,
+        // период и напоминание о пике из формы убраны; их значения в файле не трогаются.
+        BalanceWarnCardTitle.Text = PanelStrings.SettingsBalanceWarnGroupTitle;
         BalanceWarnCheck.Content = PanelStrings.SettingsBalanceWarn;
         BalanceThresholdLabel.Text = PanelStrings.SettingsBalanceThresholdLabel;
-        PeakNotifyLabel.Text = PanelStrings.SettingsPeakNotifyLabel;
 
-        // Почему расписания пиков и таблицы цен здесь больше нет — сказано человеку словами,
-        // а не пропажей: раздел, у которого что-то исчезло молча, читается как сломанный.
-        // Дверь в окно «Пики и тарифы» стоит в ГЛАВНОЙ панели (решение владельца 28.09.2026).
-        PeakWhereNoteText.Text = PanelStrings.SettingsPeakWhereNote;
 
         ServerSectionTitle.Text = PanelStrings.SettingsServerSection;
+        ServerFoundTitleText.Text = PanelStrings.EnvFoundTitle;
+        ServerFoundSubtitleText.Text = PanelStrings.EnvFoundSubtitle;
+        CheckEnvironmentLabel.Text = PanelStrings.SettingsCheckEnvironment;
+        ServerChecksTitle.Text = PanelStrings.EnvChecksTitle;
+        ServerInstallFolderLabel.Text = PanelStrings.SettingsInstallFolderButton;
+        ServerInstallFolderHint.Text = PanelStrings.TipSettingsInstallFolderButton;
         CheckEnvironmentButton.Content = PanelStrings.SettingsCheckEnvironment;
         SaveButton.Content = PanelStrings.SettingsSave;
 
@@ -341,17 +401,12 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
         // РАЗДЕЛ «ТЕЛЕФОН»: слова ставятся здесь, как у всех разделов. Код сопряжения и адрес
         // сюда не пишутся — их показывает разметка крупно, а значения приходят при отрисовке.
         PhoneSectionTitle.Text = PanelStrings.PhoneSectionTitle;
-        PhoneSectionSubtitleText.Text = PanelStrings.PhoneSectionSubtitle;
-        PhoneLimitsText.Text = PanelStrings.PhoneLimits;
+        // ПОЯСНЕНИЕ ПРО HTTP — В ПОДСКАЗКЕ (t77): на виду одна строка состояния.
+        PanelToolTip.Set(PhoneSectionTitle, PanelStrings.PhoneSectionSubtitle);
         PhoneAllowedCheck.Content = PanelStrings.PhoneAllowedCheck;
-        PhonePortLabel.Text = PanelStrings.PhonePortLabel;
-        PhoneForbiddenPortsText.Text = string.Format(
-            System.Globalization.CultureInfo.CurrentCulture,
-            PanelStrings.PhonePortForbiddenFormat,
-            ServerDecisions.OwnerPort,
-            ServerDecisions.RunFallbackPort);
-        PhoneCodeButton.Content = PanelStrings.PhoneShowCodeButton;
-        PanelToolTip.Set(PhoneCodeButton, PanelStrings.TipPhoneShowCodeButton);
+        PhoneAccessTitleText.Text = PanelStrings.PhoneAccessTitle;
+        PhoneCodeButton.Content = PanelStrings.PhoneCodeRefreshButton;
+        PanelToolTip.Set(PhoneCodeButton, PanelStrings.TipPhoneCodeRefreshButton);
         PhoneCodeButton.Click += (_, _) => ShowPhoneCode();
         PhoneDevicesTitle.Text = PanelStrings.PhoneDevicesTitle;
         PhoneDevicesCountText.Text = string.Empty;
@@ -365,7 +420,6 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
         PhoneQrTitle.Text = PanelStrings.PhoneQrTitle;
         PhoneQrNoteText.Text = PanelStrings.PhoneQrNote;
 
-        PhonePortBox.ValueChanged += (_, _) => OnPhonePortTyped();
         PhoneAddressCombo.SelectionChanged += (_, _) => OnPhoneAddressChosen();
 
         UpdateReplaceButton.Content = PanelStrings.UpdateReplaceButton;
@@ -446,26 +500,48 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
         BackupSectionTitle.Text = PanelStrings.BackupSectionTitle;
         BackupSectionSubtitleText.Text = PanelStrings.BackupSectionSubtitle;
         BackupFolderLabel.Text = PanelStrings.BackupFolderLabel;
+        // Заголовок группы — то же слово, что в разделе «Общее»: одна вещь — одно имя.
+        BackupFolderCardTitle.Text = PanelStrings.SettingsFolderAndStorageTitle;
 
-        // Расписание автокопий и предел хранения — НАСТРОЙКИ, и потому они здесь, а не в окне
-        // копий: решение владельца «настройка — настройкой, действие — действием». Рядом стоит
-        // строка о копии на ходу: человек обязан узнать её там, где ВКЛЮЧАЕТ расписание.
-        BackupScheduleCheck.Content = PanelStrings.SettingsBackupScheduleCheck;
-        BackupEveryLabel.Text = PanelStrings.SettingsBackupEveryLabel;
+        // «ХРАНИТЬ N ПОСЛЕДНИХ» — ЕДИНСТВЕННОЕ ЧИСЛО РАЗДЕЛА (k4=B, t51). Расписание и его заметки
+        // из формы убраны; значения в файле проходят через «Сохранить» нетронутыми.
         BackupKeepLabel.Text = PanelStrings.SettingsBackupKeepLabel;
-        BackupScheduleNoteText.Text = PanelStrings.SettingsBackupScheduleNote;
         BackupKeepNoteText.Text = PanelStrings.SettingsBackupKeepNote;
-        BackupLiveNoteText.Text = PanelStrings.SettingsBackupLiveNote;
 
+        // РЕЖИМ ОБЪЁМА ПЕРЕЕХАЛ СЮДА (t82): это настройка, а не действие окна копий.
+        BackupScopeLabel.Text = PanelStrings.BackupScopeLabel;
+        BackupScopeBox.ItemsSource = new[]
+        {
+            BackupController.ScopeText(BackupScope.Auto),
+            BackupController.ScopeText(BackupScope.Full),
+            BackupController.ScopeText(BackupScope.Custom),
+        };
+        BackupScopeExtraLabel.Text = PanelStrings.BackupScopeExtraLabel;
+        BackupScopeExtraHint.Text = PanelStrings.BackupScopeExtraNote;
+        BackupScopeBox.SelectionChanged += (_, _) =>
+        {
+            if (_updatingBackupScope) return;
+            RenderBackupScopeFields(BackupScopeDecisions.FromIndex(BackupScopeBox.SelectedIndex));
+        };
         // Состав копии: ключи. Раздел появился 26.09.2026 вместе с решением владельца «ключи снова
         // входят в копию, как в v1», и живёт он здесь потому, что это НАСТРОЙКА: окно копий
         // показывает то же значение, но меняет его через владельца настроек.
         KeysSectionTitle.Text = PanelStrings.SettingsKeysSection;
         BackupKeysCheck.Content = PanelStrings.BackupKeysCheck;
         BackupKeysWarningText.Text = PanelStrings.BackupKeysWarning;
-        BackupKeysDirsLabel.Text = PanelStrings.SettingsKeysDirsLabel;
-        BackupKeysDirsHint.Text = PanelStrings.SettingsKeysDirsNote;
 
+
+        // ⏹ КАРТОЧКИ «ОКНО КОПИЙ» ЗДЕСЬ БОЛЬШЕ НЕТ (t17, круг 11, слово владельца 29.11.2026:
+        // «выглядит очень нелепо как отдельный пункт в настройках»). Утверждённый вариант А —
+        // `_team\redesign\settings\02-settings-copies.html`: раздел «Копии» — только настройки.
+        //
+        // ВХОД В ОКНО КОПИЙ ОСТАЛСЯ ОДИН — кнопка «Резервное копирование…» в главном окне
+        // (`PanelShell.OpenBackups`, слот `_backups`: окно в панели одно). Второй двери больше нет.
+        //
+        // ⚠️ СОБЫТИЕ `BackupsRequested` ОСТАВЛЕНО (t17), хотя поднимать его здесь больше нечем:
+        // на него ПОДПИСАН App (`CreateSettingsWindow`: `window.BackupsRequested += …OpenBackups`),
+        // и снятие события — правка в чужом файле (App.axaml.cs), которая в этом круге занята другой
+        // задачей. Мёртвая подписка названа в отчёте: убрать её — одна строка там же, когда App свободен.
         // ⚠️ Строк «копии для передачи» здесь больше НЕТ: решением владельца 27.09.2026 (п. 11)
         // передача — разовое действие в окне копий, а не настройка. Своего текста у этого окна
         // о ней не осталось вовсе (см. комментарий в `SettingsWindow.axaml`).
@@ -493,6 +569,12 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
         // Render(): он перечитывает поля из настроек, то есть стёр бы несохранённую правку
         // ровно в тот момент, когда человек уходит посмотреть другой раздел.
         SectionsList.SelectionChanged += (_, _) => ShowSection(SectionsList.SelectedIndex);
+
+        // ИМЯ СПИСКА РАЗДЕЛОВ (F1, t24): без него читалка объявляет «список» без смысла,
+        // а это первый орган окна, мимо которого идёт человек с клавиатуры. Слово —
+        // СУЩЕСТВУЮЩЕЕ (имя окна): нового слова не выдумываем, слова — слово владельца.
+        // Захочет владелец «Разделы настроек» — это одна строка словаря и одна правка здесь.
+        AutomationProperties.SetName(SectionsList, PanelStrings.SettingsTitle);
         ShowSection(GeneralSection);
 
         // ПОДСКАЗКИ КНОПОК — у каждой кнопки окна: что произойдёт по нажатию. У недоступной
@@ -504,9 +586,9 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
         // ВТОРИЧНАЯ КНОПКА ШАПКИ — «Открыть файл настроек»: показать человеку сам файл, который
         // панель правит (он его правит и руками). Открывается тем же путём, что ссылка агента:
         // через общую дверь `AgentBrowser` и с проверкой права (см. <see cref="OpenSettingsFolder"/>).
-        OpenFolderButton.Content = PanelStrings.SettingsOpenFolderButton;
-        PanelToolTip.Set(OpenFolderButton, PanelStrings.TipSettingsOpenFolderButton);
-        OpenFolderButton.Click += (_, _) => OpenSettingsFolder();
+        // DEF-236 (S1): кнопки «Открыть файл настроек» в шапке больше нет — там только
+        // заголовок, как на кадре t42-settings-general. Дверь OpenSettingsFolder осталась
+        // контрактом окна (её зовут проверки), но своим органом в шапке не стоит.
 
         // ⚠️ СВОЕГО КРЕСТИКА У ОКНА НЕТ (замечание владельца 29.09.2026). Закрывает окно
         // СИСТЕМНАЯ кнопка заголовка, и путь у неё тот же — `OnClosing`, который спрашивает
@@ -767,6 +849,11 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
         // что-нибудь руками. Это и есть дефект шва: правда о работе меняется не от наших нажатий.
         ShowPhoneSection(chosen == PhoneSection);
 
+        // РАЗДЕЛ «СЕРВЕР» ПЕРЕЧИТЫВАЕТСЯ ПРИ ВХОДЕ (t46): значения, умения и ремонт берутся
+        // у дверей сервера и движка, а они привязываются к окну ПОСЛЕ первой отрисовки. Без этого
+        // карточка показывала бы то, что было до привязки, — впроголодь: «не подключён» и без ремонта.
+        if (chosen == ServerSection) RenderEnvironment();
+
         return chosen;
     }
 
@@ -823,6 +910,46 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
     /// </summary>
     public int ShowAboutSection() => ShowSection(AboutSection);
 
+    /// <summary>
+    /// ВСЁ, ЧТО ОКНО ГОВОРИТ ЧЕЛОВЕКУ ОБ ИСХОДЕ, — одной строкой (ремонт t46, шаг 2).
+    /// Собирается из настоящих строк окна, а не из отдельного «поля для тестов».
+    /// </summary>
+    internal string SweepText
+    {
+        get
+        {
+            var names = new[]
+            {
+                "EngineStatusText", "UpdateStatusText", "UpdateVerdictText", "SkillsResultText", "ServerEnvResultText",
+                "PhoneAfterText", "PhoneCodeText", "PhoneCodeNoteText", "FirewallResultText",
+                "AboutLinkStatusText", "StatusText",
+            };
+
+            var parts = new System.Collections.Generic.List<string>();
+
+            foreach (var name in names)
+            {
+                if (this.GetVisualDescendants().OfType<Avalonia.Controls.TextBlock>()
+                        .FirstOrDefault(block => block.Name == name) is { } block
+                    && !string.IsNullOrWhiteSpace(block.Text))
+                {
+                    parts.Add(block.Text!);
+                }
+            }
+
+            return string.Join(" | ", parts);
+        }
+    }
+
+    /// <summary>
+    /// ЗАНЯТО ЛИ ОКНО ОПЕРАЦИЕЙ — для проверок без экрана (ремонт t46, шаг 2). Те же флаги,
+    /// что гасят кнопки; второго признака занятости не заводится.
+    /// </summary>
+    /// <summary>ПЕРЕЧИТАТЬ БЛОК ДВИЖКА — шов для перебора: состояние двери меняется ПОСЛЕ открытия окна,
+    /// и без перерисовки кнопки «Обновить»/«Поставить непроверенную» остались бы прежними (t16).</summary>
+    internal void RefreshEngineNowForTests() => RefreshEngineBlock();
+
+    internal bool BusyNow => _engineBusy || _firewallBusy || _envBusy || _phoneCodeBusy || (_updateState?.Busy ?? false);
     /// <summary>Что сейчас показывает окно — для проверок без экрана: номер видимого раздела.</summary>
     public int VisibleSection
     {
@@ -979,20 +1106,18 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
         nameof(PanelSettings.Theme),
         nameof(PanelSettings.Language),
         nameof(PanelSettings.ActiveAgent),
-        nameof(PanelSettings.BalanceAutoRefresh),
-        nameof(PanelSettings.BalanceRefreshMinutes),
         nameof(PanelSettings.BalanceWarnEnabled),
         nameof(PanelSettings.BalanceWarnThreshold),
-        nameof(PanelSettings.PeakNotifyMinutes),
         nameof(PanelSettings.BackupFolder),
-        nameof(PanelSettings.BackupScheduleEnabled),
-        nameof(PanelSettings.BackupEveryHours),
         nameof(PanelSettings.BackupKeepCount),
+        nameof(PanelSettings.BackupScope),
+        nameof(PanelSettings.BackupExtraExclusions),
         nameof(PanelSettings.BackupWithKeys),
-        nameof(PanelSettings.BackupKeyDirs),
+        // СНЯТЫЕ ПО k4=B (t51) ПОЛЯ ЗДЕСЬ НЕ НАЗВАНЫ НАМЕРЕННО: автообновление, период, напоминание
+        // о пике, расписание и часы копий, свои каталоги ключей — окно их больше не правит, они
+        // проходят полной копией (DEF-065), и сторож «правит ровно список» это подтверждает.
         nameof(PanelSettings.PhoneEnabled),
         nameof(PanelSettings.PhonePort),
-        nameof(PanelSettings.PhonePortChosen),
     };
 
     /// <summary>
@@ -1034,29 +1159,32 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
         // окна и меню на ходу — отдельная работа, и обещать её молчанием нельзя.
         pending.Language = PanelSettings.LanguageAt(LanguageBox.SelectedIndex);
         pending.ActiveAgent = AgentCatalog.IdAt(AgentBox.SelectedIndex);
-        pending.BalanceAutoRefresh = BalanceAutoCheck.IsChecked == true;
-        pending.BalanceRefreshMinutes = (int)(RefreshMinutesBox.Value ?? PanelSettings.RefreshMinutesMin);
+
+        // ⏹ АВТООБНОВЛЕНИЕ, ПЕРИОД И НАПОМИНАНИЕ О ПИКЕ (k4=B, t51): органов в разделе больше нет,
+        // поэтому поля НЕ ЧИТАЮТСЯ из формы и приходят из копии настроек нетронутыми.
         pending.BalanceWarnEnabled = BalanceWarnCheck.IsChecked == true;
         pending.BalanceWarnThreshold = ThresholdBox.Value ?? 0;
-        pending.PeakNotifyMinutes = (int)(PeakNotifyBox.Value ?? 0);
 
         // Пустое поле означает «умолчание v1», и в файл уходит именно пустое: подставленное
         // значение перестало бы быть умолчанием, и вернуться к нему человек уже не смог бы.
         pending.BackupFolder = PanelSettings.NormalizeFolder(BackupFolderBox.Text);
 
-        // Расписание и хранение — поля ЭТОГО окна, поэтому берутся из полей и приводятся к границам
-        // сразу: подсказка обещает человеку, что «100000 часов» станет неделей, и обещание обязано
-        // исполниться в том же нажатии, а не когда-нибудь потом в хранилище (так же у порта).
-        pending.BackupScheduleEnabled = BackupScheduleCheck.IsChecked == true;
-        pending.BackupEveryHours = PanelSettings.ClampBackupHours((int)(BackupEveryBox.Value ?? 24));
+        // Хранение — поле ЭТОГО окна и приводится к границам в том же нажатии (как у порта).
+        // ⏹ Расписание (галочка и часы) из формы убрано по k4=B: значения в файле не переписываются.
         pending.BackupKeepCount = PanelSettings.ClampBackupKeep((int)(BackupKeepBox.Value ?? 2));
+
+        // Режим объёма — теперь поле ЭТОГО окна (t82): та же дверь, что была в окне копий.
+        pending.BackupScope = BackupScopeDecisions.Token(
+            BackupScopeDecisions.FromIndex(BackupScopeBox.SelectedIndex));
+        pending.BackupExtraExclusions = BackupScopeDecisions.NormalizeExclusions(
+            (BackupScopeExtraBox.Text ?? string.Empty).Split('\n', StringSplitOptions.RemoveEmptyEntries));
 
         // Ключи: разрешение и свои каталоги. Сюда же пишет и окно копий — через владельца
         // настроек, — поэтому файл остаётся единственным местом правды для обоих окон.
-        // ⚠️ Режим объёма и лишние имена — поля ОКНА КОПИЙ: они приходят из копии настроек
-        // нетронутыми (DEF-065), и перечислять их здесь не нужно.
         pending.BackupWithKeys = BackupKeysCheck.IsChecked == true;
-        pending.BackupKeyDirs = PanelSettings.NormalizeKeyDirs(Lines(BackupKeysDirsBox.Text));
+
+        // ⏹ СВОИ КАТАЛОГИ КЛЮЧЕЙ (k4=B, t51): поля в разделе больше нет, значит и читать нечего —
+        // каталоги из файла проходят нетронутыми.
 
         // ⚠️ Мёртвое поле «копия для передачи» здесь НЕ читается и не пишется: передача — разовое
         // действие окна копий (п. 11 `docs\DESIGN.md`), и настройки о ней не знают. К `false` его
@@ -1067,21 +1195,15 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
         // ⚠️ Рубильник и порт — поля ЭТОГО окна, и они читаются из формы: рубильник пишется сразу
         // по щелчку (он исполняет согласие человека), а порт — по кнопке «Сохранить», как у сервера.
         pending.PhoneEnabled = PhoneAllowedCheck.IsChecked == true;
-        pending.PhonePort = PanelSettings.NormalizePhonePort((int)(PhonePortBox.Value ?? Server.PhonePass.DefaultPort));
+        pending.PhonePort = PanelSettings.NormalizePhonePort(pending.PhonePort);
 
-        // ⚠️ ПРИЗНАК «порт выбирал человек» ставится ТОЛЬКО когда человек его действительно
-        // тронул, — как у порта сервера, где признак ставит кнопка «Сохранить». Разница в том,
-        // что порт сервера человек видит всегда, а порт телефона — тоже всегда; но окно пишет
-        // файл ЦЕЛИКОМ, и безусловное «выбрал» стирало бы разницу между «в файле умолчание»
-        // и «человек выбрал это число», ради которой признак и заведён.
-        pending.PhonePortChosen = _phonePortTouched || pending.PhonePortChosen;
+        // ⚠️ ПОЛЯ ПОРТА В РАЗДЕЛЕ БОЛЬШЕ НЕТ (S1, t45): порт приходит настройкой и приводится
+        // к границам, а признак «порт выбирал человек» остаётся тем, что лежит в файле, — окно
+        // его не переписывает и «выбрал» само не ставит.
 
         return pending;
     }
 
-    /// <summary>Строки поля — по одному пути в строке. Пустые и повторы отсеивает NormalizeKeyDirs.</summary>
-    private static IEnumerable<string> Lines(string? text) =>
-        (text ?? string.Empty).Split('\n', StringSplitOptions.RemoveEmptyEntries);
 
     public void Attach(
         ISettingsControl settings,
@@ -1118,6 +1240,13 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
         // Стережёт это `ServerSectionLiveTests.Перерисовка_раздела_не_стирает_несохранённую_правку`.
         _settings.EnvironmentChanged -= RenderEnvironment;
         _settings.EnvironmentChanged += RenderEnvironment;
+
+        // ⚠️ ПРОБА УМЕНИЙ КОНЧИЛАСЬ — ПЕРЕРИСОВАТЬ УМЕНИЯ (t46): занятость кнопки и итог берутся
+        // у пробы, и без подписки кнопка осталась бы погашенной после её конца.
+        _skillsChanged -= RenderSkills;
+        _skillsChanged += RenderSkills;
+        _settings.SkillProbe.Changed -= _skillsChanged;
+        _settings.SkillProbe.Changed += _skillsChanged;
 
         // РАЗДЕЛ «ТЕЛЕФОН» (F1.d): дверь к решениям о телефоне и дверь к адресам машины.
         // Порядок и раздельность дверей не случайны: адреса приходят от СИСТЕМЫ, а решения
@@ -1162,7 +1291,59 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
         _autostartModel = new AutostartPanelModel(autostart);
 
         SaveButton.Click += OnSave;
-        CheckEnvironmentButton.Click += (_, _) => RenderEnvironment();
+
+        // ---- t46: S1 — значения текстом, умения, код телефона, дверь лицензии, «Закрыть» ---------
+        //
+        // ⚠️ ЗДЕСЬ ТОЛЬКО ПРОВОДКА: ни одного решения о содержимом. Значения приходят у дверей,
+        // слова — из словаря, занятость — от операций.
+        CloseButton.Content = PanelStrings.SettingsClose;
+        PanelToolTip.Set(CloseButton, PanelStrings.TipSettingsClose);
+        CloseButton.Click += (_, _) => Close();
+
+        ServerVersionLabel.Text = PanelStrings.DetailsVersionLabel;
+        ServerPathLabel.Text = PanelStrings.DetailsPathLabel;
+        ServerHealthLabel.Text = PanelStrings.DetailsHealthLabel;
+        ServerSetLabel.Text = PanelStrings.DetailsLockLabel;
+
+        // ПОДПИСЬ — КОРОТКАЯ, СМЫСЛ — В ПОДПИСИ СТРОКИ И ПОДСКАЗКЕ (t17, макет `04-settings-server.html`):
+        // в колонке действия 208 px слово «Открыть папку установки» не помещалось и ломало колонку
+        // (замечание владельца). Подпись строки и title/aria-label остаются ПОЛНЫМИ.
+        ServerInstallFolderButton.Content = PanelStrings.SettingsOpenButton;
+        PanelToolTip.Set(ServerInstallFolderButton, PanelStrings.TipSettingsInstallFolderButton);
+        ServerInstallFolderButton.Click += (_, _) => OpenInstallFolder();
+
+        // ПЕРЕУСТАНОВКА — СВОЯ СТРОКА (t17): заголовок и подсказка строки берут ТЕ ЖЕ слова, что
+        // кнопка и её подсказка: второго набора имён для одной вещи проекту не нужно.
+        ServerRepairLabel.Text = PanelStrings.SrvEngineRepairButton;
+        ServerRepairHint.Text = PanelStrings.SettingsServerRepairNote;
+
+        ServerRepairButton.Content = PanelStrings.SrvEngineRepairButton;
+        PanelToolTip.Set(ServerRepairButton, PanelStrings.TipSrvEngineRepairButton);
+        ServerRepairButton.Click += async (_, _) => await RunEngineRepair(_engineUpdate);
+
+        SkillsTitleText.Text = DshPanel.Localization.Loc.T(Server.SkillKeys.Title);
+        SkillsSubtitleText.Text = PanelStrings.EnvSkillsSubtitle;
+        SkillsCheckButton.Content = PanelStrings.SettingsSkillsCheckButton;
+        PanelToolTip.Set(SkillsCheckButton, PanelStrings.TipSettingsSkillsCheckButton);
+        SkillsCheckButton.Click += (_, _) => CheckSkillsNow();
+
+        PhoneCodeTitleText.Text = PanelStrings.PhoneCodeTitle;
+        PhoneStepsText.Text = PanelStrings.PhoneStepsText;
+
+        // ШАГИ — В ПОДСКАЗКЕ (t68): в макетах 07–11 их блока нет, но слова продукта не теряем.
+        PanelToolTip.Set(PhoneCodeText, PanelStrings.PhoneStepsText);
+        FirewallBrokenPlateText.Text = PanelStrings.FirewallBrokenPlate;
+        FirewallBrokenPlateText.Classes.Add("hint");
+        PanelLook.Tone(FirewallBrokenPlateText, TrayTone.Warning);
+        FirewallBrokenPlate.Background = new SolidColorBrush(
+            Color.FromUInt32((0x26u << 24) | Tray.TrayPalette.Circle(TrayTone.Warning)));
+        FirewallBrokenPlate.CornerRadius = new CornerRadius(3);
+        FirewallBrokenPlate.Padding = new Thickness(8, 4);
+
+        AboutLicenseDoorButton.Content = PanelStrings.AboutLicenseDoorButton;
+        PanelToolTip.Set(AboutLicenseDoorButton, PanelStrings.TipAboutLicenseDoor);
+        AboutLicenseDoorButton.Click += (_, _) => OpenAboutLink(ProductLinks.RepositoryUrl + "/blob/main/LICENSE");
+        CheckEnvironmentButton.Click += (_, _) => CheckEnvironmentNow();
         SuggestWorkDirButton.Click += OnUseSuggestion;
         WorkDirBox.TextChanged += (_, _) => RenderSuggestions();
         ThemeBox.SelectionChanged += OnThemeChanged;
@@ -1171,7 +1352,11 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
         BackupFolderBox.TextChanged += (_, _) => RenderBackupFolderHint();
         BackupKeysCheck.IsCheckedChanged += (_, _) => RenderKeysWarning();
         PhoneAllowedCheck.IsCheckedChanged += (_, _) => OnPhoneAllowedToggled();
-        FirewallButton.Click += (_, _) => OnFirewallClick();
+        // ГЛАВНОЕ ДЕЙСТВИЕ РАЗДЕЛА (DEF-163): одна кнопка ставит или чинит правило и поднимает
+        // доступ. Отдельного блока «Брандмауэр» и тихой уборки больше нет (S1, t45).
+        AttachPhoneTooltips();
+
+        PhoneOpenButton.Click += (_, _) => OnPhoneOpenClick();
 
         // ⚠️ ДВУХ ПОДПИСОК ЗДЕСЬ БОЛЬШЕ НЕТ, и это след решения владельца 28.09.2026: таблицы
         // пиков и цен из раздела убраны в своё окно, поэтому окну настроек нечего перерисовывать
@@ -1202,12 +1387,46 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
         RenderSuggestions();
         RenderPort();
         RenderBackupFolder();
-        RenderBackupSchedule();
+        RenderBackupKeep();
+        RenderBackupScope();
         RenderBackupKeys();
         RenderEnvironment();
         RenderPhoneSection();
-
+        RenderWritable();
         StatusText.Text = _settings.LoadProblem;
+    }
+
+    /// <summary>
+    /// РЕЖИМ «ТОЛЬКО ДЛЯ ЧТЕНИЯ» ГАСИТ ВСЕ ПОЛЯ, А НЕ ПОЛОВИНУ (F1, находка t24).
+    ///
+    /// **От какого случая.** Когда файл настроек не читается/не пишется (`Writable == false`),
+    /// четыре органа уже гасли (`BackupKeepBox`, `BackupKeysCheck`, `AgentBox`, `PhoneAllowedCheck`),
+    /// а семь — нет: рабочая папка, порт, тема, язык, папка копий, предупреждение о балансе и его
+    /// порог. Окно принимало правку, которую физически не могло записать, и молчало до нажатия
+    /// «Сохранить» — тот самый случай «орган выглядит живым, а результат не сохранится».
+    ///
+    /// **Почему это не ослабляет поведение.** Правка формы в этом режиме — черновик в никуда;
+    /// выключенное поле не отнимает ни одного честного пути, а «Сохранить» остаётся доступной
+    /// и объясняет отказ словами `SettingsReadOnlyNote` (серая кнопка без причины — дефект).
+    /// </summary>
+    private void RenderWritable()
+    {
+        if (_settings is null) return;
+
+        var writable = _settings.Writable;
+
+        WorkDirBox.IsEnabled = writable;
+        PortBox.IsEnabled = writable;
+        ThemeBox.IsEnabled = writable;
+        LanguageBox.IsEnabled = writable;
+        BackupFolderBox.IsEnabled = writable;
+        BackupScopeBox.IsEnabled = writable;
+        BackupScopeExtraBox.IsEnabled = writable;
+        BalanceWarnCheck.IsEnabled = writable;
+        ThresholdBox.IsEnabled = writable;
+
+        // Подставить найденную папку в погашенное поле тоже нельзя: поле не запишут.
+        SuggestWorkDirButton.IsEnabled = writable;
     }
 
     /// <summary>
@@ -1296,27 +1515,56 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
     }
 
     /// <summary>
-    /// Раздел «расписание и хранение»: галочка, часы и предел копий — из настроек, в файл они
-    /// уйдут по кнопке «Сохранить», как и всё остальное в этом окне.
+    /// Предел хранения копий — ЕДИНСТВЕННОЕ число раздела (k4=B, t51): из настроек, в файл уйдёт
+    /// по кнопке «Сохранить», как и всё остальное в этом окне.
     ///
-    /// Числа показываются УЖЕ приведёнными к границам: файл правят руками, и «100000 часов» в поле
-    /// выглядело бы как принятое значение, хотя панель возьмёт неделю. Показать то, что будет
-    /// на самом деле, — единственный честный ответ на «что у меня стоит».
+    /// Число показывается УЖЕ приведённым к границам: файл правят руками, и «0» выглядело бы как
+    /// принятое значение, хотя панель возьмёт минимум. Показать то, что будет на самом деле, —
+    /// единственный честный ответ на «что у меня стоит».
     /// </summary>
-    private void RenderBackupSchedule()
+    private void RenderBackupKeep()
     {
         if (_settings is null) return;
 
-        var settings = _settings.Settings;
-
-        BackupScheduleCheck.IsChecked = settings.BackupScheduleEnabled;
-        BackupScheduleCheck.IsEnabled = _settings.Writable;
-
-        BackupEveryBox.Value = PanelSettings.ClampBackupHours(settings.BackupEveryHours);
-        BackupEveryBox.IsEnabled = _settings.Writable;
-
-        BackupKeepBox.Value = PanelSettings.ClampBackupKeep(settings.BackupKeepCount);
+        BackupKeepBox.Value = PanelSettings.ClampBackupKeep(_settings.Settings.BackupKeepCount);
         BackupKeepBox.IsEnabled = _settings.Writable;
+    }
+
+    /// <summary>Режим объёма и лишние имена — теперь поля ЭТОГО окна (t82).</summary>
+    private void RenderBackupScope()
+    {
+        if (_settings is null) return;
+
+        var scope = BackupScopeDecisions.Parse(_settings.Settings.BackupScope);
+
+        _updatingBackupScope = true;
+        BackupScopeBox.SelectedIndex = BackupScopeDecisions.IndexOf(scope);
+        _updatingBackupScope = false;
+
+        BackupScopeBox.IsEnabled = _settings.Writable;
+        BackupScopeExtraBox.IsEnabled = _settings.Writable;
+        BackupScopeExtraBox.Text = string.Join(Environment.NewLine, _settings.Settings.BackupExtraExclusions);
+        RenderBackupScopeFields(scope);
+    }
+
+    private void RenderBackupScopeFields(BackupScope scope)
+    {
+        var custom = scope == BackupScope.Custom;
+        var names = (BackupScopeExtraBox.Text ?? string.Empty)
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Count(line => !string.IsNullOrWhiteSpace(line));
+
+        BackupScopeExtraLabel.IsVisible = custom;
+        BackupScopeExtraBox.IsVisible = custom;
+        BackupScopeExtraHint.IsVisible = custom;
+
+        BackupScopeHintText.Text = scope switch
+        {
+            BackupScope.Full => PanelStrings.BackupScopeFullWarning,
+            BackupScope.Custom when names == 0 => PanelStrings.BackupScopeCustomEmpty,
+            BackupScope.Custom => PanelStrings.BackupScopeCustomNote,
+            _ => PanelStrings.BackupScopeAutoNote,
+        };
     }
 
     /// <summary>
@@ -1329,9 +1577,6 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
 
         BackupKeysCheck.IsChecked = _settings.Settings.BackupWithKeys;
         BackupKeysCheck.IsEnabled = _settings.Writable;
-        BackupKeysDirsBox.IsEnabled = _settings.Writable;
-        BackupKeysDirsBox.Text = string.Join(
-            Environment.NewLine, _settings.Settings.BackupKeyDirs);
 
         RenderKeysWarning();
     }
@@ -1361,14 +1606,8 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
         AgentBox.IsEnabled = _settings.Writable && AgentCatalog.HasChoice;
         AgentNoteText.Text = PanelStrings.SettingsActiveAgentNote;
 
-        BalanceAutoCheck.IsChecked = settings.BalanceAutoRefresh;
-        RefreshMinutesBox.Value = PanelSettings.ClampRefreshMinutes(settings.BalanceRefreshMinutes);
-
         BalanceWarnCheck.IsChecked = settings.BalanceWarnEnabled;
         ThresholdBox.Value = settings.BalanceWarnThreshold;
-
-        PeakNotifyBox.Value = PanelSettings.ClampPeakNotify(settings.PeakNotifyMinutes);
-        PeakNotifyNoteText.Text = PanelStrings.SettingsPeakNotifyNote;
     }
 
     /// <summary>
@@ -1416,15 +1655,16 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
     {
         if (_settings is null) return;
 
-        PhoneStatusText.Classes.Add("sectionTitle");
-        PhoneStatusText.FontSize = 16;
-        PhoneStatusText.FontWeight = FontWeight.SemiBold;
 
         var allowed = _settings.Settings.PhoneEnabled;
+        var port = PanelSettings.NormalizePhonePort(_settings.Settings.PhonePort);
 
-        // ПРАВИЛО БРАНДМАУЭРА — ДО всех веток: оно не часть двери телефона, и карточка обязана
-        // быть на месте и тогда, когда телефоном в этом прогоне не управляют вовсе.
-        RenderPhoneFirewall();
+        // ПРАВИЛО БРАНДМАУЭРА — ЧИТАЕТСЯ ОДИН РАЗ на отрисовку и служит ДВУМ карточкам: первой
+        // (главное состояние) и четвёртой (подробности). Двух чтений здесь быть не должно: `netsh`
+        // зовётся не мгновенно, а два ответа о ДНОМ правиле однажды разошлись бы на одном экране.
+        var firewall = _firewall?.Read(port);
+
+        _firewallState = firewall;
 
         // РУБИЛЬНИК. Подстановка состояния сама поднимает событие — без этого окно записало бы
         // в настройки то, что только что прочитало (та же грабля, что у автозапуска).
@@ -1435,13 +1675,6 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
 
         // ПОРТ: показывается УЖЕ приведённым к границам — файл правят руками, и «порт 70000»
         // в поле выглядел бы принятым, хотя панель займёт умолчание (как у порта сервера).
-        _phoneUpdating = true;
-        PhonePortBox.Value = PanelSettings.NormalizePhonePort(_settings.Settings.PhonePort);
-        PhonePortBox.IsEnabled = _settings.Writable;
-        _phoneUpdating = false;
-
-        RenderPhonePortHint();
-
         // ЧЕСТНО О БЕЗДВЕРЬЕ: окно без связки (так его видят проверки) телефоном
         // не управляет, и молчать об этом нельзя — пустая галочка читалась бы как «телефон выключен».
         var door = _phone;
@@ -1451,9 +1684,22 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
             PhoneStatusText.Text = PanelStrings.PhoneNoDoor;
             PhoneCodeButton.IsEnabled = false;
             PhoneConsentText.IsVisible = false;
-            PhoneRightNoteText.IsVisible = false;
             PhoneDevicesEmptyText.Text = PanelStrings.PhoneNoDoor;
             PhoneAddressNoText.Text = PanelStrings.PhoneNoDoor;
+
+            // Состояний двери без двери не бывает: причина и действие гасятся ЦЕЛИКОМ,
+            // а не остаются от прошлой отрисовки.
+            ShowPhoneClosed(
+                reason: string.Empty,
+                showButton: false,
+                allowed: allowed,
+                listening: false,
+                presence: firewall?.Presence);
+
+            PhoneReasonText.IsVisible = false;
+            PhoneGateStateText.IsVisible = false;
+            PhoneConsentText.IsVisible = false;
+            PhoneSeenText.IsVisible = false;
 
             // ⚠️ АДРЕС ПОКАЗЫВАЕТСЯ И БЕЗ ДВЕРИ, и это не мелочь: «по какому адресу телефон найдёт
             // панель» — свойство САМОЙ машины, а не калитки. Первая редакция возвращалась здесь
@@ -1476,6 +1722,11 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
 
         var info = door.PhoneInfo();
 
+        // КОД ВСЕГДА НА ВИДУ (слово владельца 22:56:30: «QR код нужно отображать всегда», и код —
+        // «ввожу только в телефоне код который генерирует панель»). Кода нет — он ещё не выпущен,
+        // и это говорит заметка; выдумывать его окно не имеет права.
+        ShowLivePhoneCode(info);
+
         // СОСТОЯНИЕ — первой строкой, как решение в разделе «Обновление»: человеку нужен ответ,
         // а не перечень полей. Тон — тот же язык, что у строк состояния в меню значка.
         //
@@ -1485,27 +1736,101 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
         // телефон и по какому адресу панель его ждёт. Адреса нет — так и сказано словами.
         var address = info.LastAddress.Length > 0 ? info.LastAddress : PanelStrings.PhoneAddressNone;
 
-        if (allowed && !info.EngineLinked)
+        // ⚠️ **ПОРЯДОК ВЕТОК — ЭТО И ЕСТЬ DEF-163.** Сначала «дверь закрыта», и только потом «нет
+        // связи с сервером»: 14.11.2026 калитка не слушала, а раздел показывал «Телефон подключён»
+        // по настройке. Признак — проверка сокета (`PhoneSectionInfo.Listening`), не `Allowed`.
+        if (!allowed)
         {
-            // ТЕЛЕФОН СОПРЯЖЁН, А ВОПРОС ДОСТАТЬ НЕЧЕМ — и об этом говорят СЛОВАМИ (находка
-            // владельца 13.10.2026). Строка «телефон подключён · адрес: …» в этом положении
-            // обещала работающий телефон: дверь-то открыта, а связи с сервером DSH нет —
-            // сервер поднят не панелью, и ссылки входа у неё нет. Вопрос агента не придёт никогда.
-            PhoneStatusText.Text = PanelStrings.PhoneSectionNoEngine;
+            // ТЕЛЕФОН ВЫКЛЮЧЕН — принятая формулировка (D1 §3, S8).
+            PhoneStatusText.Text = PanelStrings.PhoneAccessClosed;
             PanelLook.Tone(PhoneStatusText, TrayTone.Neutral);
+
+            ShowPhoneClosed(
+                PanelStrings.PhoneClosedOff,
+                showButton: false,
+                allowed: allowed,
+                listening: false,
+                presence: firewall?.Presence);
+        }
+        else if (info.Listening)
+        {
+            // КАЛИТКА СЛУШАЕТ — ВОТ ТЕПЕРЬ «ПОДКЛЮЧЁН». Связи с сервером DSH нет — говорим
+            // правду (находка владельца 13.10.2026): дверь к телефону работает, а вопрос агента
+            // не придёт никогда.
+            if (!info.EngineLinked)
+            {
+                PhoneStatusText.Text = PanelStrings.PhoneSectionNoEngine;
+                PanelLook.Tone(PhoneStatusText, TrayTone.Neutral);
+            }
+            else
+            {
+                var hasEndpoint = address.Length > 0 && !address.Contains(' ');
+
+                PhoneStatusText.Text = hasEndpoint
+                    ? string.Format(
+                        System.Globalization.CultureInfo.CurrentCulture,
+                        PanelStrings.PhoneAccessOpenFormat,
+                        address + ":" + port.ToString(System.Globalization.CultureInfo.CurrentCulture))
+                    : PanelStrings.PhoneAccessOpen;
+
+                PanelLook.Tone(PhoneStatusText, TrayTone.Good);
+            }
+
+            ShowPhoneClosed(
+                reason: string.Empty,
+                showButton: false,
+                allowed: allowed,
+                listening: true,
+                presence: firewall?.Presence);
         }
         else
         {
-            PhoneStatusText.Text = string.Format(
-                System.Globalization.CultureInfo.CurrentCulture,
-                allowed ? PanelStrings.PhoneStateAllowedFormat : PanelStrings.PhoneStateOffFormat,
-                address,
-                info.DeviceCount);
-            PanelLook.Tone(PhoneStatusText, allowed ? TrayTone.Good : TrayTone.Neutral);
+            // ДВЕРЬ ЗАКРЫТА — ГЛАВНОЕ СОСТОЯНИЕ (DEF-163). Причина — ПОД ГЛАВНОЙ СТРОКОЙ (14),
+            // а не сноской внизу: именно этого не хватило 14.11.2026.
+            var noRight = _firewall is null;
+
+            PhoneStatusText.Text = PanelStrings.PhoneAccessClosed;
+            // ⚠️ ТОН: «менять нечем» (S7) — НЕЙТРАЛЬНЫЙ, а не «внимание» (D1 §3; находка F3 ревью t8):
+            // это не поломка и не беда — в этом запуске просто нет прав, и краснеть тут нечему.
+            PanelLook.Tone(PhoneStatusText, noRight ? TrayTone.Neutral : TrayTone.Warning);
+
+            // ДЕЙСТВИЕ ЕСТЬ ТОЛЬКО ТОГДА, КОГДА ЕСТЬ ЧЕМ: двери к брандмауэру нет — кнопки нет.
+            var canAct = _firewall is not null && firewall is not null && (firewall.CanAdd || firewall.CanRemove);
+
+            ShowPhoneClosed(
+                ClosedReason(firewall, noRight),
+                showButton: canAct,
+                allowed: allowed,
+                listening: false,
+                presence: firewall?.Presence);
+
+            if (canAct)
+            {
+                // ОДНА КНОПКА И ОДНО ИМЯ НА ВСЕ ЗАКРЫТЫЕ СОСТОЯНИЯ: она же чинит правило.
+                // «ПОЧИНИТЬ» — когда разрешение было и его сняли (плашка «Сломана») или правило
+                // стоит не наше: перевыдать разрешение. Иначе — просто разрешить.
+                var repair = firewall!.CanRemove || BrokenGate(allowed, info.Listening, firewall);
+
+                PhoneOpenButton.Content = repair ? PanelStrings.FirewallRepairButton : PanelStrings.FirewallAllowButton;
+                PanelToolTip.Set(PhoneOpenButton, repair ? PanelStrings.TipFirewallRepairButton : PanelStrings.FirewallTipButton);
+                PhoneOpenButton.IsEnabled = !_firewallBusy;
+
+                // СЛОВА ДО — про то, что именно изменится, и названы по состоянию: поставить
+                // с нуля или убрать своё и поставить заново.
+                // СЛОВА ДО — про то, что именно изменится: поставить с нуля или перевыдать
+                // разрешение (снять своё имя и поставить заново).
+                PhoneBeforeText.Text = repair
+                    ? FirewallDecisions.BeforeRepair(port)
+                    : FirewallDecisions.BeforeAdd(port);
+                PhoneBeforeText.IsVisible = true;
+            }
         }
 
         // КОГДА РАЗРЕШИЛ: сам факт «включено» на этот вопрос не отвечает. Пусто — человек
         // не давал согласия, и строка молчит, а не показывает выдуманное «только что».
+        RenderPhoneGate(firewall, port, allowed, info.Listening, address);
+
+        PhoneConsentText.IsVisible = true;
         PhoneConsentText.Text = info.ConsentText.Length > 0
             ? string.Format(
                 System.Globalization.CultureInfo.CurrentCulture,
@@ -1514,24 +1839,148 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
             : string.Empty;
         PhoneConsentText.IsVisible = PhoneConsentText.Text?.Length > 0;
 
-        // ПОДСКАЗКА О ПРАВЕ: у прогона проверки калитка не поднимается вовсе, и «телефон разрешён,
-        // а порт закрыт» без объяснения выглядело бы как поломка.
-        PhoneRightNoteText.Text = PanelStrings.PhoneRightNote;
-        PhoneRightNoteText.IsVisible = allowed && !info.Listening;
-
         // КНОПКА КОДА: живой код уже есть — кнопка называет другое действие, а не «покажи то же».
         // Пустоты она не показывает НИКОГДА: нет живого кода — она берёт новый.
-        PhoneCodeButton.IsEnabled = _settings.Writable;
-        PhoneCodeButton.Content = info.LiveCode
-            ? PanelStrings.PhoneShowCodeAgainButton
-            : PanelStrings.PhoneShowCodeButton;
+        //
+        // ⚠️ **А ПРИ ЗАКРЫТОЙ ДВЕРИ ОНА ПОГАШЕНА** (D1 решение 4, слова — `TipPhoneShowCodeClosed`):
+        // прежде она нажималась и отвечала отказом (`PhoneCodeFailed`) — тупик: орган был, а пути не было.
+        var closed = allowed && !info.Listening;
+
+        PhoneCodeButton.IsEnabled = _settings.Writable && !closed && !_phoneCodeBusy;
+        PanelToolTip.Set(
+            PhoneCodeButton,
+            closed ? PanelStrings.TipPhoneShowCodeClosed : PanelStrings.TipPhoneCodeRefreshButton);
+
+        PhoneCodeButton.Content = PanelStrings.PhoneCodeRefreshButton;
+
+        // СРОК ЖИЗНИ КОДА — ИЗ ДОМЕНА, а не литералом: PhoneDecisions.CodeLifetime.
 
         // ЗАМЕТКА О КОДЕ: «взяли новый» / «уже показан» — чтобы человек не искал, куда делся прежний.
-        PhoneCodeNoteText.Text = _phoneCodeNote;
-        PhoneCodeNoteText.IsVisible = _phoneCodeNote.Length > 0;
+        // ЗАМЕТКА: своё слово (отказ выпуска / «код только что выпущен») СИЛЬНЕЕ срока жизни:
+        // оно про то, что человек только что сделал, а срок — про то, что код теперь есть.
+        PhoneCodeNoteText.Text = _phoneCodeNote.Length > 0
+            ? _phoneCodeNote
+            : info.LiveCode ? PhoneCodeLifeNote() : string.Empty;
+        PhoneCodeNoteText.IsVisible = PhoneCodeNoteText.Text.Length > 0;
 
         RenderPhoneDevices(info);
         RenderPhoneAddress(info);
+
+        // НА ВИДУ — ОДНА СТРОКА СОСТОЯНИЯ (t77), остальное в подсказке.
+        var details = new[]
+        {
+            PanelStrings.PhoneSectionSubtitle,
+            PhoneReasonText.Text ?? string.Empty,
+            PhoneGateStateText.Text ?? string.Empty,
+            PhoneConsentText.Text ?? string.Empty,
+            PhoneSeenText.Text ?? string.Empty,
+        }
+            .Where(line => !string.IsNullOrWhiteSpace(line))
+            .ToArray();
+
+        if (details.Length > 0) PanelToolTip.Set(PhoneStatusText, string.Join(Environment.NewLine, details));
+
+        PhoneReasonText.IsVisible = false;
+        PhoneGateStateText.IsVisible = false;
+        PhoneConsentText.IsVisible = false;
+        PhoneSeenText.IsVisible = false;
+    }
+
+    /// <summary>
+    /// СОСТОЯНИЕ ДОСТУПА "ОТКРЫТ: АДРЕС:ПОРТ" И ПЛАШКА «СЛОМАНА» — в карточке доступа (S1).
+    ///
+    /// ⚠️ Слова — утверждённые безопасные (`PhoneGateOpenFormat`, `FirewallBrokenPlate`): слово
+    /// «калитка» в строках запрещено `WordingRulesTests`, и новых имён окно не выдумывает.
+    /// </summary>
+    private void RenderPhoneGate(FirewallState? firewall, int port, bool allowed, bool listening, string address)
+    {
+        var open = allowed && listening && address.Length > 0;
+
+        PhoneGateStateText.IsVisible = open;
+        PhoneGateStateText.Text = open
+            ? PanelStrings.PhoneAccessOpen + Environment.NewLine + string.Format(
+                System.Globalization.CultureInfo.CurrentCulture,
+                PanelStrings.PhoneGateOpenFormat,
+                address + ":" + port.ToString(System.Globalization.CultureInfo.CurrentCulture))
+            : string.Empty;
+
+        // «СЛОМАНА»: разрешение было, доступа нет и правило надо перевыдать — жёлтая плашка.
+        FirewallBrokenPlate.IsVisible = BrokenGate(allowed, listening, firewall);
+        FirewallBrokenPlateText.Text = PanelStrings.FirewallBrokenPlate;
+    }
+
+    /// <summary>
+    /// «СЛОМАНА» ОДНИМ ПРАВИЛОМ: телефон разрешён, дверь не слушает и правила брандмауэра нет
+    /// (его сняли) — тогда кнопка называет починку, а над ней стоит жёлтая плашка.
+    /// </summary>
+    private static bool BrokenGate(bool allowed, bool listening, FirewallState? firewall) =>
+        allowed && !listening && firewall is { CanAdd: true };
+
+    /// <summary>
+    /// ГЛАВНАЯ ПРИЧИНА ЗАКРЫТОЙ ДВЕРИ — ОДНА ФРАЗА, БЕЗ ПОДСТАНОВОК (D2 §1.4).
+    ///
+    /// ⚠️ **Одно сообщение об одном** (`60-states.md` §9): причины живут в ПЕРВОЙ карточке, а
+    /// карточка «Брандмауэр» остаётся подробностями и то же предложение не повторяет.
+    ///
+    /// Чистой функцией, а не веткой в отрисовке, — чтобы «чужой путь» и «другой порт» назывались
+    /// разными словами, и это можно было проверить без окна (мутация «свести обе к одной фразе» краснеет).
+    /// </summary>
+    internal static string ClosedReason(FirewallState? state, bool noRight)
+    {
+        if (noRight) return PanelStrings.FirewallNoDoor;
+
+        return state?.Presence switch
+        {
+            FirewallPresence.Absent => PanelStrings.FirewallStateAbsent,
+
+            // Слова состояния: OtherPath и OtherPort — РАЗНЫЕ поломки и разные предложения.
+            FirewallPresence.Other => state.Words,
+            FirewallPresence.Ready => PanelStrings.PhoneClosedRuleReady,
+            FirewallPresence.Several => PanelStrings.FirewallStateSeveral,
+
+            // Unknown и Unverified — «прочитать не удалось», и это НЕ «правила нет».
+            _ => PanelStrings.PhoneClosedUnread,
+        };
+    }
+
+    /// <summary>
+    /// ПОКАЗАТЬ ЗАКРЫТУЮ ДВЕРЬ: причина (14) и — если есть чем — одна кнопка с словами ДО.
+    /// Пустые доводы гасят всё целиком, чтобы от прошлой отрисовки ничего не осталось.
+    ///
+    /// ⚠️ Доводы <paramref name="allowed"/>, <paramref name="listening"/> и <paramref name="presence"/> —
+    /// СНИМОК СОСТОЯНИЯ для строки ПОСЛЕ: она живёт только при таком же снимке (F1 ревью t8).
+    /// </summary>
+    private void ShowPhoneClosed(string reason, bool showButton, bool allowed, bool listening, FirewallPresence? presence)
+    {
+        PhoneReasonText.FontSize = 14;
+        PhoneReasonText.Text = reason;
+        PhoneReasonText.IsVisible = reason.Length > 0;
+
+        PhoneOpenButton.IsVisible = showButton;
+        PhoneBeforeText.IsVisible = showButton;
+
+        if (!showButton)
+        {
+            PhoneBeforeText.Text = string.Empty;
+            PhoneOpenButton.IsEnabled = false;
+        }
+
+        // СЛОВО ПОСЛЕ — ТОЛЬКО ПРИ ТОМ ЖЕ СОСТОЯНИИ, О КОТОРОМ ОНО СКАЗАНО.
+        if (_phoneAfterPending.Length > 0)
+        {
+            // Только что сказанное слово получает снимок ЗДЕСЬ: другой отрисовки с этим состоянием
+            // может и не быть, а без снимка строка снова стала бы вечной.
+            _phoneAfter = new PhoneAfterNote(_phoneAfterPending, allowed, listening, presence);
+            _phoneAfterPending = string.Empty;
+        }
+        else if (_phoneAfter is { } note && (note.Allowed != allowed || note.Listening != listening || note.Presence != presence))
+        {
+            // Состояние сменилось — и слово об исходе больше не правда. Гасим, а не показываем.
+            _phoneAfter = null;
+        }
+
+        PhoneAfterText.Text = _phoneAfter?.Text ?? string.Empty;
+        PhoneAfterText.IsVisible = _phoneAfter is not null;
     }
 
     /// <summary>
@@ -1541,24 +1990,6 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
     /// (<see cref="PhoneGate.PortForbidden"/>), и порт, на котором дверь не встанет, обязан быть
     /// назван запрещённым до нажатия, а не отказом после.
     /// </summary>
-    private void RenderPhonePortHint()
-    {
-        if (_settings is null) return;
-
-        var typed = (int)(PhonePortBox.Value ?? Server.PhonePass.DefaultPort);
-
-        if (_phoneUpdating || PhoneGate.PortAllowed(typed))
-        {
-            PhonePortNoteText.Text = PanelStrings.PhonePortNote;
-            return;
-        }
-
-        PhonePortNoteText.Text = string.Format(
-            System.Globalization.CultureInfo.CurrentCulture,
-            PhoneGate.PortForbidden(typed) ? PanelStrings.PhonePortForbiddenFormat : PanelStrings.PhonePortWrongFormat,
-            typed,
-            PanelSettings.NormalizePhonePort(typed));
-    }
 
     /// <summary>
     /// ЧЕЛОВЕК ЩЁЛКНУЛ РУБИЛЬНИК. Это ЕДИНСТВЕННОЕ действие раздела, которое пишет настройки
@@ -1596,16 +2027,30 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
     }
 
     /// <summary>
-    /// ПОДНЯТЬ КАЛИТКУ, ЕСЛИ ПРАВИЛО БРАНДМАУЭРА ГОТОВО, — иначе сказать словами, чего не хватает.
+    /// ПОДСКАЗКИ КНОПОК РАЗДЕЛА — ставятся ВСЕГДА, а не в одной ветке состояния: кнопка без
+    /// подсказки появилась бы там, где о ней забыли, а `ButtonTooltipTests` сторожит КАЖДОЕ окно.
     ///
+    /// ⚠️ Слов для подсказки «Подробностей» контент-дизайнер не дал (D2 назвал только подпись),
+    /// и выдумывать их молча нельзя: подсказка = подпись. Она не врёт и называет орган; настоящие
+    /// слова — за D2.
+    /// </summary>
+    private void AttachPhoneTooltips()
+    {
+        PanelToolTip.Set(PhoneOpenButton, PanelStrings.FirewallTipButton);
+    }
+
+    /// <summary>
+    /// ПОДНЯТЬ КАЛИТКУ, ЕСЛИ ПРАВИЛО БРАНДМАУЭРА ГОТОВО.
     /// Три ответа, и все три названы:
     ///
     /// * **двери брандмауэра нет** (прогон проверки, съёмка) — требовать правило не с кого, и калитка
     ///   встаёт: прогон проверки правил машины не меняет вовсе;
     /// * **правило прочитано как наше** (<see cref="FirewallPresence.Ready"/>) — калитка встаёт;
-    /// * **во всех прочих случаях** — НЕ встаёт, и человеку сказано, что сначала нужно правило:
-    ///   «не прочиталось» никогда не значит «правила нет», а открыть дверь в надежде значило бы
-    ///   получить тот самый вопрос Windows и широкие правила.
+    /// * **во всех прочих случаях** — НЕ встаёт, и причину называют СЛОВА РАЗДЕЛА: главное
+    ///   состояние «дверь закрыта», причина под ним и одна кнопка. ⚠️ Прежде здесь писалось словами
+    ///   в четвёртую карточку (`PhoneGateBlockedByFirewall`) — и причина оказалась в двух местах
+    ///   сразу. Теперь она в одном (`60-states.md` §9), а тот же текст остался в ЖУРНАЛЕ панели
+    ///   (`App.axaml.cs`).
     /// </summary>
     private void StartPhoneGateAfterFirewall()
     {
@@ -1619,28 +2064,9 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
 
         var port = PanelSettings.NormalizePhonePort(_settings.Settings.PhonePort);
 
-        if (_firewall.Read(port).Presence == FirewallPresence.Ready)
-        {
-            _phone.StartPhoneGate();
-            return;
-        }
-
-        FirewallResultText.Text = PanelStrings.PhoneGateBlockedByFirewall;
-        FirewallResultText.IsVisible = true;
+        if (_firewall.Read(port).Presence == FirewallPresence.Ready) _phone.StartPhoneGate();
     }
 
-    /// <summary>
-    /// ЧЕЛОВЕК ТРОНУЛ ПОЛЕ ПОРТА: с этого мгновения порт считается выбранным им, и панель вправе
-    /// больше не переводить его на новое умолчание. Подстановка при отрисовке событие не поднимает
-    /// (<c>_phoneUpdating</c>), иначе «человек выбрал» стало бы правдой при простом открытии окна.
-    /// </summary>
-    private void OnPhonePortTyped()
-    {
-        if (_phoneUpdating) return;
-
-        _phonePortTouched = true;
-        RenderPhonePortHint();
-    }
 
     /// <summary>
     /// ПОКАЗАТЬ КОД СОПРЯЖЕНИЯ — крупно и словами, со сроком жизни. Живой код уже есть — он
@@ -1652,33 +2078,118 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
     /// именно это: в первой редакции она показала бы пустую строку и человек решил бы, что панель
     /// сломалась.
     /// </summary>
+    /// <summary>СРОК ЖИЗНИ КОДА СЛОВАМИ — из домена, а не литералом: окно не решает, сколько живёт код.</summary>
+    private static string PhoneCodeLifeNote() => string.Format(
+        System.Globalization.CultureInfo.CurrentCulture,
+        PanelStrings.PhoneCodeLifeNoteFormat,
+        ((int)PhoneDecisions.CodeLifetime.TotalMinutes).ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+    /// <summary>
+    /// ЖИВОЙ КОД — ВСЕГДА НА ВИДУ (слово владельца 22:56:30: «QR код нужно отображать всегда»,
+    /// а код генерирует панель и вводят его на телефоне). Кода нет — не выдумываем: строка скрыта,
+    /// заметка говорит, что выпустить его не удалось.
+    ///
+    /// ⚠️ Новый код здесь НЕ выпускается: второй обесценил бы тот, который человек, может быть,
+    /// уже диктует на телефон. Выпуск — только кнопкой.
+    /// </summary>
+    private void ShowLivePhoneCode(PhoneSectionInfo info)
+    {
+        if (_phone is null || !info.LiveCode)
+        {
+            PhoneCodeText.Text = string.Empty;
+            PhoneCodeText.IsVisible = false;
+
+            return;
+        }
+
+        var code = _phone.PhoneCode() ?? string.Empty;
+
+        // КРУПНО — ТОЛЬКО ЦИФРЫ: слова о сроке живут заметкой под строкой (S1).
+        PhoneCodeText.Text = code.Length > 0 ? PairingDigits(code) : string.Empty;
+        AutomationProperties.SetName(PhoneCodeText, code.Length > 0 ? PhoneDecisions.PairingCodeText(code) : string.Empty);
+        PhoneCodeText.IsVisible = PhoneCodeText.Text.Length > 0;
+    }
+
+    /// <summary>
+    /// ВЫПУСТИТЬ НОВЫЙ КОД — С ЗАНЯТОСТЬЮ ОТ ОПЕРАЦИИ (S1: «Обновить код» — кнопка с анимацией).
+    /// Код выдаёт дверь; окно гаснет кнопкой и показывает слова ожидания, пока ответ не придёт,
+    /// а второй щелчок за это время не проходит (сторож).
+    ///
+    /// ⚠️ Живой код второй раз НЕ выпускается: он тот же, и «обновить» здесь значит «показать
+    /// тот, что уже есть». Пустой ответ двери честно превращается в слова отказа.
+    /// </summary>
     public void ShowPhoneCode()
     {
-        if (_phone is null) return;
+        if (_phone is null || _phoneCodeBusy) return;
 
-        var live = _phone.PhoneInfo().LiveCode;
+        var door = _phone;
 
-        // Живой код берём у двери, а не у себя: он живёт в калитке, и второго его места быть
-        // не должно. Пустой ответ (калитка закрыта, права нет) честно превращается в слова.
-        PhoneCode = live ? _phone.PhoneCode() ?? string.Empty : _phone.NewPhoneCode() ?? string.Empty;
+        _phoneCodeBusy = true;
+        _phoneCodeNote = PanelStrings.PhoneCodeWorking;
+        PhoneCodeButton.IsEnabled = false;
+        PhoneCodeNoteText.Text = PanelStrings.PhoneCodeWorking;
+        PhoneCodeNoteText.IsVisible = true;
 
-        if (PhoneCode.Length == 0)
+        Task.Run(() =>
+        {
+            var live = door.PhoneInfo().LiveCode;
+
+            return (Live: live, Code: live ? door.PhoneCode() ?? string.Empty : door.NewPhoneCode() ?? string.Empty);
+        }).ContinueWith(task => OnUi(() => FinishPhoneCode(task)), TaskScheduler.Default);
+    }
+
+    /// <summary>ОТВЕТ ДВЕРИ О КОДЕ — на нитке окна: занятость снимается, слова и цифры ставятся.</summary>
+    private void FinishPhoneCode(Task<(bool Live, string Code)> task)
+    {
+        _phoneCodeBusy = false;
+
+        var (live, code) = task.Status == TaskStatus.RanToCompletion ? task.Result : (false, string.Empty);
+        PhoneCode = code;
+
+        if (code.Length == 0)
         {
             _phoneCodeNote = PanelStrings.PhoneCodeFailed;
             RenderPhoneSection();
             return;
         }
 
-        PhoneCodeText.Text = PhoneDecisions.PairingCodeText(PhoneCode);
-        PhoneCodeText.IsVisible = true;
         _phoneCodeNote = live ? PanelStrings.PhoneCodeShownAgain : PanelStrings.PhoneCodeFresh;
 
         RenderPhoneSection();
 
         // Текст кода ставится ПОСЛЕ перерисовки: перерисовка чистит поле кода — она про состояние,
-        // а не про то, что человек только что попросил показать.
-        PhoneCodeText.Text = PhoneDecisions.PairingCodeText(PhoneCode);
+        // а не про то, что человек только что попросил обновить.
+        PhoneCodeText.Text = PairingDigits(code);
+        AutomationProperties.SetName(PhoneCodeText, PhoneDecisions.PairingCodeText(code));
         PhoneCodeText.IsVisible = true;
+    }
+
+    /// <summary>ЩЕЛЧОК ПО КОДУ — ДВЕРЬЮ, ОТКРЫТОЙ ПРОВЕРКАМ: сторож проверяется мутацией.</summary>
+    internal void PressPhoneCode() => ShowPhoneCode();
+
+    /// <summary>
+    /// ЦИФРЫ КОДА ДЛЯ КРУПНОЙ СТРОКИ: «482 913». Слова о сроке живут ОТДЕЛЬНОЙ заметкой —
+    /// человек читает КОД, а не предложение (S1: код крупно, слова под ним).
+    /// </summary>
+    private static string PairingDigits(string code)
+    {
+        // НЕ ЦИФРЫ — НЕ ТРОГАЕМ: проверки и подстановки могут дать «КОД-1», и это не код
+        // телефона; группировать там нечего.
+        foreach (var symbol in code)
+        {
+            if (!char.IsDigit(symbol)) return code;
+        }
+
+        var clean = code;
+        var grouped = new System.Text.StringBuilder(clean.Length + (clean.Length / 3));
+
+        for (var at = 0; at < clean.Length; at++)
+        {
+            if (at > 0 && at % 3 == 0) grouped.Append(' ');
+            grouped.Append(clean[at]);
+        }
+
+        return grouped.ToString();
     }
 
     /// <summary>
@@ -1694,49 +2205,137 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
     {
         PhoneDevicesPanel.Children.Clear();
 
+        // DEF-271 (вариант 1 владельца): ОДНА карточка на телефон (группировка по Model+имя,
+        // НЕ по IP), внутри — именованные сеансы браузеров. Группировка DISPLAY-only:
+        // id/cookie/signature каждого сеанса не меняются, сопряжение по браузеру прежнее.
+        var phones = GroupPhones(info.Devices);
+
         PhoneDevicesCountText.Text = string.Format(
             System.Globalization.CultureInfo.CurrentCulture,
-            PanelStrings.PhoneDevicesCountFormat,
-            info.DeviceCount);
-
+            PanelStrings.PhoneDevicesSummaryFormat,
+            phones.Count,
+            info.Devices.Count);
+        PhoneDevicesNoteText.Text = PanelStrings.PhoneDevicesCookieNote;
         PhoneDevicesEmptyText.IsVisible = info.Devices.Count == 0;
 
-        foreach (var device in info.Devices)
+        foreach (var phone in phones)
         {
-            var row = new DockPanel { LastChildFill = true };
+            var sessions = phone.ToList();
+            var card = new StackPanel { Spacing = 4 };
 
-            var forget = new Button { Content = PanelStrings.PhoneForgetDeviceButton };
-            PanelToolTip.Set(forget, PanelStrings.TipPhoneForgetDeviceButton);
+            var head = new DockPanel { LastChildFill = true };
+            var forgetPhone = new Button { Content = PanelStrings.PhoneDevicesForgetPhoneButton };
+            PanelToolTip.Set(forgetPhone, PanelStrings.TipPhoneForgetDeviceButton);
+            var ids = sessions.Select(session => session.Id).ToList();
+            forgetPhone.Click += (_, _) => ForgetPhoneGroup(ids);
+            DockPanel.SetDock(forgetPhone, Dock.Right);
+            head.Children.Add(forgetPhone);
 
-            var id = device.Id;
-            forget.Click += (_, _) => ForgetPhoneDevice(id);
-            DockPanel.SetDock(forget, Dock.Right);
-
-            row.Children.Add(forget);
-            row.Children.Add(new TextBlock
+            var dot = new Border
             {
-                // ⚠️ ЧЕЛОВЕКУ — КОРОТКОЕ ИМЯ ТЕЛЕФОНА, а не внутренний `phone-N`
-                // (решение владельца 12.10.2026). Имени нет — честное «телефон», а не номер,
-                // которого человек не выбирал: номер остался в cookie и в записи панели.
-                //
-                // ⚠️ И ОТМЕТКИ — ОДНОЙ ФОРМОЙ ПАНЕЛИ И В МЕСТНОМ ВРЕМЕНИ (находка владельца
-                // 14.10.2026, ночь). В записи пропуска они лежат машинной строкой
-                // (`2026-10-13T21:18:17.6132318+00:00`), и прежде она уходила на экран КАК ЕСТЬ:
-                // человек читал UTC вместо своих часов — дата врала на три часа, — а в той же
-                // карточке двумя строками выше стояло правильное «Разрешение выдано: 14.10.2026,
-                // 00:12». Две формы одной даты на одном экране читаются как ДВЕ РАЗНЫЕ величины
-                // (`_design-library\50-lists-navigation.md`, строка 46: «Дата и время — одной
-                // формой на всё приложение»). Приводит их ТА ЖЕ дверь, что у «Разрешение выдано»
-                // и у истории цен (`PricingDecisions.CheckedText`), — второго формата не заводим.
-                Text = DeviceLine(device),
-                TextWrapping = TextWrapping.Wrap,
+                Width = 12,
+                Height = 12,
+                CornerRadius = new CornerRadius(6),
                 VerticalAlignment = VerticalAlignment.Center,
-            });
+                Margin = new Thickness(0, 0, 8, 0),
+            };
+            PanelLook.Tone(dot, TrayTone.Good);
+            DockPanel.SetDock(dot, Dock.Left);
+            head.Children.Add(dot);
 
-            PhoneDevicesPanel.Children.Add(row);
+            var idStack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+            var model = EffectiveModel(sessions[0]);
+            var title = model.Length > 0
+                ? model
+                : PhoneDecisions.DeviceDisplay(sessions[0].Name, PanelStrings.PhonePageDeviceFallback);
+            var titleBlock = new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap };
+            titleBlock.FontWeight = Avalonia.Media.FontWeight.SemiBold;
+            idStack.Children.Add(titleBlock);
+            if (sessions[0].Description.Length > 0)
+            {
+                var subtitleBlock = new TextBlock { Text = sessions[0].Description, TextWrapping = TextWrapping.Wrap };
+                subtitleBlock.Classes.Add("hint");
+                idStack.Children.Add(subtitleBlock);
+            }
+            head.Children.Add(idStack);
+            card.Children.Add(head);
+
+            foreach (var session in sessions)
+            {
+                var row = new DockPanel { LastChildFill = true };
+                var forget = new Button { Content = PanelStrings.PhoneForgetDeviceButton };
+                PanelToolTip.Set(forget, PanelStrings.TipPhoneForgetDeviceButton);
+                var sessionId = session.Id;
+                forget.Click += (_, _) => ForgetPhoneDevice(sessionId);
+                DockPanel.SetDock(forget, Dock.Right);
+                row.Children.Add(forget);
+
+                var sessionStack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+                var labelBlock = new TextBlock { Text = SessionLabel(session.Browser), TextWrapping = TextWrapping.Wrap };
+                labelBlock.FontWeight = Avalonia.Media.FontWeight.SemiBold;
+                sessionStack.Children.Add(labelBlock);
+                var stampsBlock = new TextBlock { Text = StampsText(session.AddedAt, session.LastSeen), TextWrapping = TextWrapping.Wrap };
+                stampsBlock.Classes.Add("hint");
+                sessionStack.Children.Add(stampsBlock);
+                row.Children.Add(sessionStack);
+                card.Children.Add(row);
+            }
+
+            PhoneDevicesPanel.Children.Add(card);
         }
     }
 
+    /// <summary>DEF-271: «Отвязать телефон» — убирает ВСЕ сеансы этой карточки, поимённо.</summary>
+    private void ForgetPhoneGroup(System.Collections.Generic.IReadOnlyList<string> ids)
+    {
+        foreach (var id in ids) ForgetPhoneDevice(id);
+    }
+
+    /// <summary>
+    /// DEF-271 (вариант 1): группировка сеансов в телефоны — по (Model, имя телефона), НЕ по IP.
+    /// Display-only: порядок сеансов внутри карточки — порядок записей пропуска. Вынесено отдельно,
+    /// чтобы проверка группировки была возможна без экрана (и мутация removal имела названный тест).
+    /// </summary>
+    internal static System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<Server.PhoneDeviceView>> GroupPhones(
+        System.Collections.Generic.IEnumerable<Server.PhoneDeviceView> devices)
+        => devices
+            .GroupBy(device =>
+            {
+                var model = EffectiveModel(device);
+
+                // DEF-282: КЛЮЧ — МОДЕЛЬ ТЕЛЕФОНА, имя в него идёт ТОЛЬКО когда модели нет.
+                // Почему не (Model, Name): у браузеров ОДНОГО телефона имя разное — Chrome присылает
+                // сокращённый UA и зовётся «Android», Яндекс in-app — «SM-F926B»; с именем в ключе
+                // один телефон снова давал бы две карточки (живой кадр владельца 13.12).
+                // Разные телефоны различаются моделью; без модели остаётся честная группировка по имени.
+                return model.Length > 0 ? "model:" + model : "name:" + device.Name;
+            })
+            .Select(group => (System.Collections.Generic.IReadOnlyList<Server.PhoneDeviceView>)group.ToList())
+            .ToList();
+
+    /// <summary>
+    /// DEF-282: МОДЕЛЬ КАРТОЧКИ — сначала клиентская <c>Model</c>, а если её нет (старый пропуск
+    /// Яндекса), то ПОСЛЕДНИЙ СЕГМЕНТ <c>Description</c> («Samsung · Android 15 · SM-F926B»).
+    /// Берём только последний сегмент и только если он не «Android …»; пусто — честно пусто
+    /// (никакой модели не выдумываем). Display-only: файл пропуска не мигрирует.
+    /// </summary>
+    internal static string EffectiveModel(Server.PhoneDeviceView device)
+    {
+        var model = device.Model.Trim();
+
+        if (model.Length > 0) return model;
+
+        var parts = device.Description.Split(
+            '·', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+
+        if (parts.Length == 0) return string.Empty;
+
+        var last = parts[parts.Length - 1].Trim();
+
+        return last.Length == 0 || last.StartsWith("Android", StringComparison.OrdinalIgnoreCase)
+            ? string.Empty
+            : last;
+    }
     /// <summary>
     /// СТРОКА ОДНОГО ПОДКЛЮЧЁННОГО УСТРОЙСТВА: имя, «подключился» и «видели».
     ///
@@ -1755,13 +2354,42 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
     /// Совпали — так и сказано: «подключился и уже виден».
     /// </summary>
     internal static string DeviceLine(Server.PhoneDeviceView device)
+        => DeviceLineWithName(device, PhoneDecisions.DeviceDisplay(device.Name, PanelStrings.PhonePageDeviceFallback));
+
+    /// <summary>DEF-271: строка сеанса — имя браузера + отметки (вместо имени телефона).</summary>
+    internal static string SessionLine(Server.PhoneDeviceView device)
+        => DeviceLineWithName(device, SessionLabel(device.Browser));
+
+    /// <summary>DEF-271: имя сеанса по display-only токену браузера; нераспознанный — честно «браузер телефона».</summary>
+    internal static string SessionLabel(string browser) => browser switch
     {
-        var name = PhoneDecisions.DeviceDisplay(device.Name, PanelStrings.PhonePageDeviceFallback);
+        "yandex-inapp" => PanelStrings.PhoneDeviceSessionYandexInapp,
+        "yandex" => PanelStrings.PhoneDeviceSessionYandex,
+        "chrome" => PanelStrings.PhoneDeviceSessionChrome,
+        _ => PanelStrings.PhoneDeviceSessionOther,
+    };
+
+    /// <summary>DEF-271: отметки сеанса одной формой панели; один миг — одна строка.</summary>
+    internal static string StampsText(string addedAt, string lastSeen)
+    {
+        var added = Pricing.PricingDecisions.CheckedText(addedAt);
+        var seen = Pricing.PricingDecisions.CheckedText(lastSeen);
+        return string.Equals(added, seen, StringComparison.Ordinal)
+            ? string.Format(
+                System.Globalization.CultureInfo.CurrentCulture,
+                PanelStrings.PhoneDeviceStampsOneMomentFormat,
+                added)
+            : string.Format(
+                System.Globalization.CultureInfo.CurrentCulture,
+                PanelStrings.PhoneDeviceStampsFormat,
+                added,
+                seen);
+    }
+
+    private static string DeviceLineWithName(Server.PhoneDeviceView device, string name)
+    {
         var added = Pricing.PricingDecisions.CheckedText(device.AddedAt);
         var seen = Pricing.PricingDecisions.CheckedText(device.LastSeen);
-
-        // Отметки совпали (в том числе обе пусты) — говорится одна строка, и в ней сказано, что
-        // это один и тот же миг. Не совпали — прежний вид: два разных события и две отметки.
         return string.Equals(added, seen, StringComparison.Ordinal)
             ? string.Format(
                 System.Globalization.CultureInfo.CurrentCulture,
@@ -1793,74 +2421,20 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
         RenderPhoneSection();
     }
 
-    /// <summary>
-    /// ПРАВИЛО БРАНДМАУЭРА: СОСТОЯНИЕ, СЛОВА ДО И КНОПКА (этап F4, кусок 1).
-    ///
-    /// **Порядок ответов.** Человек видит: что с правилом сейчас (чтением, без прав) · что именно
-    /// изменится, если нажать, и что Windows спросит подтверждение · кнопку. Ровно это и просил
-    /// владелец 11.10.2026 — «слова ДО и одна строка ПОСЛЕ»; строка после приходит из
-    /// <see cref="OnFirewallClick"/>.
-    ///
-    /// ⚠️ **Двери нет — ни одного чтения и ни одной кнопки**: прогон проверки брандмауэром не
-    /// управляет, и это сказано словами. Пустая кнопка читалась бы как «сейчас нажму и что-то
-    /// будет», а на деле не будет ничего.
-    ///
-    /// ⚠️ Состояние <see cref="FirewallPresence.Unknown"/> — НЕ «правила нет»: кнопка выключается,
-    /// и человеку сказано, что прочитать не удалось. Ставить правило поверх неизвестного значило бы
-    /// однажды получить два правила с одним именем.
-    /// </summary>
-    private void RenderPhoneFirewall()
-    {
-        if (_settings is null) return;
-
-        var port = PanelSettings.NormalizePhonePort(_settings.Settings.PhonePort);
-
-        FirewallTitleText.Text = PanelStrings.FirewallTitle;
-        FirewallNoteText.Text = PanelStrings.FirewallNote;
-        PanelToolTip.Set(FirewallButton, PanelStrings.FirewallTipButton);
-
-        if (_firewall is null)
-        {
-            _firewallState = null;
-            FirewallStateText.Text = PanelStrings.FirewallNoDoor;
-            FirewallBeforeText.IsVisible = false;
-            FirewallButton.IsVisible = false;
-
-            return;
-        }
-
-        var state = _firewall.Read(port);
-
-        _firewallState = state;
-        FirewallStateText.Text = state.Words;
-
-        FirewallBeforeText.Text = state.CanAdd
-            ? FirewallDecisions.BeforeAdd(port)
-            : state.CanRemove
-                ? FirewallDecisions.BeforeRemove()
-                : string.Empty;
-        FirewallBeforeText.IsVisible = state.CanAdd || state.CanRemove;
-
-        FirewallButton.IsVisible = true;
-        FirewallButton.Content = state.CanRemove
-            ? PanelStrings.FirewallRemoveButton
-            : PanelStrings.FirewallAllowButton;
-        FirewallButton.IsEnabled = !_firewallBusy && (state.CanAdd || state.CanRemove);
-    }
 
     /// <summary>
-    /// НАЖАТИЕ: СНАЧАЛА СЛОВА, ПОТОМ ДЕЛО, ПОТОМ ОДНА СТРОКА.
+    /// ГЛАВНОЕ ДЕЙСТВИЕ: ОДНА КНОПКА СТАВИТ ИЛИ ЧИНИТ ПРАВИЛО И ПОДНИМАЕТ КАЛИТКУ (DEF-163).
     ///
-    /// ⚠️ **Изменение идёт В ФОНЕ, и это не украшение.** С повышением панель ждёт запрос Windows
-    /// (человек может думать над ним сколько угодно), и на нитке интерфейса окно замёрзло бы —
-    /// то есть строка «ждём подтверждения» не успела бы появиться ДО запроса, а обещание владельца
-    /// говорит именно «сначала слова». Ответ возвращается на нитку интерфейса общей дверью
-    /// (<see cref="OnUi"/>): вторых ворот к диспетчеру в панели нет.
+    /// **Слова, потом дело, потом одна строка.** Слова ДО уже стоят на экране постоянно, пока
+    /// действие возможно (`PhoneBeforeText`): что именно изменится и что Windows спросит
+    /// подтверждение. Здесь на экран уходит «ждём подтверждения» — и только потом дело.
     ///
-    /// ⚠️ **Отказ человека ничего не меняет и говорит об этом словами** — это решает
-    /// <see cref="FirewallWork"/> вместе с дверью, а окно только показывает её ответ.
+    /// ⚠️ **Изменение идёт В ФОНЕ.** С повышением панель ждёт запрос Windows (человек может думать
+    /// над ним сколько угодно), и на нитке интерфейса окно замёрзло бы — то есть строка «ждём» не
+    /// успела бы появиться ДО запроса, а обещание владельца говорит именно «сначала слова».
+    /// Ответ возвращается на нитку интерфейса общей дверью (<see cref="OnUi"/>).
     /// </summary>
-    private void OnFirewallClick()
+    private void OnPhoneOpenClick()
     {
         if (_firewall is null || _settings is null || _firewallBusy) return;
 
@@ -1868,56 +2442,77 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
 
         if (state is null || (!state.CanAdd && !state.CanRemove)) return;
 
-        var action = state.CanRemove ? FirewallAction.Remove : FirewallAction.Add;
+        // ПРАВИЛА НЕТ — СТАВИМ. ПРАВИЛО ЕСТЬ, НО НЕ НАШЕ (другая сборка / другой порт) — ЧИНИМ.
+        // И то и другое — ОДНО нажатие и ОДНО подтверждение Windows: починка убирает своё имя и
+        // ставит одно правило внутри двери (`FirewallDecisions.Repair`).
+        // «СЛОМАНА» (разрешение есть, дверь не слушает) — ПЕРЕВЫДАТЬ, даже если правила нет:
+        // кнопка в этом состоянии называется «Починить доступ», и дело обязано совпасть со словом.
+        var broken = _settings.Settings.PhoneEnabled && _phone?.PhoneInfo().Listening != true;
+        var action = state.CanAdd && !broken ? FirewallAction.Add : FirewallAction.Repair;
         var port = PanelSettings.NormalizePhonePort(_settings.Settings.PhonePort);
         var door = _firewall;
 
         _firewallBusy = true;
-        FirewallButton.IsEnabled = false;
-        FirewallResultText.Text = FirewallDecisions.Working();
-        FirewallResultText.IsVisible = true;
+        PhoneOpenButton.IsEnabled = false;
+        // НОВОЕ НАЖАТИЕ ЗАБЫВАЕТ СТАРОЕ СЛОВО ЦЕЛИКОМ — и сказанное, и ждущее: иначе на экране
+        // оказалось бы слово об исходе одного нажатия рядом с исходом другого (F1 ревью t8).
+        _phoneAfter = null;
+        _phoneAfterPending = string.Empty;
+        PhoneAfterText.Text = string.Empty;
+        PhoneAfterText.IsVisible = false;
+        PhoneBeforeText.Text = FirewallDecisions.Working();
+        PhoneBeforeText.IsVisible = true;
 
         Task.Run(() => FirewallWork.Run(door, action, port))
-            .ContinueWith(task => OnUi(() => FinishFirewall(task, action)));
+            .ContinueWith(task => OnUi(() => FinishPhoneOpen(task, port)));
     }
 
     /// <summary>
-    /// НАЖАТИЕ — ДВЕРЬЮ, И ЭТА ДВЕРЬ ОТКРЫТА ПРОВЕРКАМ.
+    /// ГЛАВНОЕ НАЖАТИЕ — ДВЕРЬЮ, И ЭТА ДВЕРЬ ОТКРЫТА ПРОВЕРКАМ.
     ///
-    /// ⚠️ Зачем отдельным членом. Кнопка на время изменения **выключается**, и второе нажатие
-    /// до обработчика просто не доходит — выключенная кнопка события не даёт. Это защита, но она
-    /// сделала бы НЕПРОВЕРЯЕМЫМ второй предохранитель («одно нажатие — одно изменение»,
-    /// <see cref="_firewallBusy"/>), а он нужен на случай, когда два запроса приходят не от кнопки.
-    /// Через эту дверь предохранитель можно уронить мутацией, а без неё он был бы строкой,
-    /// в которую все верят.
+    /// ⚠️ Зачем отдельным членом. Кнопка на время изменения **выключается**, и второе нажатие до
+    /// обработчика просто не доходит — выключенная кнопка события не даёт. Это защита, но она сделала
+    /// бы НЕПРОВЕРЯЕМЫМ второй предохранитель («одно нажатие — одно изменение», <see cref="_firewallBusy"/>).
+    /// Через эту дверь предохранитель можно уронить мутацией, а без неё он был бы строкой, в которую все верят.
     /// </summary>
-    internal void PressFirewall() => OnFirewallClick();
+    internal void PressFirewall() => OnPhoneOpenClick();
+
 
     /// <summary>
-    /// ОДНА СТРОКА ПОСЛЕ. Падение в фоне не показывается человеку текстом исключения (в нём бывают
-    /// пути машины) — говорится, что изменение не сделано, и это правда: <see cref="FirewallWork"/>
-    /// не доехал до конца.
+    /// ОДНА СТРОКА ПОСЛЕ ГЛАВНОГО ДЕЙСТВИЯ — И ОНА ПРО ДВЕРЬ, А НЕ ПРО КОМАНДУ (D2 §1.4).
     ///
-    /// ⚠️ **ПРАВИЛО ВСТАЛО — ДВЕРЬ ПОДНИМАЕТСЯ ЗДЕСЬ ЖЕ** (уточнение владельца 11.10.2026:
-    /// узкое правило ДО калитки, и человек не должен нажимать рубильник второй раз). Только после
-    /// УДАЧНОГО добавления и только если телефон разрешён: «телефон разрешён» и «дверь открыта» —
-    /// по-прежнему разные вещи, и вторая без первой была бы дверью без согласия.
+    /// ⚠️ **УСПЕХ РЕШАЕТ «КАЛИТКА СЛУШАЕТ», А НЕ КОД ВОЗВРАТА.** «Правило добавлено» — отчёт о
+    /// команде; человек ждёт ответ «телефон подключится», и он берётся проверкой сокета
+    /// после `StartPhoneGate`.
+    ///
+    /// ⚠️ Падение в фоне не показывается текстом исключения (в нём бывают пути машины) — говорится,
+    /// что изменение не сделано, и это правда: `FirewallWork` не доехал до конца.
     /// </summary>
-    private void FinishFirewall(Task<FirewallChange> task, FirewallAction action)
+    private void FinishPhoneOpen(Task<FirewallChange> task, int port)
     {
         _firewallBusy = false;
 
-        var done = task.Status == TaskStatus.RanToCompletion && task.Result.Done;
+        if (task.Status != TaskStatus.RanToCompletion)
+        {
+            _phoneAfterPending = FirewallDecisions.Failed(PanelStrings.FirewallNotRemoved);
+        }
+        else if (!task.Result.Done)
+        {
+            // Отказ человека и беда двери приходят СВОИМИ словами — второй раз их не собираем.
+            _phoneAfterPending = task.Result.Text;
+        }
+        else
+        {
+            // ПРАВИЛО ВСТАЛО — ДВЕРЬ ПОДНИМАЕТСЯ ЗДЕСЬ ЖЕ, и только если телефон разрешён:
+            // «телефон разрешён» и «дверь открыта» — разные вещи, вторая без первой не бывает.
+            if (_settings?.Settings.PhoneEnabled == true) _phone?.StartPhoneGate();
 
-        FirewallResultText.Text = task.Status == TaskStatus.RanToCompletion
-            ? task.Result.Text
-            : FirewallDecisions.Failed(PanelStrings.FirewallNotRemoved);
-        FirewallResultText.IsVisible = true;
+            _phoneAfterPending = _phone?.PhoneInfo().Listening == true
+                ? FirewallDecisions.DoneOpened(port)
+                : FirewallDecisions.DoneNotOpened();
+        }
 
-        if (done && action == FirewallAction.Add && _settings?.Settings.PhoneEnabled == true)
-            _phone?.StartPhoneGate();
-
-        RenderPhoneFirewall();
+        RenderPhoneSection();
     }
 
     /// <summary>
@@ -2326,7 +2921,10 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
     public void OpenUpdateOnGithub()
     {
         var address = UpdateLines.GithubAddress(_update?.Result.PageUrl);
-        var error = ProductLinks.Open(address);
+
+        // ⚠️ ТА ЖЕ ДВЕРЬ НАРУЖУ, ЧТО У ССЫЛОК «О ПРОГРАММЕ»: проверка подменяет её и считает
+        // щелчки, а обычный запуск открывает настоящий браузер. Второго способа выйти наружу нет.
+        var error = AboutOpenLinkForTests is not null ? AboutOpenLinkForTests(address) : ProductLinks.Open(address);
 
         if (error.Length > 0) _updateState.ReportStatus(error);
 
@@ -2658,7 +3256,333 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
     {
         if (_settings is null) return;
 
-        EnvironmentPanelView.Fill(EnvironmentPanel, _settings.EnvironmentInfo(), OpenReportFolder);
+        var report = _settings.EnvironmentInfo();
+
+        // ⚠️ УМЕНИЯ — В СВОЕЙ КАРТОЧКЕ, А НЕ В ОТЧЁТЕ (t46): отчёт окружения их тоже умеет,
+        // и без этого фильтра один и тот же список стоял бы на экране ДВА раза (нашли кадром).
+        var skillsTitle = DshPanel.Localization.Loc.T(Server.SkillKeys.Title);
+
+        var groups = report.Groups.Where(group => group.Title != skillsTitle).ToList();
+
+        EnvironmentPanelView.FillRows(EnvironmentPanel, new Settings.EnvironmentReport(groups), OpenReportFolder);
+
+        RenderServerValues();
+        RenderSkills();
+    }
+
+    /// <summary>
+    /// ЗНАЧЕНИЯ СЕРВЕРА — ТОЛЬКО ЧТЕНИЕ И ТОЛЬКО ТЕКСТОМ (слово владельца 22:47:10: «версия тоже
+    /// не корректно показывать как в строке ввода»). Поле ввода здесь обещало бы правку, которой нет:
+    /// это факты, а не настройки.
+    ///
+    /// ⚠️ Источник — ОДИН ответ дома (ServerDetails). «Версия», «здоровье» и «проверенный набор»
+    /// не собираются в окне по кусочкам: собрав их здесь, окно однажды показало бы версию от одного
+    /// сервера, а здоровье — от другого.
+    /// </summary>
+    private void RenderServerValues()
+    {
+        if (_settings is null) return;
+
+        var details = _settings.ServerDetails();
+
+        // ⚠️ ДВЕРИ СЕРВЕРА МОЖЕТ НЕ БЫТЬ (прогон проверки, съёмка), А ПОЛОМКУ ЗНАЕТ ДВЕРЬ ДВИЖКА
+        // (IEngineUpdateDoor.Unhealthy, t33): ремонт обязан быть виден и здесь, иначе t33
+        // потерял бы свой путь из настроек в прогоне без сервера.
+        var unhealthy = _engineUpdate?.Unhealthy == true;
+
+        if (details is null)
+        {
+            ServerVersionText.Text = PanelStrings.ServerUnbound;
+            ServerPathText.Text = string.Empty;
+            ServerHealthText.Text = unhealthy && _engineUpdate is not null
+                ? _engineUpdate.HealthText
+                : PanelStrings.DetailsHealthUnchecked;
+            ServerSetText.Text = PanelStrings.DetailsHealthUnchecked;
+            ServerRepairButton.IsVisible = unhealthy;
+
+            // СТРОКА И КНОПКА ПОКАЗЫВАЮТСЯ ВМЕСТЕ (t17): пустая строка с заголовком без действия
+            // читалась бы как поломка вида.
+            ServerRepairRow.IsVisible = unhealthy;
+            ServerInstallFolderButton.IsEnabled = false;
+
+            return;
+        }
+
+        ServerVersionText.Text = details.Version.Length > 0 ? details.Version : PanelStrings.EnvValueUnknown;
+
+        // Путь — МАСКОЙ (личные каталоги не показываются), и моноширинным: это путь, а не проза.
+        ServerPathText.Text = details.Path.Length > 0 ? Shell.DisplayMask.Path(details.Path) : PanelStrings.EnvValueUnknown;
+
+        ServerHealthText.Text = !details.HealthChecked
+            ? PanelStrings.DetailsHealthUnchecked
+            : details.HealthOk
+                ? string.Format(
+                    System.Globalization.CultureInfo.CurrentCulture,
+                    PanelStrings.DetailsHealthCheckedFormat,
+                    details.Compared,
+                    details.Missing)
+                : PanelStrings.DetailsHealthProblemFormat;
+
+        ServerSetText.Text = details.LockState switch
+        {
+            Server.EngineLockState.Live => string.Format(
+                System.Globalization.CultureInfo.CurrentCulture,
+                PanelStrings.DetailsLockLiveFormat,
+                details.LockPid.ToString(System.Globalization.CultureInfo.CurrentCulture)),
+            Server.EngineLockState.Stale => PanelStrings.DetailsLockStale,
+            Server.EngineLockState.Missing => PanelStrings.DetailsLockFree,
+            _ => PanelStrings.DetailsHealthUnchecked,
+        };
+
+        // РЕМОНТ — ТОЛЬКО В ПОВРЕЖДЁННОМ СОСТОЯНИИ (t33/t46): в здоровом его нет вовсе.
+        ServerRepairButton.IsVisible = details.Broken || unhealthy;
+        ServerRepairRow.IsVisible = ServerRepairButton.IsVisible;
+
+        // Открывать папку можно, когда путь ИЗВЕСТЕН: кнопка в пустоту обещала бы действие.
+        var folder = InstallFolder(details);
+        ServerInstallFolderButton.IsEnabled = folder.Length > 0;
+    }
+
+    /// <summary>Папка установки сервера DSH: каталог его <c>bin.js</c>. Пусто — путь не назван.</summary>
+    private static string InstallFolder(Server.ServerDetails details)
+    {
+        var path = details.Path;
+
+        if (path.Length == 0) return string.Empty;
+
+        try
+        {
+            return System.IO.Path.GetDirectoryName(path) ?? string.Empty;
+        }
+        catch (ArgumentException)
+        {
+            return string.Empty;
+        }
+    }
+
+    /// <summary>Дверь «Открыть папку установки»: открывает владелец настроек, окно только говорит отказ.</summary>
+    private void OpenInstallFolder()
+    {
+        if (_settings is null) return;
+
+        var details = _settings.ServerDetails();
+        var folder = details is null ? string.Empty : InstallFolder(details);
+
+        if (folder.Length == 0)
+        {
+            StatusText.Text = PanelStrings.SettingsFolderMissing;
+            return;
+        }
+
+        StatusText.Text = _settings.OpenFolder(folder, out var error) ? string.Empty : error;
+    }
+
+    /// <summary>
+    /// БЛОК УМЕНИЙ: восемь строк «шарик · имя · как проверено · слово», итог и кнопка пробы.
+    ///
+    /// ⚠️ СТРОКИ БЕРУТСЯ ИЗ ГОТОВОГО ОТЧЁТА (`EnvironmentReport`), а не считаются здесь заново:
+    /// вердикты решает домен (`EngineSkills.Measure`), и второй расчёт в окне однажды разошёлся бы
+    /// с карточкой окружения на том же экране. Шарик — рядом со словом (R5: цвет не единственный
+    /// носитель смысла), «как проверено» — рядом с именем: это разные ответы на один вопрос.
+    /// </summary>
+    private void RenderSkills()
+    {
+        if (_settings is null) return;
+
+        var title = DshPanel.Localization.Loc.T(Server.SkillKeys.Title);
+
+        var group = _settings.EnvironmentInfo().Groups
+            .FirstOrDefault(candidate => candidate.Title == title);
+
+        // ПРОБА — НЕ ДЕВЯТОЕ УМЕНИЕ (F1 t38): снимаем прежнюю строку-действие из карточки.
+        if (_skillsProbeLine?.Parent is Panel oldHost) oldHost.Children.Remove(_skillsProbeLine);
+        _skillsProbeLine = null;
+
+        SkillsPanel.Children.Clear();
+
+        var confirmed = 0;
+        var total = 0;
+        Settings.EnvironmentLine? probeLine = null;
+
+        foreach (var line in group?.Lines ?? Array.Empty<Settings.EnvironmentLine>())
+        {
+            // Служебная строка группы без слова вердикта — не умение: у умения слово есть всегда.
+            if (line.Word.Length == 0) continue;
+
+            // «ЖИВАЯ ПРОБА УМЕНИЙ» — НЕ УМЕНИЕ (F1 t38): в СПИСКЕ её нет вовсе; ниже она
+            // стоит отдельной строкой-действием иной формы, а в счёте восьми умений не участвует.
+            if (line.What == PanelStrings.EnvSkillsProbe)
+            {
+                probeLine = line;
+                continue;
+            }
+
+            var ok = line.State == Settings.EnvLineState.Ok;
+
+            total++;
+            if (ok) confirmed++;
+
+            var tone = line.State switch
+            {
+                Settings.EnvLineState.Ok => TrayTone.Good,
+                Settings.EnvLineState.Error => TrayTone.Bad,
+                Settings.EnvLineState.Warning => TrayTone.Warning,
+                _ => TrayTone.Neutral,
+            };
+
+            var row = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("16,240,16,*,16,Auto"),
+                Margin = new Thickness(0, 4),
+            };
+
+            var dot = new Border
+            {
+                Width = 8,
+                Height = 8,
+                CornerRadius = new CornerRadius(4),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+
+            PanelLook.Tone(dot, tone);
+
+            var name = new TextBlock { Text = line.What, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+            var how = new TextBlock { Text = line.Detail, Classes = { "rowHint" }, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+            var word = new TextBlock { Text = line.Word, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+
+            PanelLook.Tone(word, tone);
+
+            Grid.SetColumn(dot, 0);
+            Grid.SetColumn(name, 1);
+            Grid.SetColumn(how, 3);
+            Grid.SetColumn(word, 5);
+
+            row.Children.Add(dot);
+            row.Children.Add(name);
+            row.Children.Add(how);
+            row.Children.Add(word);
+
+            SkillsPanel.Children.Add(new Border { Classes = { "envRow" }, Child = row });
+        }
+
+        SkillsTotalText.Text = string.Format(
+            System.Globalization.CultureInfo.CurrentCulture,
+            PanelStrings.SettingsSkillsTotalFormat,
+            confirmed,
+            total);
+
+        // ЖИВАЯ ПРОБА — ОТДЕЛЬНАЯ СТРОКА-ДЕЙСТВИЕ (F1 t38), сразу под итогом и ВНЕ SkillsPanel.
+        // Форма другая (hint, а не envRow): она читается как действие над списком, не как умение.
+        if (probeLine is { } probe && SkillsPanel.Parent is Panel host)
+        {
+            var probeTone = probe.State switch
+            {
+                Settings.EnvLineState.Ok => TrayTone.Good,
+                Settings.EnvLineState.Error => TrayTone.Bad,
+                Settings.EnvLineState.Warning => TrayTone.Warning,
+                _ => TrayTone.Neutral,
+            };
+
+            // ТРИ TextBlock, А НЕ ОДНА СКЛЕЕННАЯ СТРОКА: слово вердикта живёт отдельным блоком
+            // (его проверяет раздел), «как проверено» — отдельным, и всё вместе — своя форма (hint).
+            var probeRow = new WrapPanel { Orientation = Orientation.Horizontal };
+
+            var probeName = new TextBlock
+            {
+                Text = probe.What + ": ",
+                TextWrapping = TextWrapping.Wrap,
+                Classes = { "hint" },
+            };
+
+            probeRow.Children.Add(probeName);
+
+            if (probe.Detail.Length > 0)
+            {
+                probeRow.Children.Add(new TextBlock
+                {
+                    Text = probe.Detail + " · ",
+                    TextWrapping = TextWrapping.Wrap,
+                    Classes = { "hint" },
+                });
+            }
+
+            var probeWord = new TextBlock { Text = probe.Word, TextWrapping = TextWrapping.Wrap };
+
+            PanelLook.Tone(probeWord, probeTone);
+
+            probeRow.Children.Add(probeWord);
+
+            _skillsProbeLine = new Border { Child = probeRow, Margin = new Thickness(0, 8, 0, 0) };
+
+            var probeAt = host.Children.IndexOf(SkillsTotalText);
+
+            if (probeAt >= 0) host.Children.Insert(probeAt + 1, _skillsProbeLine);
+            else host.Children.Add(_skillsProbeLine);
+        }
+
+        // ЗАНЯТОСТЬ — ОТ ПРОБЫ, А НЕ ОТ ТАЙМЕРА: пока проба идёт, кнопка погашена и говорит это.
+        var running = _settings.SkillsRunning;
+
+        SkillsCheckButton.IsEnabled = !running;
+        SkillsCheckButton.Content = running ? PanelStrings.SettingsSkillsRunning : PanelStrings.SettingsSkillsCheckButton;
+
+        var measured = _settings.SkillsMeasuredAt();
+
+        SkillsResultText.Text = measured is { } at
+            ? string.Format(
+                System.Globalization.CultureInfo.CurrentCulture,
+                PanelStrings.SettingsSkillsResultFormat,
+                Pricing.PricingDecisions.CheckedText(at.ToString("O", System.Globalization.CultureInfo.InvariantCulture)))
+            : PanelStrings.SettingsSkillsNoDoor;
+    }
+
+    private void CheckSkillsNow()
+    {
+        if (_settings is null) return;
+
+        if (!_settings.CheckSkills())
+        {
+            StatusText.Text = PanelStrings.SettingsSkillsNoDoor;
+            return;
+        }
+
+        // Занятость ставится СРАЗУ и снимается, когда проба скажет «кончилась» (её Changed).
+        RenderSkills();
+    }
+
+    /// <summary>
+    /// «ПРОВЕРИТЬ ОКРУЖЕНИЕ» — ОПЕРАЦИЯ, А НЕ ПЕРЕРИСОВКА (t46). Чтение диска, netsh и версий идёт
+    /// в стороне от нитки окна; кнопка гаснет вместе с операцией, а итог — время проверки, а не
+    /// «нарисовалось».
+    /// </summary>
+    private void CheckEnvironmentNow()
+    {
+        if (_settings is null || _envBusy) return;
+
+        var settings = _settings;
+
+        _envBusy = true;
+        CheckEnvironmentButton.IsEnabled = false;
+        CheckEnvironmentButton.Content = PanelStrings.SettingsEnvRunning;
+
+        System.Threading.Tasks.Task.Run(() => settings.EnvironmentInfo())
+            .ContinueWith(task => OnUi(() =>
+            {
+                _envBusy = false;
+                CheckEnvironmentButton.IsEnabled = true;
+                CheckEnvironmentButton.Content = PanelStrings.SettingsCheckEnvironment;
+
+                RenderEnvironment();
+
+                ServerEnvResultText.Text = task.IsCompletedSuccessfully
+                    ? string.Format(
+                        System.Globalization.CultureInfo.CurrentCulture,
+                        PanelStrings.SettingsEnvCheckedFormat,
+                        DateTimeOffset.Now.ToString("HH:mm", System.Globalization.CultureInfo.CurrentCulture))
+                    : PanelStrings.SettingsSkillsNoDoor;
+
+                ServerEnvResultText.IsVisible = true;
+            }));
     }
 
     /// <summary>Щелчок «Открыть папку» в строке отчёта: удача — пустая строка состояния, отказ — словами.</summary>
@@ -2676,6 +3600,11 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
         AutostartCheck.Content = _autostartModel.CheckText;
         AutostartCheck.IsChecked = _autostartModel.Enabled;
         AutostartCheck.IsEnabled = _autostartModel.CanToggle;
+        // S1: под автозапуском — одна галочка без подписи-пояснения (DEF-236); причина
+        // отключённой галочки живёт подсказкой, а не второй строкой.
+        PanelToolTip.Set(AutostartCheck, _autostartModel.NoteText);
+        // Строка остаётся в дереве (её читают проверки кадра и S1-строки), но в S1 не показывается:
+        // под галочкой нет второй строки — причина живёт подсказкой.
         AutostartNoteText.Text = _autostartModel.NoteText;
 
         _updatingAutostart = false;
@@ -2711,14 +3640,28 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
     public void AttachEngineAsk(Func<PanelQuestion, Task<bool>> ask) => _engineAsk = ask;
 
     /// <summary>СПРОСИТЬ ЧЕЛОВЕКА: своё окно подтверждения или подставной ответ проверки.</summary>
-    private async Task<bool> AskEngine(PanelQuestion question)
+    /// <summary>ЧТО ВЕРНУЛ ВОПРОС: ответ, сделала ли работу сама окно и не отказала ли она.</summary>
+    private readonly record struct EngineAskOutcome(bool Confirmed, bool Ran, bool Failed, string Answer);
+
+    /// <summary>
+    /// СПРОСИТЬ ЧЕЛОВЕКА: своё окно подтверждения или подставной ответ проверки.
+    ///
+    /// ⚠️ С I7 ОКНО ДЕРЖИТ И РАБОТУ: человек ответил «да» — окно показывает ход и ошибку,
+    /// и операция не запускается второй раз в настройках. При подставном ответе (проверки)
+    /// окна нет, и работу ведёт вызывающий — прежний путь `Task.Run(door.Run)`.
+    /// </summary>
+    private async Task<EngineAskOutcome> AskEngine(PanelQuestion question, Func<string>? operation = null)
     {
-        if (_engineAsk is not null) return await _engineAsk(question);
+        if (_engineAsk is not null) return new(await _engineAsk(question), false, false, string.Empty);
 
         var window = new ConfirmEngineWindow();
         window.Attach(question);
 
-        return await window.ShowDialog<bool>(this);
+        if (operation is not null) window.AttachOperation(operation, () => _engineUpdate?.LastRunFailed ?? false);
+
+        var confirmed = await window.ShowDialog<bool>(this);
+
+        return new(confirmed, operation is not null, window.State == ConfirmEngineState.Error, window.ResultAnswer);
     }
 
     /// <summary>
@@ -2786,6 +3729,24 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
         // «предлагает обновить на то же самое». Поэтому гасим ЗДЕСЬ, до всех веток.
         EngineFreshLineText.Text = string.Empty;
         EngineUpdateButton.IsVisible = false;
+
+        // A-9/S01: СВОЙ СЕРВЕР ПОВРЕЖДЁН — карточка предлагает РЕМОНТ той же версии,
+        // а не обновление: «обновить» здесь было бы ложью. Признак — сверка состава на старте.
+        if (door?.Unhealthy == true)
+        {
+            EngineFreshText.Text = string.Empty;
+            EngineFreshLineText.Text = string.Empty;
+            EngineHintText.Text = string.Empty;
+            EngineInstallFreshButton.IsVisible = false;
+            EngineNotesShowAllButton.IsVisible = false;
+            ShowEngineNotes(false);
+            // ⚠️ РЕМОНТА ЗДЕСЬ НЕТ (t46): он переехал в раздел «Сервер» и появляется ТОЛЬКО в BROKEN.
+            // Здесь остаётся ответ словами и путь к нему — иначе на одном экране стояли бы два
+            // места ремонта, и человек не знал бы, какое из них настоящее.
+            EngineStatusText.Text = door.HealthText.Length > 0 ? door.HealthText : PanelStrings.SrvEngineUncheckableNote;
+            EngineUpdateButton.IsVisible = false;
+            return;
+        }
 
         if (noOwnServer)
         {
@@ -2989,6 +3950,13 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
     {
         var door = _engineUpdate;
 
+        // СОСТОЯНИЕ «ПОВРЕЖДЁН» — ЭТО РЕМОНТ, А НЕ ОБНОВЛЕНИЕ (S01): та же кнопка, другое действие.
+        if (door?.Unhealthy == true)
+        {
+            await RunEngineRepair(door);
+            return;
+        }
+
         if (door is null || !door.Available)
         {
             EngineStatusText.Text = door is null || door.RefusalKey.Length == 0
@@ -3016,11 +3984,23 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
         // у отдельной кнопки терялось предупреждение о журнале (находка блока C).
         var question = door.UpdateQuestionFor(freshWanted);
 
-        if (!await AskEngine(question))
+        var outcome = await AskEngine(question, () => door.Run(freshWanted));
+
+        if (!outcome.Confirmed)
         {
             _engineFreshConfirmed = false;
             EngineInstallFreshButton.Content = PanelStrings.EngineUpdateFreshButton;
-            EngineStatusText.Text = PanelStrings.EngineUpdateAskCancelled;
+            EngineStatusText.Text = outcome.Failed ? outcome.Answer : PanelStrings.EngineUpdateAskCancelled;
+            return;
+        }
+
+        // ОПЕРАЦИЯ УЖЕ СДЕЛАНА ОКНОМ (I7): второй раз её не запускаем — только показываем итог.
+        if (outcome.Ran)
+        {
+            _engineFreshConfirmed = false;
+            EngineInstallFreshButton.Content = PanelStrings.EngineUpdateFreshButton;
+            RefreshEngineBlock();
+            EngineStatusText.Text = outcome.Answer;
             return;
         }
 
@@ -3072,9 +4052,19 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
             return;
         }
 
-        if (!await AskEngine(door.RollbackQuestion))
+        var outcome = await AskEngine(door.RollbackQuestion, () => door.Rollback());
+
+        if (!outcome.Confirmed)
         {
-            EngineStatusText.Text = PanelStrings.EngineUpdateAskCancelled;
+            EngineStatusText.Text = outcome.Failed ? outcome.Answer : PanelStrings.EngineUpdateAskCancelled;
+            return;
+        }
+
+        // ОПЕРАЦИЯ УЖЕ СДЕЛАНА ОКНОМ (I7): второй раз её не запускаем — только показываем итог.
+        if (outcome.Ran)
+        {
+            RefreshEngineBlock();
+            EngineStatusText.Text = outcome.Answer;
             return;
         }
 
@@ -3099,6 +4089,37 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
 
         RefreshEngineBlock();
 
+        EngineStatusText.Text = answer;
+    }
+
+    /// <summary>
+    /// РЕМОНТ ТОЙ ЖЕ ВЕРСИИ (S01): та же дверь, что у старта (`EngineHealth.Repair`).
+    /// Работа — в стороне от нитки окна, как у обновления: установка занимает минуты.
+    /// </summary>
+    private async System.Threading.Tasks.Task RunEngineRepair(IEngineUpdateSection? door)
+    {
+        if (door is null || _engineBusy) return;
+
+        _engineBusy = true;
+        EngineUpdateButton.IsEnabled = false;
+        EngineStatusText.Text = PanelStrings.EngineUpdateWorking;
+
+        string answer;
+
+        try
+        {
+            answer = await System.Threading.Tasks.Task.Run(() => door.Repair());
+        }
+        catch (Exception error)
+        {
+            answer = error.GetType().Name + ": " + error.Message;
+        }
+
+        _engineBusy = false;
+
+        RefreshEngineBlock();
+
+        // Строку ответа — ПОСЛЕ перерисовки: она чистит строку состояния (то же, что у обновления).
         EngineStatusText.Text = answer;
     }
 }

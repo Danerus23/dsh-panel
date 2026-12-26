@@ -158,6 +158,15 @@ Name: "autostart"; Description: "{cm:Autostart}"; GroupDescription: "{cm:GroupOp
 ; образ DshPanel.exe ещё мгновение после taskkill, и Inno оставлял файл в папке (3 из 4 прогонов).
 ; Основной ход — ожидание в [Code] (CurUninstallStepChanged); этот флаг делает хвост честным:
 ; не вышло удалить сейчас — файл уносится при перезагрузке, а не остаётся навсегда.
+;
+; ⚠️ LICENSE и THIRD-PARTY-NOTICES.md ЕДУТ ЭТОЙ ЖЕ СТРОКОЙ, а не отдельными `Source:` — и это
+; не экономия, а запрет второго списка путей. Оба файла кладёт в папку публикации
+; `build-installer.ps1`; оттуда их берёт и установщик (эта строка), и архив конвейера. Явные
+; `Source:` дали бы ВТОРОЙ список: файл, попавший и сюда, и туда, поставился бы дважды (Inno
+; отвечает ошибкой компиляции), а забытый в списке — молча не уехал бы людям вместе с панелью.
+; `LicenseFile` ниже — страница лицензии в мастере установки; это ДРУГАЯ вещь, она не меняется.
+; Проверено установкой на чистой копии: в {app} рядом с DshPanel.exe лежат LICENSE и
+; THIRD-PARTY-NOTICES.md — побайтово те же, что в дереве выпуска, и снятие их убирает.
 Source: "{#AppSource}\*"; DestDir: "{app}"; \
     Excludes: "status.txt,logs\*,settings.json,*.log,*.pdb"; \
     Flags: ignoreversion recursesubdirs createallsubdirs uninsrestartdelete

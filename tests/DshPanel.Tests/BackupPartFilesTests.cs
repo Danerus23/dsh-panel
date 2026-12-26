@@ -105,11 +105,12 @@ public class BackupPartFilesTests
     }
 
     /// <summary>
-    /// ПОДЛОЖЕННЫЙ `.part` НЕ ВИДЕН НИГДЕ, А САМ ОСТАЁТСЯ НА МЕСТЕ — даже когда ротация удаляет
-    /// свою копию по пределу хранения.
+    /// <summary>
+    /// ПОДЛОЖЕННЫЙ `.part` НЕ КОПИЯ: не в списке и не в жертвах ротации, а при ЧТЕНИИ ПАПКИ
+    /// (S10, BAD-DAY B) называется и убирается — недоделанный архив места не занимает вечно.
     /// </summary>
     [Fact]
-    public void Подложенный_part_не_копия_и_не_удаляется()
+    public void Подложенный_part_не_копия_и_убирается_при_чтении()
     {
         var root = NewRoot();
         var folder = Path.Combine(root, "backups");
@@ -150,7 +151,16 @@ public class BackupPartFilesTests
             Assert.Equal(older, plan.Delete[0].Path);
             Assert.DoesNotContain(plan.Delete, victim => victim.Path.Contains(".part", StringComparison.OrdinalIgnoreCase));
 
-            // (3) ВЫБОР ДЛЯ НАКАТА идёт по записям списка: в них промежуточных нет.
+            // (3) РОТАЦИЯ НЕ ТРОГАЕТ промежуточные: удаляется только жертва предела.
+            var removal = BackupRotation.Apply(plan);
+
+            Assert.Equal(1, removal.Deleted);
+            Assert.False(File.Exists(older), "жертва предела хранения не удалена");
+            Assert.True(File.Exists(partZip), "ротация удалила подложенный `.zip.part`");
+            Assert.True(File.Exists(partBare), "ротация удалила подложенный `.part`");
+
+            // (4) ЧТЕНИЕ ПАПКИ называет и убирает брошенные `.part` (S10): копией они не считаются,
+            //     а место занимают. В списке по-прежнему только настоящие копии.
             var paths = AppPaths.Under(root);
             Directory.CreateDirectory(paths.DshHome);
             Directory.CreateDirectory(paths.Root);
@@ -163,15 +173,15 @@ public class BackupPartFilesTests
             var backups = Controller(paths, settings);
             backups.Refresh();
 
-            Assert.Equal(2, backups.Entries.Count);
+            // Жертва ротации уже удалена, поэтому копия одна — и среди записей по-прежнему нет `.part`.
+            Assert.Single(backups.Entries);
             Assert.DoesNotContain(backups.Entries, entry => entry.Name.Contains(".part", StringComparison.OrdinalIgnoreCase));
-            // Уборка: жертва удалена, подложенные — НА МЕСТЕ (чужие для неё имена не трогаются).
-            var removal = BackupRotation.Apply(plan);
-
-            Assert.Equal(1, removal.Deleted);
-            Assert.False(File.Exists(older), "жертва предела хранения не удалена");
-            Assert.True(File.Exists(partZip), "подложенный `.zip.part` удалён — его трогать нельзя");
-            Assert.True(File.Exists(partBare), "подложенный `.part` удалён — его трогать нельзя");
+            // Назван и убран ТОЛЬКО наш недоделанный архив: имя `...-full.zip.part` — это имя,
+            // которое даёт само снятие. А `...-full.part` без `.zip` нашим именем не является,
+            // и трогать его панель не имеет права: в папке копий лежит и чужое.
+            Assert.Contains(Path.GetFileName(partZip), backups.OrphanNote, StringComparison.Ordinal);
+            Assert.False(File.Exists(partZip), "брошенный `.zip.part` не убран при чтении папки");
+            Assert.True(File.Exists(partBare), "чужое имя с хвостом `.part` тронуто — его трогать нельзя");
 
 
         }

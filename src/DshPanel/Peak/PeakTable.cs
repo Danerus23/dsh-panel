@@ -45,9 +45,14 @@ public static class PeakTable
     /// Дни недели в том порядке, в каком их читает человек: неделя начинается с понедельника.
     ///
     /// ⚠️ Порядок задан ЯВНО, а не взят у <see cref="DayOfWeek"/>: там неделя отсчитывается
-    /// от воскресенья, и таблица начиналась бы с него.
+    /// от воскресенья, и таблица начиналась бы с него. Значения — <see cref="DayOfWeek"/>
+    /// (0 = воскресенье), а не номера строк: нумерацию задаёт ТИП, и спутать их нечем.
     /// </summary>
-    private static readonly int[] Week = { 1, 2, 3, 4, 5, 6, 0 };
+    private static readonly DayOfWeek[] Week =
+    {
+        DayOfWeek.Monday, DayOfWeek.Tuesday, DayOfWeek.Wednesday, DayOfWeek.Thursday,
+        DayOfWeek.Friday, DayOfWeek.Saturday, DayOfWeek.Sunday,
+    };
 
     /// <summary>Сколько минут в сутках: граница, по которую считаются и пик, и его обратная сторона.</summary>
     private const int DayMinutes = 1440;
@@ -71,7 +76,7 @@ public static class PeakTable
             var offPeak = OffPeakSpans(agent, offsetMinutes, day);
 
             rows.Add(new PeakTableRow(
-                PeakDecisions.DayName(day),
+                PeakDecisions.DayName((int)day),
                 peak.Count > 0 ? Join(peak) : PanelStrings.PeakTableNoPeak,
                 peak.Count == 0
                     ? PanelStrings.PeakTableOffPeakAllDay
@@ -89,7 +94,18 @@ public static class PeakTable
     /// и для обратной стороны. Сдвиг берётся по началу окна и переносит вместе с ним дни недели
     /// (см. <see cref="PeakDecisions.Local"/>).
     /// </summary>
-    public static IReadOnlyList<(int From, int To)> Spans(AgentProfile agent, int offsetMinutes, int day)
+    /// <summary>
+    /// ОКНА ПИКА ЭТОГО ДНЯ по местному времени — единственный источник и для колонки «Пик»,
+    /// и для обратной стороны. Сдвиг берётся по началу окна и переносит вместе с ним дни недели
+    /// (см. <see cref="PeakDecisions.Local"/>).
+    ///
+    /// ⚠️ День принимается <see cref="DayOfWeek"/> (0 = воскресенье, как в профиле агента),
+    /// а НЕ номером строки таблицы (0 = понедельник, см. <see cref="TodayIndex"/>): прежде сюда
+    /// попадал номер строки, и шкала «Пиков» показывала окна соседнего дня (DEF-254). Теперь эти
+    /// две нумерации различает тип, и прежняя передача не соберётся; единственный мост между
+    /// ними — <see cref="DayOfIndex"/>.
+    /// </summary>
+    public static IReadOnlyList<(int From, int To)> Spans(AgentProfile agent, int offsetMinutes, DayOfWeek day)
     {
         ArgumentNullException.ThrowIfNull(agent);
 
@@ -102,7 +118,7 @@ public static class PeakTable
             if (span <= 0) span += DayMinutes;
 
             var dayShift = (int)Math.Floor(shiftedFrom / (double)DayMinutes);
-            var localDay = ((day - dayShift) % 7 + 7) % 7;
+            var localDay = (((int)day - dayShift) % 7 + 7) % 7;
 
             if (!window.Days.Contains(localDay)) continue;
 
@@ -128,7 +144,7 @@ public static class PeakTable
     ///
     /// Пустой ответ означает «дешевле в этих сутках не бывает» — день целиком занят пиком.
     /// </summary>
-    public static IReadOnlyList<(int From, int To)> OffPeakSpans(AgentProfile agent, int offsetMinutes, int day)
+    public static IReadOnlyList<(int From, int To)> OffPeakSpans(AgentProfile agent, int offsetMinutes, DayOfWeek day)
     {
         var busy = Spans(agent, offsetMinutes, day).OrderBy(span => span.From).ToList();
         var merged = new List<(int From, int To)>();
@@ -200,8 +216,27 @@ public static class PeakTable
         // поэтому строка под таблицей и таблица выше говорят об одном поясе. Раньше здесь
         // спрашивался пояс МАШИНЫ — и на раннере (UTC) строка расходилась с таблицей.
         var at = PeakDecisions.LocalClock(next.Value, state.NextOffsetMinutes);
+        return string.Format(CultureInfo.CurrentCulture, PanelStrings.PeakNowLineFormat, what, at)
+            + DaySuffix(state, next.Value);
+    }
 
-        return string.Format(CultureInfo.CurrentCulture, PanelStrings.PeakNowLineFormat, what, at);
+    /// <summary>
+    /// ДЕНЬ НЕДЕЛИ В КОРОТКОЙ СТРОКЕ, ЕСЛИ ПЕРЕКЛЮЧЕНИЕ НЕ СЕГОДНЯ (t50).
+    ///
+    /// «Пик начнётся через 39 ч 20 мин (04:00)» и «сейчас: вне пика, до 04:00» — одни и те же
+    /// данные, но второе читается как «до ближайших четырёх», а это неправда, когда впереди
+    /// выходные: до понедельничных 04:00. День берётся ИЗ СЛОВАРЯ (`PeakDayMonday` и т. д.)
+    /// и называется только тогда, когда местная дата переключения — не сегодняшняя.
+    /// </summary>
+    private static string DaySuffix(PeakState state, DateTime nextUtc)
+    {
+        var offset = TimeSpan.FromMinutes(state.NextOffsetMinutes);
+        var nextLocal = nextUtc.Add(offset);
+        var nowLocal = nextUtc.AddMinutes(-state.MinutesUntilNext).Add(offset);
+
+        if (nextLocal.Date == nowLocal.Date) return string.Empty;
+
+        return " (" + PeakDecisions.DayName((int)nextLocal.DayOfWeek) + ")";
     }
 
     /// <summary>
@@ -213,6 +248,21 @@ public static class PeakTable
     /// на соседний день.
     /// </summary>
     public static int TodayIndex(DateTimeOffset now) => (((int)now.DayOfWeek) + 6) % 7;
+
+    /// <summary>
+    /// ЕДИНСТВЕННЫЙ ПЕРЕВОДЧИК между двумя нумерациями дня недели в панели: номером СТРОКИ
+    /// таблицы (0 = понедельник — его возвращает <see cref="TodayIndex"/>) и значением
+    /// <see cref="DayOfWeek"/> (0 = воскресенье — в нём дни лежат в профиле агента, его ждут
+    /// <see cref="Spans"/> и <see cref="OffPeakSpans"/>).
+    ///
+    /// Зачем отдельной дверью. Нумерации различаются ровно сдвигом, и «просто передать число»
+    /// выглядит правильным в обоих мирах: именно так DEF-254 и появился — номер строки ушёл
+    /// туда, где ждали номер дня. Поэтому перевод называется ЗДЕСЬ один раз и проверяется
+    /// стыком (`PeakTableTests.Шкала_берёт_окна_того_же_дня_что_и_DayOfWeek`), а не повторяется
+    /// по месту.
+    /// </summary>
+    public static DayOfWeek DayOfIndex(int todayIndex) =>
+        (DayOfWeek)((((todayIndex + 1) % 7) + 7) % 7);
 
     /// <summary>Часы и минуты местного времени для границы окна; конец суток — «24:00», а не «00:00».</summary>
     private static string Clock(int minutes) => $"{minutes / 60:D2}:{minutes % 60:D2}";

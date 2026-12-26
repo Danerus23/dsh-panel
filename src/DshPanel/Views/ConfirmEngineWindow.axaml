@@ -1,18 +1,66 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="DshPanel.Views.ConfirmEngineWindow"
-        Width="560" SizeToContent="Height"
+        Width="560" Height="290"
         MinWidth="440"
         CanResize="False"
         ShowInTaskbar="False"
-        WindowStartupLocation="CenterOwner">
-  <!-- Текстов в разметке нет: заголовок, вопрос и подписи кнопок ставит `Attach` из PanelStrings. -->
-  <StackPanel Margin="24" Spacing="16">
-    <TextBlock x:Name="QuestionText" TextWrapping="Wrap" FontSize="14" />
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource PanelBgBrush}">
+  <!--
+    ШАБЛОН УТВЕРЖДЁННОГО ДИАЛОГА (T7, `dialogs/02..04-confirm-engine*.html`, слово владельца
+    28.11.2026): метка тона кружком 32, ЗАГОЛОВОК 20 отдельной строкой, тело 14; действия —
+    «Отмена» СЛЕВА, главное справа заливкой.
 
-    <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Right">
-      <Button x:Name="ConfirmButton" />
-      <Button x:Name="CancelButton" IsCancel="True" />
+    ТРИ СОСТОЯНИЯ ОДНОГО ОКНА (владелец: «как в макете» — окно остаётся открытым):
+    * вопрос — 560×290 (`Attach`);
+    * «идёт проверка» — 560×320: занятость от РЕАЛЬНОЙ операции, полоса хода, обе кнопки
+      недоступны, причина названа подсказкой (`BeginChecking`);
+    * «ошибка» — 560×360: метка и плашка «плохо», причина из домена, «Отмена» доступна
+      (`ShowError`). Никаких таймеров-заглушек: состояние снимается концом операции или её отказом.
+
+    Текстов в разметке нет: заголовок, вопрос и подписи кнопок ставит `Attach` из PanelStrings.
+  -->
+  <Grid Margin="24,16" RowDefinitions="Auto,14,Auto,*,16,Auto">
+    <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="12">
+      <Border x:Name="ToneMark" Classes="panelMark" Background="{DynamicResource PanelWarnBgBrush}">
+        <Path x:Name="ToneGlyph" Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center"
+              Stretch="Uniform" Stroke="{DynamicResource PanelWarnBrush}" StrokeThickness="1.8"
+              StrokeLineCap="Round"
+              Data="M10,2.6 L17.4,15.8 H2.6 Z M10,7.6 V11 M10,13.6 H10.01" />
+      </Border>
+
+      <TextBlock x:Name="HeadingText" TextWrapping="Wrap" VerticalAlignment="Center"
+                 FontSize="{DynamicResource PanelValueSize}" FontWeight="SemiBold" />
     </StackPanel>
-  </StackPanel>
+
+    <TextBlock x:Name="QuestionText" Grid.Row="2" TextWrapping="Wrap"
+               FontSize="{DynamicResource PanelBodySize}" />
+
+    <!-- ХОД: слово и полоса. Видно только пока идёт настоящая операция. -->
+    <StackPanel x:Name="CheckingPanel" Grid.Row="3" IsVisible="False" Spacing="8" VerticalAlignment="Top">
+      <TextBlock x:Name="CheckingText" TextWrapping="Wrap"
+                 FontSize="{DynamicResource PanelBodySize}"
+                 AutomationProperties.LiveSetting="Polite" />
+      <ProgressBar x:Name="CheckingBar" IsIndeterminate="True" Height="4" MinHeight="4"
+                   MinWidth="0" HorizontalAlignment="Stretch"
+                   Background="{DynamicResource PanelSurface3Brush}"
+                   Foreground="{DynamicResource PanelProgressFillBrush}" />
+    </StackPanel>
+
+    <!-- ОШИБКА: причина из домена на плашке «плохо», читалке объявляется сразу. -->
+    <Border x:Name="ErrorPlate" Grid.Row="3" Classes="statusPlateBad" IsVisible="False"
+            VerticalAlignment="Top" Padding="8"
+            CornerRadius="{DynamicResource PanelRadiusMedium}">
+      <TextBlock x:Name="ErrorText" TextWrapping="Wrap"
+                 FontSize="{DynamicResource PanelLabelSize}"
+                 Foreground="{DynamicResource PanelBadBrush}"
+                 AutomationProperties.LiveSetting="Assertive" />
+    </Border>
+
+    <StackPanel Grid.Row="5" Orientation="Horizontal" Spacing="12" HorizontalAlignment="Right" Margin="0,0,0,4">
+      <Button x:Name="CancelButton" Classes="panelSecondary" IsCancel="True" />
+      <Button x:Name="ConfirmButton" Classes="panelDialogPrimary" />
+    </StackPanel>
+  </Grid>
 </Window>

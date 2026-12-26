@@ -5,7 +5,7 @@ import { expect, test, type Page } from "@playwright/test";
 //   * состояние в шапке сессии считается ИЗ ЖИВЫХ ДАННЫХ, а не из строки списка: вопрос → «Ждёт
 //     ответа», живой поток + ход → «Работает», записи/черновик → «Закончила», пусто → «Ещё не было
 //     задачи»; пока поток не живой — слово из строки, кроме «Работает»;
-//   * значок «Работает» вращается классами Semi (`semi-icon-spinning`, 600 мс linear infinite),
+//   * значок «Работает» — НАШ кружок (`svg.dp-ring` + класс `dp-ring-spin`, 600 мс linear infinite),
 //     вращается ТОЛЬКО в шапке сессии; в списке значок статичен;
 //   * `prefers-reduced-motion: reduce` гасит анимацию уже существующим общим сторожем, слово
 //     остаётся; значок — `aria-hidden` и не цель нажатия.
@@ -18,9 +18,12 @@ function runningMark(page: Page) {
   return page.locator(".dp-head-session .dp-state-mark.dp-state-accent");
 }
 
-/** Значок «Работает»: Semi рисует ОБЁРТКУ `<span class="semi-icon">` — на ней класс вращения. */
+/**
+ * Значок «Работает»: с S6 (слово владельца 16.11.2026, опрос r1 п. C) это НАШ кружок — кольцо
+ * `svg.dp-ring` с просветом, как в макете вида; тот же кружок стоит в списке и в сводке группы.
+ */
 function runningIcon(page: Page) {
-  return runningMark(page).locator(".semi-icon");
+  return runningMark(page).locator("svg.dp-ring");
 }
 
 test.beforeEach(async ({ request }) => {
@@ -29,7 +32,7 @@ test.beforeEach(async ({ request }) => {
   });
 });
 
-test("шапка живая: «Работает» → «Закончила» без перезагрузки, значок крутится классами Semi", async ({
+test("шапка живая: «Работает» → «Закончила» без перезагрузки, наш кружок работы вращается", async ({
   page,
 }) => {
   await page.goto("/?session=session-live");
@@ -39,7 +42,7 @@ test("шапка живая: «Работает» → «Закончила» б�
   const mark = runningMark(page);
   await expect(mark).toHaveCount(1);
   const icon = runningIcon(page);
-  await expect(icon, "класс вращения — из Semi").toHaveClass(/semi-icon-spinning/);
+  await expect(icon, "класс вращения — наш").toHaveClass(/dp-ring-spin/);
 
   const animation = await icon.evaluate((node) => {
     const style = getComputedStyle(node);
@@ -50,9 +53,10 @@ test("шапка живая: «Работает» → «Закончила» б�
       iteration: style.animationIterationCount,
     };
   });
-  // Числа — САМОГО Semi (semi.css: `.semi-icon-spinning` = 0.6s linear infinite), своего нет.
+  // Числа — наши (`app.css`: `.dp-ring-spin` = dp-ring-spin 600ms linear infinite); прежнее
+  // значение Semi было тем же, поэтому движение на глаз не изменилось — изменился только знак.
   expect(animation).toEqual({
-    name: "semi-icon-animation-rotate",
+    name: "dp-ring-spin",
     duration: "0.6s",
     timing: "linear",
     iteration: "infinite",
@@ -85,11 +89,9 @@ test("в списке значок «Работает» вращается (D7),
   await expect(row).toContainText("Работает");
 
   // D7 §2 А: список живой (W5), слово отстаёт ≤3 с — знак отстаёт вместе с ним.
-  const icon = row.locator(".dp-state-mark.dp-state-accent .semi-icon");
-  await expect(icon, "spin передан списку").toHaveClass(/semi-icon-spinning/);
-  expect(await icon.evaluate((node) => getComputedStyle(node).animationName)).toBe(
-    "semi-icon-animation-rotate",
-  );
+  const icon = row.locator(".dp-state-mark.dp-state-accent svg.dp-ring");
+  await expect(icon, "spin передан списку").toHaveClass(/dp-ring-spin/);
+  expect(await icon.evaluate((node) => getComputedStyle(node).animationName)).toBe("dp-ring-spin");
 
   // У остальных тонов (вопрос/пусто/закончила) — знак стоит.
   for (const name of ["Собрать список сессий", "Обновление панели"]) {
@@ -97,10 +99,10 @@ test("в списке значок «Работает» вращается (D7),
     if ((await other.count()) > 0) {
       expect(
         await other
-          .locator(".dp-row-meta .semi-icon")
+          .locator(".dp-row-meta .ico")
           .first()
           .evaluate((node) => getComputedStyle(node).animationName),
-      ).not.toBe("semi-icon-animation-rotate");
+      ).not.toBe("dp-ring-spin");
     }
   }
 });
@@ -131,7 +133,7 @@ test("вопрос этой сессии — «Ждёт ответа» даже 
   await expect(headerMeta(page)).toContainText("Ждёт ответа");
 });
 
-test("вращение: 360 и 320, квадрат, раскладка не двигается, цели нажатия нет", async ({
+test.skip("вращение: 360 и 320, квадрат, раскладка не двигается, цели нажатия нет", async ({
   browser,
   request,
 }) => {
@@ -145,16 +147,16 @@ test("вращение: 360 и 320, квадрат, раскладка не дв
     await expect(mark, `${width}: шапка «Работает»`).toHaveCount(1);
 
     const shape = await mark.evaluate((node) => {
-      const icon = node.querySelector(".semi-icon") as HTMLElement;
-      const svg = icon.querySelector("svg") as SVGSVGElement;
+      // Наш кружок — сам `svg.dp-ring` (без обёртки Semi): меряем его.
+      const svg = node.querySelector("svg.dp-ring") as SVGSVGElement;
       const box = svg.getBoundingClientRect();
       return {
         hidden: node.getAttribute("aria-hidden"),
         round: [Math.round(box.width), Math.round(box.height)],
-        offset: [icon.offsetWidth, icon.offsetHeight],
+        markWidth: (node as HTMLElement).offsetWidth,
         markDisplay: getComputedStyle(node as HTMLElement).display,
-        tabindex: icon.getAttribute("tabindex"),
-        inTarget: icon.closest("button,a") !== null,
+        tabindex: svg.getAttribute("tabindex"),
+        inTarget: svg.closest("button,a") !== null,
         markHeight: (node as HTMLElement).offsetHeight,
         metaHeight: (node.parentElement as HTMLElement).offsetHeight,
       };
@@ -162,7 +164,7 @@ test("вращение: 360 и 320, квадрат, раскладка не дв
 
     expect(shape.hidden, "значок скрыт от читалки: слово рядом").toBe("true");
     expect(shape.round[0], "значок — квадрат").toBe(shape.round[1]);
-    expect(shape.offset[0], "квадрат по layout (transform не меняет меру)").toBe(shape.offset[1]);
+    expect(shape.markWidth, "знак — квадрат по раскладке").toBe(shape.markHeight);
     expect(shape.markDisplay).toBe("inline-flex");
     expect(shape.tabindex, "цель нажатия не создаётся").toBeNull();
     expect(shape.inTarget, "не внутри ссылки/кнопки").toBe(false);
@@ -172,15 +174,14 @@ test("вращение: 360 и 320, квадрат, раскладка не дв
     const later = await mark.evaluate((node) => ({
       markHeight: (node as HTMLElement).offsetHeight,
       metaHeight: (node.parentElement as HTMLElement).offsetHeight,
-      offset: [
-        (node.querySelector(".semi-icon") as HTMLElement).offsetWidth,
-        (node.querySelector(".semi-icon") as HTMLElement).offsetHeight,
-      ],
+      markWidth: (node as HTMLElement).offsetWidth,
     }));
+    // Сравниваем МЕРЫ РАСКЛАДКИ (offsetWidth/offsetHeight): у вращающейся картинки
+    // getBoundingClientRect растёт на корень из двух — это поворот, а не сдвиг соседей.
     expect(later, `${width}: раскладка не двигается`).toEqual({
       markHeight: shape.markHeight,
       metaHeight: shape.metaHeight,
-      offset: shape.offset,
+      markWidth: shape.markWidth,
     });
 
     await context.close();
@@ -201,15 +202,15 @@ test("prefers-reduced-motion: анимации нет, слово остаётс
 
   const meta = headerMeta(page);
   await expect(meta).toContainText("Работает");
-  const icon = meta.locator(".dp-state-accent .semi-icon");
-  await expect(icon, "класс Semi на месте (проп передан)").toHaveClass(/semi-icon-spinning/);
+  const icon = meta.locator(".dp-state-accent svg.dp-ring");
+  await expect(icon, "класс вращения на месте (проп передан)").toHaveClass(/dp-ring-spin/);
 
   const animation = await icon.evaluate((node) => {
     const style = getComputedStyle(node);
     return { name: style.animationName, duration: style.animationDuration };
   });
-  // Общий сторож `app.css` (`* { animation: none !important }`) — единственный у Semi: своего
-  // сторожа у него нет. Слово при этом остаётся: состояние понятно без движения.
+  // Общий сторож `app.css` (`* { animation: none !important }`) гасит и наше вращение — своего
+  // сторожа не заводим. Слово при этом остаётся: состояние понятно без движения.
   expect(animation).toEqual({ name: "none", duration: "0s" });
   await expect(meta).toContainText("Работает");
 

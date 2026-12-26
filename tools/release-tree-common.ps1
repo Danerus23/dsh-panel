@@ -68,6 +68,15 @@ $script:ReleaseExactPaths = @(
     # Найдено проверкой дерева на ревизии `e51beb2` (задача `t16`): путь лежал в корне, а список
     # его не знал, и выпуск 2.2.0 был НЕВОЗМОЖЕН (код 1, «НЕЗНАКОМЫЙ отброшенный путь»).
     'engine-lock-0.2.1-rc.2.json'
+    # ⚠️ ТРЕТИЙ ЗАМОК НАБОРА (волна 9, 26.12.2026) — ТА ЖЕ ЛОГИКА, ЧТО У ВТОРОГО.
+    # С линии 0.3.x панель ставит движок ТРЕМЯ наборами: `engine-lock.json` (0.1.5-rc.2, 588
+    # пакетов), `engine-lock-0.2.1-rc.2.json` (683) и `engine-lock-0.3.0-rc.4.json` (737,
+    # pi-ai закреплён на 1.9.0). Все три ВСТРОЕНЫ В СБОРКУ как ресурсы (`DshPanel.csproj` →
+    # `EngineTreeLock`), суммы закреплены в коде. Без этого пути в дереве выпуска панель у людей
+    # не сможет поставить 0.3.0 по замку вовсе — файл обязан быть в дереве.
+    # Найдено проверкой дерева на ревизии `ed82564` (аудит готовности 26.12.2026, G2): путь лежал
+    # в корне, список его не знал — выпуск был НЕВОЗМОЖЕН (код 1, «НЕЗНАКОМЫЙ отброшенный путь»).
+    'engine-lock-0.3.0-rc.4.json'
     'engine-hints.json'
     '.github/FUNDING.yml'
 )
@@ -160,6 +169,9 @@ function Get-ReleaseDiscardRule {
     if ($Path -match '(^|/)AGENTS\.md$') { return 'AGENTS.md (внутренняя инструкция агента)' }
     if ($Path -match '\.dshclaim$') { return 'dshclaim (служебный маркер заявок рабочей области)' }
     if ($Path -like 'docs/*') { return 'внутренние docs/**' }
+    # .githooks — локальные хуки разработки (`core.hooksPath`): внутренняя инфраструктура,
+    # в публичное дерево выпуска не едет (решение владельца 26.12.2026, G2 аудита готовности).
+    if ($Path -like '.githooks/*' || $Path -eq '.githooks') { return '.githooks (локальные хуки разработки)' }
     if ($Path -like 'release/*' || $Path -eq 'release') { return 'release/** (сам источник выпуска)' }
     if ($Path -like 'upd-build/*' || $Path -eq 'upd-build') { return 'upd-build/** (площадка сборки, вне git)' }
     if ($Path -like 'dist/*' || $Path -eq 'dist') { return 'dist/** (вывод сборки)' }
@@ -179,6 +191,8 @@ function Get-ReleaseInternalViolation {
     $leaf = ($Path -split '/')[-1]
     if ($leaf -eq 'AGENTS.md') { return 'AGENTS.md (внутренняя инструкция агента), на любой глубине' }
     if ($Path -match '\.dshclaim$') { return 'служебный маркер заявок рабочей области' }
+    # .githooks — вторично и намеренно иначе: по первому сегменту пути, а не по образцу (CI-11).
+    if (($Path -split '/')[0] -eq '.githooks') { return '.githooks (локальные хуки разработки)' }
     if (Test-ReleaseDataPath -Path $Path) { return $null }   # данные выпуска публикуются в корень — это не «внутреннее»
     if ($Path -like 'release/*') { return 'release/** (сам источник выпуска)' }
     if ($Path -like 'upd-build/*') { return 'upd-build/**' }

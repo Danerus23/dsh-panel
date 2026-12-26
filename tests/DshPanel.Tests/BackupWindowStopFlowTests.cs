@@ -47,7 +47,11 @@ public class BackupWindowStopFlowTests
     }
 
     /// <summary>Подставной сервер: ведёт журнал вызовов гашения и отвечает по заказу.</summary>
-    private sealed class StubServer : IServerControl
+    ///
+    /// <c>internal</c>, а не <c>private</c>: им пользуются и соседние проверки окна копий
+    /// (`BackupWindowTabsTests` — вопрос «погасить?» для копии и для наката), и второй такой же
+    /// подмены в прогоне быть не должно.
+    internal sealed class StubServer : IServerControl
     {
         public StubServer(
             bool runs, ServerOwner owner = ServerOwner.Panel, bool stopSucceeds = true,
@@ -142,7 +146,14 @@ public class BackupWindowStopFlowTests
         public IReadOnlyList<BackupEntry> Entries { get; set; } = OneReadyCopy;
 
         public string ListProblem => string.Empty;
-        public string InstalledEngineVersion => "0.0.0-test";
+
+        /// <summary>Брошенных .part в подмене нет — они к этому окну отношения не имеют.</summary>
+        public string OrphanNote => string.Empty;
+        /// <summary>
+        /// Версия сервера DSH на машине. Свойство ЗАПИСЫВАЕМОЕ: проверке строки готовности нужны
+        /// три разных ответа — «есть», «нет вовсе» (пустая версия) и «не сверен».
+        /// </summary>
+        public string InstalledEngineVersion { get; set; } = "0.0.0-test";
 
         /// <summary>
         /// Кладутся ли ключи в копию. Свойство ЗАПИСЫВАЕМОЕ: проверке «сочетание с приватными
@@ -220,13 +231,19 @@ public class BackupWindowStopFlowTests
                 Notes: Array.Empty<string>(),
                 UnsafeEntries: 0);
 
+        /// <summary>
+        /// Чем отвечает накат. По умолчанию — пустой успех; проверке итога нужен настоящий результат
+        /// (файлы, размер, время, примечания), чтобы карточке «Чем кончилось» было что показать.
+        /// </summary>
+        public RestoreOutcome? RestoreAnswer { get; set; }
+
         public RestoreOutcome RunRestore(
             RestorePlan plan, bool withEngine, bool withPanel, bool withKeys, bool serverRunning,
             Action<string>? progress = null)
         {
             RestoreCalls++;
             LastRestoreServerRunning = serverRunning;
-            return new RestoreOutcome(true, string.Empty, null);
+            return RestoreAnswer ?? new RestoreOutcome(true, string.Empty, null);
         }
     }
 

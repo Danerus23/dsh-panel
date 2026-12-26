@@ -58,7 +58,8 @@ public static class EngineRollbackSelfTest
             report.Add($"{what} = {ok}");
         }
 
-        var lockFile = EngineTreeLock.Load();
+        var locks = EngineTreeLocks.Load();
+        var lockFile = locks.For(EngineRpcSurface.CurrentOnVersion);
 
         Check("встроенный замок читается", lockFile.Any);
         Check("замок цел", lockFile.Complete);
@@ -103,7 +104,7 @@ public static class EngineRollbackSelfTest
         // --- (1) ПРЕЖНЯЯ ВЕРСИЯ: то, к чему возвращаемся ------------------------------------------
         var previous = EngineInstaller.Install(
             lockFile, hints, paths.EngineDir, systemNode, null, EngineInstallDoors.Real,
-            report.Add, () => node, paths.EngineStateFile);
+            report.Add, () => node, paths.EngineStateFile, locks, lockFile.EngineVersion);
 
         Check("прежняя версия поставлена по замку", previous.Ok);
 

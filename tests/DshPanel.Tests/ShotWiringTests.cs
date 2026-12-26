@@ -259,15 +259,15 @@ public class ShotWiringTests
 
     /// <summary>
     /// КАДР ДОКУМЕНТАЦИИ НАЗЫВАЕТ ДАТЫ ВЫПУСКА, А НЕ ВЫДУМАННЫЕ (t13, 18.10.2026;
-    /// редакция 2.5.0 — t23, 14.11.2026).
+    /// редакция 2.5.0 — t23, 14.11.2026; редакция 2.6.0 — 26.12.2026, t5 публикации).
     ///
     /// **От какого случая.** Владелец увидел на витрине «Выпущен: 27.09.2026» и «проверено
     /// 28.09.2026», а выпуск 2.1.0 вышел **17.10.2026**. Прежняя проверка кадров считала ЦВЕТА
     /// («кадр не белый лист»), и кадр с неверной датой был для неё так же зелен, как с верной:
     /// число цветов про СМЫСЛ текста не говорит ничего.
     ///
-    /// **Что проверяется.** Текст СОБРАННОГО окна кадра «Обновление»: дата выпуска 14.11.2026
-    /// и версия 2.5.0; прежних дат (24.10.2026, 27.09.2026) и прежней версии 2.4.0 в нём НЕТ.
+    /// **Что проверяется.** Текст СОБРАННОГО окна кадра «Обновление»: дата выпуска 26.12.2026
+    /// и версия 2.6.0; прежних дат (14.11.2026, 24.10.2026, 27.09.2026) и прежних версий 2.4.0/2.5.0 в нём НЕТ.
     ///
     /// ⚠️ Даты и номер сверяются ЛИТЕРАЛАМИ, а не константами образцовой двери: проверка о том,
     /// что видит ЧЕЛОВЕК, и «ожидание = источник» осталось бы зелёным после правки самого
@@ -277,51 +277,54 @@ public class ShotWiringTests
     /// (дата выпуска снова 24.10) · вернуть 2.4.0 версией образцового выпуска.
     /// </summary>
     [AvaloniaFact]
-    public void Кадр_обновления_называет_даты_выпуска_2_5_0()
+    public void Кадр_обновления_называет_даты_выпуска_2_6_0()
     {
-        var text = ShowAndRead(StartModes.ShotSettingsUpdate, "14.11.2026");
+        var text = ShowAndRead(StartModes.ShotSettingsUpdate, "26.12.2026");
 
-        Assert.Contains("14.11.2026", text, StringComparison.Ordinal);
-        Assert.Contains("2.5.0", text, StringComparison.Ordinal);
+        Assert.Contains("26.12.2026", text, StringComparison.Ordinal);
+        Assert.Contains("2.6.0", text, StringComparison.Ordinal);
         Assert.DoesNotContain("24.10.2026", text, StringComparison.Ordinal);
         Assert.DoesNotContain("27.09.2026", text, StringComparison.Ordinal);
         Assert.DoesNotContain("2.4.0", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("14.11.2026", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("2.5.0", text, StringComparison.Ordinal);
     }
 
     /// <summary>
     /// КАДРЫ ОБНОВЛЕНИЯ НАЗЫВАЮТ ТУ ЖЕ ВЕРСИЮ, ЧТО «О ПРОГРАММЕ», И НЕ ОБЕЩАЮТ ЧУЖОГО ВЫПУСКА
-    /// (редакция 2.5.0 — решение капитана 14.11.2026, t23).
+    /// (редакция 2.5.0 — решение капитана 14.11.2026, t23; редакция 2.6.0 — 26.12.2026, t5).
     ///
     /// **От какого случая.** Прежде на кадре стояла версия СТАРЕЕ выпуска, чтобы показать «есть
     /// новее»; для витрины 2.5.0 это давало ДВА разных номера в одном ряду (`about` говорил 2.5.0,
     /// `update` — другой установленный). Теперь обе версии равны, и кадр честно говорит
-    /// «у вас последняя версия 2.5.0».
+    /// «у вас последняя версия 2.6.0».
     ///
     /// ⚠️ Смотрится ТЕКСТ СОБРАННОГО ОКНА, а не образцовая дверь: «у вас последняя версия» — это
     /// фраза, которую произносит окно, и ищется она теми же словами, какими её увидит человек.
     ///
     /// Мутации, которые обязаны упасть: вернуть установленную 2.4.5 (номера разойдутся) ·
-    /// назвать доступным выпуск v2.6.0 (обещание несуществующего).
+    /// назвать доступным выпуск v2.7.0 (обещание несуществующего).
     /// </summary>
     [AvaloniaFact]
     public void Кадры_обновления_называют_ту_же_версию_что_и_о_программе()
     {
         // КАДР ВИТРИНЫ — `settings-update`: в нём и «установлено», и решение раздела.
-        var text = ShowAndRead(StartModes.ShotSettingsUpdate, "2.5.0");
+        var text = ShowAndRead(StartModes.ShotSettingsUpdate, "2.6.0");
 
         Assert.Contains(
-            string.Format(CultureInfo.CurrentCulture, PanelStrings.UpdateCurrentFormat, "2.5.0"),
+            string.Format(CultureInfo.CurrentCulture, PanelStrings.UpdateCurrentFormat, "2.6.0"),
             text,
             StringComparison.Ordinal);
 
-        // ОДИН НОМЕР В ОБОИХ МЕСТАХ: установлено 2.5.0 и решение говорит про 2.5.0 же.
+        // ОДИН НОМЕР В ОБОИХ МЕСТАХ: установлено 2.6.0 и решение говорит про 2.6.0 же.
         Assert.Contains(
-            string.Format(CultureInfo.CurrentCulture, PanelStrings.UpdateWindowLatestFormat, "2.5.0"),
+            string.Format(CultureInfo.CurrentCulture, PanelStrings.UpdateWindowLatestFormat, "2.6.0"),
             text,
             StringComparison.Ordinal);
 
-        // НИ ОДНОГО ЧУЖОГО ВЫПУСКА: ни прежнего 2.4.0/2.3.2, ни несуществующего 2.6.0.
+        // НИ ОДНОГО ЧУЖОГО ВЫПУСКА: ни прежнего 2.5.0/2.4.0/2.3.2, ни несуществующего 2.7.0.
         Assert.DoesNotContain("2.3.2", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("2.5.0", text, StringComparison.Ordinal);
 
         Assert.DoesNotContain(
             string.Format(CultureInfo.CurrentCulture, PanelStrings.UpdateAvailableFormat, "v2.4.0"),
@@ -329,7 +332,7 @@ public class ShotWiringTests
             StringComparison.Ordinal);
 
         Assert.DoesNotContain(
-            string.Format(CultureInfo.CurrentCulture, PanelStrings.UpdateAvailableFormat, "v2.6.0"),
+            string.Format(CultureInfo.CurrentCulture, PanelStrings.UpdateAvailableFormat, "v2.7.0"),
             text,
             StringComparison.Ordinal);
     }
@@ -381,7 +384,7 @@ public class ShotWiringTests
             // человек. «Users» в пути значило бы, что маска не легла и в витрину уехало имя.
             var text = staged.Text ?? string.Empty;
 
-            Assert.Contains(@"~\AppData\Local\DshPanel2\state\update\2.5.0", text, StringComparison.Ordinal);
+            Assert.Contains(@"~\AppData\Local\DshPanel2\state\update\2.6.0", text, StringComparison.Ordinal);
             Assert.DoesNotContain("Users", text, StringComparison.OrdinalIgnoreCase);
 
             // ПОДГОТОВКА БОЛЬШЕ НЕ ДОСТУПНА, ХОД ПУСТ — как у окна после успешной подготовки.
@@ -430,7 +433,7 @@ public class ShotWiringTests
         // U16 (2.4.0): числа — со страницы цен 24.10.2026 (deepseek-flash, фикстура pricing-en.html).
         Assert.Contains("$0.15", text, StringComparison.Ordinal);
         Assert.Contains("$0.3", text, StringComparison.Ordinal);
-        Assert.Contains("14.11.2026", text, StringComparison.Ordinal);
+        Assert.Contains("26.12.2026", text, StringComparison.Ordinal);
         Assert.DoesNotContain(PanelStrings.PriceLocked, text, StringComparison.Ordinal);
         Assert.DoesNotContain(PanelStrings.PriceNeverRead, text, StringComparison.Ordinal);
     }
@@ -531,18 +534,39 @@ public class ShotWiringTests
         // ЕДИНСТВЕННЫЙ кадр с настоящей моделью: проба процессов подставлена, данные — нет.
         (StartModes.ShotMainTwoServers, Array.Empty<string>()),
 
+        // ДЕВЯТЬ СОСТОЯНИЙ ГЛАВНОГО (t33): образцовые двери, и у «не запущен» баланса нет —
+        // его ещё не спрашивали, и на кадре так и написано.
+        (StartModes.ShotMainBusy, new[] { "server", "balance", "settings" }),
+        (StartModes.ShotMainError, new[] { "server", "balance", "settings" }),
+        (StartModes.ShotMainCrash, new[] { "server", "balance", "settings" }),
+        (StartModes.ShotMainEmpty, new[] { "server", "settings" }),
+        (StartModes.ShotMainOwner, new[] { "server", "balance", "settings" }),
+        (StartModes.ShotMainFoundList, new[] { "server", "balance", "settings" }),
+        (StartModes.ShotMainInPeak, new[] { "server", "balance", "settings" }),
+        (StartModes.ShotMainPeaksCheck, new[] { "server", "balance", "settings" }),
+
         // Кадры без образцовых данных: диалоги и окна, которым двери не нужны вовсе.
         (StartModes.ShotIssue, Array.Empty<string>()),
+        (StartModes.ShotIssueCopied, Array.Empty<string>()),
+        (StartModes.ShotIssueClipboardError, Array.Empty<string>()),
         (StartModes.ShotPricingHistory, Array.Empty<string>()),
         (StartModes.ShotConfirmStop, Array.Empty<string>()),
         (StartModes.ShotConfirmEngine, Array.Empty<string>()),
+        (StartModes.ShotEngineCheck, Array.Empty<string>()),
+        (StartModes.ShotEngineFailure, Array.Empty<string>()),
         (StartModes.ShotBackupStop, Array.Empty<string>()),
         (StartModes.ShotUnsavedChanges, Array.Empty<string>()),
         (StartModes.ShotBackupClose, Array.Empty<string>()),
         (StartModes.ShotFirstRun, new[] { "first-run" }),
+        (StartModes.ShotWelcomePreparing, new[] { "first-run" }),
+        (StartModes.ShotWelcomeError, new[] { "first-run" }),
 
         // Кадры с образцовыми данными (у окна первого запуска своя дверь фактов — это она).
         (StartModes.ShotBackup, new[] { "backup" }),
+        (StartModes.ShotBackupRunning, new[] { "backup" }),
+        (StartModes.ShotBackupSuccess, new[] { "backup" }),
+        (StartModes.ShotBackupError, new[] { "backup" }),
+        (StartModes.ShotBackupPartial, new[] { "backup" }),
 
         // ⚠️ «ПИКИ И ТАРИФЫ» — ДВЕ ДВЕРИ, А НЕ ОДНА (t13, 18.10.2026): «balance» и «pricing».
         // Вторая появилась потому, что без неё блок «Стоимость» на кадре был ПУСТ и объяснял
@@ -776,6 +800,114 @@ public class ShotWiringTests
                 $"кадр «{kind}» ничего не сказал про автозапуск: в нём нет даже «{mustFind}» — мерить нечего");
 
             return text;
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    /// <summary>
+    /// ДЕСЯТЬ СОСТОЯНИЙ ГЛАВНОГО (t33, t85) — РАЗНЫЕ И ОДНОГО РАЗМЕРА: каждый кадр приёмки
+    /// обязан быть 600×764 и отличаться от остальных. Пустой/совпавший кадр — это не «всё хорошо»,
+    /// а состояние, которого не показали; поэтому хеш кадра, а не число цветов (правило tests\AGENTS.md).
+    ///
+    /// ⚠️ СОСТОЯНИЕ ПАДЕНИЯ (t85) — СВОЁ ИМЯ И СВОЙ КАДР: одно время оно жило только в проверках
+    /// и в макете, потому что имени кадра у него не было, и показать владельцу было нечего.
+    /// </summary>
+    [AvaloniaFact]
+    public void Десять_состояний_главного_различимы_и_одного_размера()
+    {
+        string[] kinds =
+        {
+            string.Empty,
+            StartModes.ShotMainTwoServers,
+            StartModes.ShotMainBusy,
+            StartModes.ShotMainError,
+            StartModes.ShotMainCrash,
+            StartModes.ShotMainEmpty,
+            StartModes.ShotMainOwner,
+            StartModes.ShotMainFoundList,
+            StartModes.ShotMainInPeak,
+            StartModes.ShotMainPeaksCheck,
+        };
+
+        var hashes = new List<(string Kind, string Hash)>();
+
+        foreach (var kind in kinds)
+        {
+            var window = Build(kind).Window;
+
+            window.Show();
+
+            if (window is DshPanel.Views.MainWindow main) main.RefreshNow();
+
+            PanelTestStand.Settle();
+
+            try
+            {
+                Assert.Equal(600, window.ClientSize.Width);
+                Assert.Equal(764, window.ClientSize.Height);
+                hashes.Add((kind.Length == 0 ? "main-default" : kind, PanelTestStand.FrameHash(window)));
+            }
+            finally
+            {
+                window.Close();
+            }
+        }
+
+        Assert.Equal(10, hashes.Count);
+
+        var distinct = hashes.Select(entry => entry.Hash).Distinct().Count();
+
+        Assert.True(
+            distinct == 10,
+            "кадры состояний главного не различимы (одинаковый хеш): "
+            + string.Join(", ", hashes.GroupBy(h => h.Hash).Where(g => g.Count() > 1).Select(g => string.Join(" = ", g.Select(x => x.Kind)))));
+    }
+
+    /// <summary>
+    /// КАДР ПАДЕНИЯ ПОКАЗЫВАЕТ РОВНО ТО, ЧТО ПРОСИЛ ВЛАДЕЛЕЦ (t85, кадр `main-crash`):
+    /// вердикт «Сервер панели: не запущен», под ним ОДНА короткая причина, а полный хвост вывода —
+    /// только в подсказке к ней (и в журнале).
+    ///
+    /// ⚠️ Кадр собирается ТЕМ ЖЕ членом, каким его собирает съёмка (`Build`), иначе проверка
+    /// мерила бы свою выдумку, а не то, что увидит человек в файле.
+    /// </summary>
+    [AvaloniaFact]
+    public void Кадр_падения_показывает_короткую_причину_а_хвост_в_подсказке()
+    {
+        var window = Build(StartModes.ShotMainCrash).Window;
+
+        window.Show();
+
+        if (window is DshPanel.Views.MainWindow main) main.RefreshNow();
+
+        PanelTestStand.Settle();
+
+        try
+        {
+            var status = window.FindControl<TextBlock>("ServerStatusText");
+            var say = window.FindControl<TextBlock>("ServerDetailText");
+
+            Assert.NotNull(status);
+            Assert.NotNull(say);
+
+            Assert.Equal(PanelStrings.ServerStopped, status!.Text);
+
+            // ОДНА СТРОКА — СЛОВО ДОМЕНА, а не простыня вывода и не обрезка с многоточием.
+            Assert.Equal(
+                string.Format(CultureInfo.CurrentCulture, PanelStrings.SrvEngineCrashShortFormat, 1),
+                say!.Text);
+
+            Assert.DoesNotContain("…", say.Text ?? string.Empty, StringComparison.Ordinal);
+
+            // ПОЛНЫЙ ХВОСТ — В ПОДСКАЗКЕ: и слова «последнее, что он сказал», и сама строка вывода.
+            var tip = ToolTip.GetTip(say) as string ?? string.Empty;
+
+            Assert.Contains(
+                PanelStrings.SrvEngineCrashTailFormat.Split('{')[0].Trim(), tip, StringComparison.Ordinal);
+            Assert.Contains(ShotSamples.CrashTailLine, tip, StringComparison.Ordinal);
         }
         finally
         {

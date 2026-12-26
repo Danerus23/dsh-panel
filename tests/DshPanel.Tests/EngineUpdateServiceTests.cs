@@ -255,6 +255,9 @@ public class EngineUpdateServiceTests
         Assert.Equal(1, stand.StopCalls);
         Assert.Empty(stand.AskedFor);
         Assert.Equal(EngineInstallPhrases.UpdateStopFailed(), answer);
+
+        // ОКНО ВОПРОСА ОПИРАЕТСЯ НА ЭТОТ ПРИЗНАК: отказ, выданный за успех, — ложь человеку.
+        Assert.True(service.LastRunFailed, "дверь не назвала отказ — окно закрылось бы как при успехе");
     }
 
     /// <summary>ПРОБА НЕ ПРОШЛА — «готово» панель не говорит, хотя версия уже поставлена.</summary>
@@ -347,6 +350,8 @@ public class EngineUpdateServiceTests
         Assert.Equal(
             new[] { "погасить 3081", "копия 0.1.5-rc.2", "поставить 0.1.5-rc.2", "проба 0.1.5-rc.2" },
             order);
+
+        Assert.False(service.LastRunFailed, "успешный путь назван отказом — окно показало бы ошибку зря");
     }
 
     // ---------------------------------------------------- предохранитель журнала (блок C)

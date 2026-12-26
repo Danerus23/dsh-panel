@@ -1,5 +1,5 @@
-using System.Globalization;
 using Avalonia.Controls;
+using DshPanel.Backup;
 using DshPanel.Restore;
 using DshPanel.Shell;
 
@@ -17,18 +17,21 @@ namespace DshPanel.Views;
 /// по ОБЩЕЙ сетке панели (<see cref="TableGrid"/> — тот же тонкий разделитель, тот же отступ,
 /// те же подписи колонок из словаря), и «как выглядит строка» решается в одном месте.
 ///
+/// ⚠️ **КОЛОНОК ДВЕ, А НЕ ЧЕТЫРЕ (t7, вид В, кадр `v-c`):** «Что» и «Итог». Прежние «Группа»,
+/// «Куда ляжет» и «Файлов» ушли: «Группа» — слово из описи и человеку ничего не говорит, путь —
+/// подробность, а не решение (он называется словами там, где НЕ совпал: <see cref="RestorePlan.Notes"/>),
+/// а число файлов называет счётчик под таблицей. Владелец утвердил именно этот кадр.
+///
 /// Четыре правила, и каждое — про честность перед человеком:
 ///
 /// 1. **Строки берутся из СТРУКТУРНЫХ данных плана** (<see cref="RestorePlan.Groups"/>, запись
-///    <see cref="RestoreGroup"/>), а не разбором готового текста: текст — это то, что мы показываем,
-///    а не то, из чего мы читаем;
-/// 2. **пустые группы (0 файлов) не показываются вовсе.** Это и был главный источник «простыни»:
-///    группа, которой в архиве нет, ничего не вернёт и места занимать не должна;
+///    <see cref="RestoreGroup"/>), а не разбором готового текста;
+/// 2. **пустые группы (0 файлов) не показываются вовсе** — это и был главный источник «простыни»;
 /// 3. **видно и то, что НЕ вернётся, и почему.** Группа с файлами, но без цели, — это «движок
 ///    не возвращаем: нет согласия», «ключи возвращаются только по отдельному согласию»: пропуск
 ///    без причины человек читает как потерю данных (правило v1);
-/// 4. **числа — из описи архива**, а не пересказом: столько файлов, сколько насчитал читатель
-///    архива; путь цели показывается маской (<see cref="DisplayMask"/>), а не сырым.
+/// 4. **итог — словами из плана**, а не пересказом: тот же текст человек читает в отчёте наката
+///    и в режиме без окна, и второй формулировки у одного состояния быть не должно.
 ///
 /// ⚠️ Чего здесь НЕТ: решений. Что можно и что нельзя, знает <see cref="RestoreEngine"/>; таблица
 /// только раскладывает уже принятое по колонкам и ничего не считает заново.
@@ -36,25 +39,20 @@ namespace DshPanel.Views;
 public static class RestoreTableView
 {
     /// <summary>
-    /// Ширины колонок: имя группы и число файлов — по содержимому (у каждой своя наименьшая
-    /// ширина), цель и состояние — остаток места.
+    /// Ширины колонок: «Что» — больше (имена групп длинные и переносятся), «Итог» — остаток.
     ///
     /// ⚠️ Как и у таблицы копий, наименьшая ширина задаётся ЯЧЕЙКЕ, а не колонке: у каждой строки
     /// своя сетка, и `Auto` по содержимому выровнял бы шапку не над своими значениями.
     /// </summary>
-    private const double GroupWidth = 132;
+    private const double WhatWidth = 236;
 
-    private const double FilesWidth = 88;
+    private const double OutcomeWidth = 132;
 
     private static readonly GridLength[] Columns =
     {
-        GridLength.Auto,
+        new(1.2, GridUnitType.Star),
         new(TableGrid.Gutter),
-        new(1.6, GridUnitType.Star),
-        new(TableGrid.Gutter),
-        GridLength.Auto,
-        new(TableGrid.Gutter),
-        new(1.4, GridUnitType.Star),
+        new(1, GridUnitType.Star),
     };
 
     /// <summary>
@@ -70,27 +68,40 @@ public static class RestoreTableView
     }
 
     /// <summary>
-    /// КУДА ЛЯЖЕТ — под маской, а не сырым путём: в кадре, в журнале и в чужом отчёте имени
-    /// пользователя быть не должно (красная линия 7). У невыбранной группы цели нет вовсе,
-    /// и пустая клетка честнее выдуманного пути — причину называет колонка состояния.
+    /// ЧТО ЗА ГРУППА — СЛОВАМИ ДЛЯ ЧЕЛОВЕКА (t7, кадр `v-c`). В описи группа зовётся префиксом
+    /// архива (`dsh-home`, `keys/1-ssh`, хеш папки) — это адрес, а не имя: человеку он ничего
+    /// не говорит. Имя берётся из вида группы (`RestoreGroup.Kind`) — тех же слов, какими
+    /// состав копии называется при её создании (`BackupRoot*`), поэтому одно и то же дело
+    /// в двух местах названо одинаково.
+    ///
+    /// ⚠️ Вид не записан (старая опись) — говорится ЗАПИСАННЫЙ префикс, а не выдуманное имя:
+    /// лучше адрес, чем догадка о том, что за ним лежит.
     /// </summary>
-    public static string Target(RestoreGroup group)
+    public static string Title(RestoreGroup group)
     {
         ArgumentNullException.ThrowIfNull(group);
 
-        return group.Selected ? DisplayMask.Path(group.Target) : string.Empty;
+        return group.Kind switch
+        {
+            BackupRootKinds.DshHome => PanelStrings.BackupRootDshHome,
+            BackupRootKinds.WorkingFolder => PanelStrings.BackupRootWorkingFolder,
+            BackupRootKinds.Panel => PanelStrings.BackupRootPanel,
+            BackupRootKinds.EnginePackages => PanelStrings.BackupRootEnginePackages,
+            BackupRootKinds.EngineNode => PanelStrings.BackupRootNode,
+            BackupRootKinds.KeyRing => PanelStrings.BackupRootKeys,
+            _ => group.Prefix,
+        };
     }
 
     /// <summary>
-    /// ЧТО С ГРУППОЙ: «вернётся» — и примечание, если оно у неё есть (движок ляжет по своему месту,
-    /// рабочая папка разошлась с настройкой и т. п.); иначе — СЛОВА ПРИЧИНЫ из плана.
+    /// ЧТО С ГРУППОЙ: «вернётся» — и примечание, если оно у неё есть (движок ляжет по своему
+    /// месту, рабочая папка разошлась с настройкой и т. п.); иначе — СЛОВА ПРИЧИНЫ из плана.
     ///
     /// ⚠️ Причина берётся у плана, а не сочиняется здесь: тот же текст человек читает в отчёте
-    /// наката и в режиме без окна, и второй формулировки у одного состояния быть не должно.
-    /// Пустая причина — не молчание: <see cref="PanelStrings.RestoreTableNotLands"/> называет
-    /// состояние прямым словом.
+    /// наката и в режиме без окна. Пустая причина — не молчание: <see cref="PanelStrings.RestoreTableNotLands"/>
+    /// называет состояние прямым словом.
     /// </summary>
-    public static string State(RestoreGroup group)
+    public static string Outcome(RestoreGroup group)
     {
         ArgumentNullException.ThrowIfNull(group);
 
@@ -104,31 +115,17 @@ public static class RestoreTableView
             : PanelStrings.RestoreTableLands;
     }
 
-    /// <summary>Сколько файлов вернётся из этой группы — число из описи архива.</summary>
-    public static string Files(RestoreGroup group)
-    {
-        ArgumentNullException.ThrowIfNull(group);
-
-        return BackupTableView.FilesText(group.Files);
-    }
-
     /// <summary>
     /// ИТОГ ПОД ТАБЛИЦЕЙ — короткая строка-счётчик, а не абзац: сколько файлов и в скольких
     /// группах вернётся, плюс — когда они есть — пропущенные по небезопасности записи.
     ///
     /// ⚠️ Считаются ФАЙЛЫ ВЫБРАННЫХ ГРУПП (<see cref="RestorePlan.RestoringFiles"/>), а не
-    /// <see cref="RestorePlan.Files"/>: общее число по архиву включает группы, которые НЕ лягут
-    /// (движок без согласия, ключи без согласия), а рядом в таблице у них стоит «не вернётся» —
-    /// и счётчик спорил бы со своими же строками.
+    /// <see cref="RestorePlan.Files"/>: общее число по архиву включает группы, которые НЕ лягут,
+    /// а рядом в таблице у них стоит «не вернётся» — и счётчик спорил бы со своими же строками.
     ///
-    /// ⚠️ А ГРУППЫ считаются ПО СТРОКАМ ТАБЛИЦЫ (решение дирижёра 29.09.2026 — владелец отдал его
-    /// ему: *«здесь реши самостоятельно, мне не принципиально»*). Выбранная, но ПУСТАЯ группа
-    /// (рабочая папка без файлов) в таблицу не попадает — и число, указывающее на строку, которой
-    /// человек не видит, читается как ошибка: «в 2 групп(ах)», а «вернётся» стоит у одной.
-    /// Файлы берутся у плана: пустая группа даёт ноль, поэтому оба счёта всё равно об одном —
-    /// о том, что ляжет. Строка режима без окна (<see cref="RestorePlan.Summary"/>) считает группы
-    /// по домену и может назвать на одну больше — но она перечисляет группы СЛЕДОМ, и там это
-    /// не спор, а список.
+    /// ⚠️ А ГРУППЫ считаются ПО СТРОКАМ ТАБЛИЦЫ (решение дирижёра 29.09.2026). Выбранная, но
+    /// ПУСТАЯ группа в таблицу не попадает — и число, указывающее на строку, которой человек
+    /// не видит, читается как ошибка.
     /// </summary>
     public static string Summary(RestorePlan plan)
     {
@@ -137,17 +134,18 @@ public static class RestoreTableView
         var lands = Rows(plan).Count(group => group.Selected);
 
         var text = string.Format(
-            CultureInfo.CurrentCulture, PanelStrings.RestoreTableSummaryFormat, plan.RestoringFiles, lands);
+            System.Globalization.CultureInfo.CurrentCulture,
+            PanelStrings.RestoreTableSummaryFormat, plan.RestoringFiles, lands);
 
         return plan.UnsafeEntries > 0
             ? text + string.Format(
-                CultureInfo.CurrentCulture, PanelStrings.RestorePlanUnsafeSkippedFormat, plan.UnsafeEntries)
+                System.Globalization.CultureInfo.CurrentCulture,
+                PanelStrings.RestorePlanUnsafeSkippedFormat, plan.UnsafeEntries)
             : text;
     }
 
     /// <summary>
     /// Наполнить сетку таблицей: строка заголовков колонок и по строке на каждую НЕПУСТУЮ группу.
-    ///
     /// Сетка чистится целиком (<see cref="TableGrid.Prepare"/>): план пересобирается при смене
     /// галочек согласий, и накопление строк показало бы два плана сразу.
     /// </summary>
@@ -166,10 +164,8 @@ public static class RestoreTableView
             Columns.Length,
             new[]
             {
-                (TableGrid.Header(PanelStrings.RestoreTableGroup, minWidth: GroupWidth), 0),
-                (TableGrid.Header(PanelStrings.RestoreTableTarget), 2),
-                (TableGrid.Header(PanelStrings.RestoreTableFiles, right: true, minWidth: FilesWidth), 4),
-                (TableGrid.Header(PanelStrings.RestoreTableState), 6),
+                (TableGrid.Header(PanelStrings.RestoreTableWhat, minWidth: WhatWidth), 0),
+                (TableGrid.Header(PanelStrings.RestoreTableOutcome, minWidth: OutcomeWidth), 2),
             });
 
         foreach (var group in Rows(plan))
@@ -180,10 +176,8 @@ public static class RestoreTableView
                 Columns.Length,
                 new[]
                 {
-                    (TableGrid.Cell(group.Prefix, wrap: true, minWidth: GroupWidth), 0),
-                    (TableGrid.Cell(Target(group), wrap: true), 2),
-                    (TableGrid.Cell(Files(group), right: true, minWidth: FilesWidth), 4),
-                    (TableGrid.Cell(State(group), wrap: true), 6),
+                    (TableGrid.Cell(Title(group), wrap: true, minWidth: WhatWidth), 0),
+                    (TableGrid.Cell(Outcome(group), wrap: true, minWidth: OutcomeWidth), 2),
                 });
         }
     }

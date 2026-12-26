@@ -34,8 +34,18 @@ export type DraftApi = {
   discard: () => void;
   /** Снимок попытки: текст и `requestId` (чеканится при первом обращении). */
   takeAttempt: () => { text: string; requestId: string };
+  /**
+   * Фото сменилось (выбрали другое / убрали) — это ДРУГАЯ попытка: новый `requestId`.
+   * Без этого повтор после отказа ушёл бы с прежним `requestId`, и движок ответил бы «уже
+   * принято» по нему — фото человека не уехало бы вовсе (идемпотентность, контракт §4.7).
+   */
+  renewAttempt: () => void;
   /** `200` с этим `requestId` — снять тот черновик, который отправляли. */
   clearOnAccepted: (acceptedRequestId: string) => void;
+  /** Оптимистичная отправка (волна 8, 4.4): поле очищено сразу, но попытка (requestId) та же. */
+  holdAttempt: () => void;
+  /** Откат отправки: вернуть текст попытки в ПУСТОЕ поле (набранное человеком не трогаем). */
+  restoreAttempt: (text: string) => void;
 };
 
 function storage(): DraftStore | null {
@@ -161,6 +171,17 @@ export function useDraft(key: string): DraftApi {
     if (!removeDraft(writable(), key)) setUnavailable(true);
   }, [key, writable]);
 
+  /**
+   * Фото сменилось — новая попытка: новый `requestId`, а прежний текст попытки забыт (правка
+   * текста после отказа и так чеканит новый id, а вот смена фото — нет; без этого повтор после
+   * отказа ушёл бы с прежним `requestId` и движок ответил бы «уже принято»).
+   */
+  const renewAttempt = useCallback(() => {
+    attemptText.current = null;
+    idRef.current = mintRequestId();
+    setRequestId(idRef.current);
+  }, []);
+
   const clearOnAccepted = useCallback(
     (acceptedRequestId: string) => {
       // Снимаем только свой черновик: если человек уже набрал новое (другой `requestId`), оно цело.
@@ -176,6 +197,25 @@ export function useDraft(key: string): DraftApi {
     [key, writable],
   );
 
+  /** Поле очищается сразу, а сохранённый черновик — только по `200`: до ответа двери он живёт.
+   *  `attemptText`/`requestId` НЕ сбрасываются — повтор после отказа уйдёт тем же id. */
+  const holdAttempt = useCallback(() => {
+    if (timer.current !== null) {
+      window.clearTimeout(timer.current);
+      timer.current = null;
+    }
+    textRef.current = "";
+    setText("");
+    setRestored(false);
+  }, []);
+
+  /** Откат: текст попытки возвращается, только если человек ещё ничего не набрал. */
+  const restoreAttempt = useCallback((value: string) => {
+    if (value.trim() === "" || textRef.current.trim() !== "") return;
+    textRef.current = value;
+    setText(value);
+  }, []);
+
   return {
     text,
     setText: setDraftText,
@@ -184,6 +224,9 @@ export function useDraft(key: string): DraftApi {
     unavailable,
     discard,
     takeAttempt,
+    renewAttempt,
     clearOnAccepted,
+    holdAttempt,
+    restoreAttempt,
   };
 }

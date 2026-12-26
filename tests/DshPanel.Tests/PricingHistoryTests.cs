@@ -1254,4 +1254,67 @@ public class PricingHistoryTests
             PanelTestStand.RemoveTemp(dir);
         }
     }
+    /// <summary>
+    /// ЗАПИСЬ — КАРТОЧКОЙ, А ВЫБРАННАЯ НЕ ТЕРЯЕТ ЧЕРНИЛА (макет `peaks-history`: карточки `.entry`).
+    ///
+    /// Кадр 28.11.2026 показал выбор ПУСТОЙ карточкой: подпись брала цвет выбранной строки и на белой
+    /// подложке исчезала (в тёмной — еле виднелась). Поэтому шаблон несёт КЛАСС `entryInk`, а роль
+    /// текста объявлена стилем ОКНА: динамическая ссылка внутри `DataTemplate` роль темы не разрешает.
+    /// Здесь же — счётчик записей: он из словаря, а не «1 запись» на глаз.
+    /// </summary>
+    [AvaloniaFact]
+    public void Запись_карточкой_и_выбранная_не_теряет_чернила()
+    {
+        var pricing = new StubPricing
+        {
+            History = new PricingHistory(Snapshot(at: Now), Array.Empty<PricingChange>(), 0),
+        };
+
+        var window = new PricingHistoryWindow();
+
+        window.Attach(pricing);
+        window.Show();
+        PanelTestStand.Settle();
+
+        try
+        {
+            var list = window.FindControl<ListBox>("EntriesList")!;
+            var title = Assert.Single(window.EntryTitles);
+
+            // КАРТОЧКА: подпись живёт внутри роли `panelCard`, а не голой строкой списка.
+            var card = Avalonia.VisualTree.VisualExtensions
+                .GetVisualDescendants(list)
+                .OfType<Border>()
+                .FirstOrDefault(border => border.Classes.Contains("panelCard"));
+
+            Assert.NotNull(card);
+
+            var ink = Avalonia.VisualTree.VisualExtensions
+                .GetVisualDescendants(card!)
+                .OfType<TextBlock>()
+                .FirstOrDefault(block => block.Text == title);
+
+            Assert.NotNull(ink);
+
+            Assert.True(
+                Avalonia.Application.Current!.TryFindResource(PanelLook.SelectionInkKey, window.ActualThemeVariant, out var value)
+                && value is Avalonia.Media.ISolidColorBrush,
+                "роль PanelTextBrush не объявлена — чернила карточки взять негде");
+
+            Assert.Equal(
+                ((Avalonia.Media.ISolidColorBrush)value!).Color,
+                ((Avalonia.Media.ISolidColorBrush)ink!.Foreground!).Color);
+
+            // СЧЁТЧИК ЗАПИСЕЙ — ИЗ СЛОВАРЯ.
+            var head = window.FindControl<TextBlock>("ListHeadText")!;
+
+            Assert.Equal(
+                string.Format(CultureInfo.CurrentCulture, PanelStrings.PricingHistoryCountFormat, 1),
+                head.Text);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
 }

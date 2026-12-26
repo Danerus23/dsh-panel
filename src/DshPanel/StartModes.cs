@@ -81,6 +81,18 @@ public static class StartModes
     /// <summary>Имя окна съёмки: копии и восстановление.</summary>
     public const string ShotBackup = "backup";
 
+    /// <summary>Имя кадра: идёт снятие копии — кнопки заняты, строка хода (макет 04).</summary>
+    public const string ShotBackupRunning = "backup-running";
+
+    /// <summary>Имя кадра: копия снята — итог словами и новый список (макет 05).</summary>
+    public const string ShotBackupSuccess = "backup-success";
+
+    /// <summary>Имя кадра: копия не снята — причина словами (макет 06).</summary>
+    public const string ShotBackupError = "backup-error";
+
+    /// <summary>Имя кадра: накат лёг не полностью — числа и причина (макет 08).</summary>
+    public const string ShotBackupPartial = "backup-partial";
+
     /// <summary>
     /// Имя окна съёмки: раздел «О программе» настроек (u14, 2.4.0).
     ///
@@ -111,6 +123,16 @@ public static class StartModes
     public const string ShotIssue = "issue";
 
     /// <summary>
+    /// Имя кадра: отчёт СКОПИРОВАН — плашка удачи в окне отчёта (макет `welcome/05-issue-copied.html`, t19).
+    /// </summary>
+    public const string ShotIssueCopied = "issue-copied";
+
+    /// <summary>
+    /// Имя кадра: буфера обмена НЕТ — плашка причины (макет `welcome/06-issue-clipboard-error.html`, t19).
+    /// </summary>
+    public const string ShotIssueClipboardError = "issue-clipboard-error";
+
+    /// <summary>
     /// Имя окна съёмки: раздел «Общее» настроек — ТО, ЧТО ЭТО ИМЯ И ОБЕЩАЕТ.
     ///
     /// ⚠️ **От какого случая (фаза 3, решение владельца 12.10.2026).** Имя <c>settings</c> снимало
@@ -134,6 +156,15 @@ public static class StartModes
     /// <summary>Имя окна съёмки: подтверждение обновления движка (`ConfirmEngineWindow`).</summary>
     public const string ShotConfirmEngine = "confirm-engine";
 
+    /// <summary>
+    /// Имя кадра: то же окно в ходе НАСТОЯЩЕЙ операции — состояние 03 макета T7 (560×320).
+    /// Имя названо без общего префикса с `ShotConfirmEngine` НАРОЧНО: проверка ветвей ищет
+    /// "StartModes.<константа>" подстрокой, и префикс дал бы ложные срабатывания.
+    /// </summary>
+    public const string ShotEngineCheck = "confirm-engine-checking";
+
+    /// <summary>Имя кадра: то же окно с причиной отказа — состояние 04 макета T7 (560×360).</summary>
+    public const string ShotEngineFailure = "confirm-engine-error";
     /// <summary>Имя окна съёмки: предложение погасить сервер перед копией и накатом (`BackupStopWindow`).</summary>
     public const string ShotBackupStop = "backup-stop";
 
@@ -159,6 +190,12 @@ public static class StartModes
     /// </summary>
     public const string ShotFirstRun = "first-run";
 
+    /// <summary>Имя кадра: первый запуск в ходе настоящей подготовки/старта — 560×360 (макет 02).</summary>
+    public const string ShotWelcomePreparing = "first-run-preparing";
+
+    /// <summary>Имя кадра: «Сервер DSH не поднялся» — 560×400 (макет 03).</summary>
+    public const string ShotWelcomeError = "first-run-error";
+
     /// <summary>
     /// Имя кадра: ГЛАВНОЕ ОКНО С ДВУМЯ НАЙДЕННЫМИ СЕРВЕРАМИ.
     ///
@@ -172,6 +209,36 @@ public static class StartModes
     /// человек увидит в жизни. Порты 3080 и 3099 и номера процессов — выдуманы.
     /// </summary>
     public const string ShotMainTwoServers = "main-two-servers";
+
+    /// <summary>Имя кадра: главное окно, идёт остановка/запуск — кнопки недоступны, дужка занятости.</summary>
+    public const string ShotMainBusy = "main-busy";
+
+    /// <summary>Имя кадра: главное окно, свой сервер DSH повреждён (сверка состава не сошлась).</summary>
+    public const string ShotMainError = "main-error";
+
+    /// <summary>Имя кадра: главное окно, сервер ещё не запускался (ни сервера, ни баланса, ни журнала).</summary>
+    public const string ShotMainEmpty = "main-empty";
+
+    /// <summary>Имя кадра: главное окно, сервер поднят не панелью (взятый под управление, с согласием).</summary>
+    public const string ShotMainOwner = "main-owner";
+
+    /// <summary>Имя кадра: главное окно, найдено несколько серверов — строки на каждого, без общего текста.</summary>
+    public const string ShotMainFoundList = "main-found-list";
+
+    /// <summary>Имя кадра: главное окно, пик идёт — плитка Пиков в тоне внимания.</summary>
+    public const string ShotMainInPeak = "main-inpeak";
+
+    /// <summary>Имя кадра: главное окно, идёт разбор пиков — полоса хода, слово «дождитесь ответа».</summary>
+    public const string ShotMainPeaksCheck = "main-peaks-check";
+    /// <summary>
+    /// Имя кадра: главное окно, СЕРВЕР ЗАВЕРШИЛСЯ САМ — под вердиктом одна короткая причина,
+    /// полный хвост вывода — в подсказке и в журнале (t85, круг 13).
+    ///
+    /// ⚠️ Отдельно от `main-error`: там сверка состава не сошлась (движок повреждён), а здесь
+    /// сервер работал и ушёл сам — разные состояния, разные слова, разные кнопки.
+    /// </summary>
+    public const string ShotMainCrash = "main-crash";
+
     /// <summary>
     /// Имена окон, которые умеет снять <c>--shot</c>: <c>--shot &lt;файл&gt; [имя]</c>.
     /// Пустое имя — главное окно панели, и его в списке нет: это «имя не назвали», а не окно.
@@ -200,15 +267,19 @@ public static class StartModes
         ShotSettings, ShotSettingsGeneral, ShotSettingsBackup, ShotSettingsBalance, ShotSettingsUpdate,
         ShotSettingsUpdatePrepared,
         ShotSettingsServer, ShotSettingsPhone, ShotSettingsAbout,
-        ShotBackup, ShotPeaks,
-        ShotPricingHistory, ShotIssue, ShotMainTwoServers,
+        ShotBackup, ShotBackupRunning, ShotBackupSuccess, ShotBackupError, ShotBackupPartial, ShotPeaks,
+        ShotPricingHistory, ShotIssue, ShotIssueCopied, ShotIssueClipboardError, ShotMainTwoServers,
+        ShotMainBusy, ShotMainError, ShotMainCrash, ShotMainEmpty, ShotMainOwner, ShotMainFoundList, ShotMainInPeak,
+        ShotMainPeaksCheck,
 
-        // ДИАЛОГИ (фаза 3, 12.10.2026): у каждого имени обязан быть кадр, и это стережёт прогон.
-        ShotConfirmStop, ShotConfirmEngine, ShotBackupStop, ShotUnsavedChanges, ShotBackupClose,
+        // ДИАЛОГИ (фаза 3, 12.10.2026): у каждого имени обязан быть кадр, и это стережёт прогон,
+        // включая три состояния ConfirmEngine (I7): вопрос, ход, ошибка.
+        ShotConfirmStop, ShotConfirmEngine, ShotEngineCheck, ShotEngineFailure,
+        ShotBackupStop, ShotUnsavedChanges, ShotBackupClose,
 
         // ОКНО ПЕРВОГО ЗАПУСКА (A5): у человека оно показывается один раз, и увидеть его иначе
         // можно только кадром — поэтому имя живёт в этом же списке, а не в отдельном.
-        ShotFirstRun,
+        ShotFirstRun, ShotWelcomePreparing, ShotWelcomeError,
     };
 
     /// <summary>

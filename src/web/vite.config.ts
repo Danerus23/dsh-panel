@@ -1,13 +1,12 @@
 // Сборка телефонного пульта: Vite 8 (Rolldown) → `src/DshPanel/WebAssets` (эта папка коммитится).
 //
 // Особенности, найденные пробой 29.10.2026 и закреплённые здесь:
-//   * Semi 2.104.0 не отдаёт `dist/css` через карту `exports` — стили берутся относительным
-//     путём (`src/styles/semi.css`), поэтому здесь ничего обходить не нужно;
 //   * стили и скрипты — только свои файлы: ни шрифтов, ни картинок с чужих адресов;
 //   * HTML собирает КАЛИТКА (у неё boot, язык и слова), поэтому сборка кладёт рядом `shell.html`
 //     с подстановками и `assets.json` — карту имён, по которой калитка собирает страницу.
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { defineConfig, type Plugin } from "vitest/config";
 import react from "@vitejs/plugin-react";
@@ -21,10 +20,19 @@ const SHELL = `<!doctype html>
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
     <title>__TITLE__</title>
+    <meta name="theme-color" content="#16161a" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <link rel="manifest" href="__MANIFEST__" />
     <link rel="stylesheet" href="__CSS__" />
   </head>
   <body>
-    <div id="root" data-boot="__BOOT__"><p>__LOADING__</p><p>__BOOT_FALLBACK__</p></div>
+    <!-- Волна 8 (5.5): splash пока грузится скрипт; main.tsx гасит его 200 мс и убирает. -->
+    <div id="splash" class="dp-splash" aria-hidden="true">
+      <p class="dp-splash-loading">__LOADING__</p>
+      <p class="dp-splash-fallback">__BOOT_FALLBACK__</p>
+    </div>
+    <div id="root" data-boot="__BOOT__"></div>
     <noscript>
       <h1>__NOSCRIPT_TITLE__</h1>
       <p>__NOSCRIPT_TEXT__</p>
@@ -55,6 +63,14 @@ function shellPlugin(): Plugin {
         if (item.type === "asset" && fileName.endsWith(".css")) css = `/${fileName}`;
       }
       if (js === "") this.error("entry chunk not found — shell would reference nothing");
+      // Web app manifest — ТОЛЬКО под /assets/: корневой /manifest.webmanifest запрещён
+      // проверкой PhoneGateTests (защита «статику движка не проксируем»).
+      this.emitFile({
+        type: "asset",
+        fileName: "assets/app.webmanifest",
+        source: `${JSON.stringify(MANIFEST, null, 2)}\n`,
+      });
+
       this.emitFile({ type: "asset", fileName: "shell.html", source: SHELL });
       this.emitFile({
         type: "asset",
@@ -64,6 +80,7 @@ function shellPlugin(): Plugin {
             shell: "shell.html",
             js,
             css,
+            manifest: "/assets/app.webmanifest",
             placeholders: [
               "__LANG__",
               "__TITLE__",
@@ -74,6 +91,7 @@ function shellPlugin(): Plugin {
               "__NOSCRIPT_TEXT__",
               "__JS__",
               "__CSS__",
+              "__MANIFEST__",
             ],
           },
           null,
@@ -92,9 +110,73 @@ function shellPlugin(): Plugin {
         if (!existsSync(file)) continue;
         writeFileSync(file, readFileSync(file, "utf8").replace(/\r?\n/g, "\r\n"));
       }
+
+      // Service worker: список статики и имя кэша рождаются ЗДЕСЬ, по фактическим именам
+      // (хешированные js/css, manifest, иконки, офлайн-страница). Оболочка / и API не входят.
+      // DEF-269: манифест ИСКЛЮЧЁН из PRECACHE — WebAPK сверяет theme_color по сети
+      // (web.dev/articles/manifest-updates), а cache-first копия старой сборки держала бы
+      // синюю полосу прошлого theme_color; адрес манифеста при этом не меняем (там же: не менять имя/место).
+      const swFile = resolve(outDir, "sw.js");
+      if (existsSync(swFile)) {
+        const files = walk(outDir)
+          .filter((name) => name.startsWith("assets/"))
+          .filter((name) => !name.endsWith(".webmanifest"))
+          .sort();
+        const cache = createHash("sha256").update(files.join("|")).digest("hex").slice(0, 16);
+        const precache = files.map((name) => `/${name}`);
+        const source = readFileSync(swFile, "utf8")
+          .replace("const PRECACHE = [];", `const PRECACHE = ${JSON.stringify(precache)};`)
+          .replace("__CACHE__", cache);
+        writeFileSync(swFile, source);
+      }
     },
   };
 }
+
+function walk(root: string, prefix = ""): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(resolve(root, prefix))) {
+    const name = prefix === "" ? entry : `${prefix}/${entry}`;
+    const full = resolve(root, name);
+    if (statSync(full).isDirectory()) out.push(...walk(root, name));
+    else out.push(name.replaceAll("\\", "/"));
+  }
+  return out;
+}
+
+const MANIFEST = {
+  id: "/",
+  name: "DSH Panel",
+  short_name: "DSH",
+  description: "DSH Panel on the phone",
+  start_url: "/",
+  scope: "/",
+  display: "standalone",
+  background_color: "#101013",
+  theme_color: "#16161a",
+  icons: [
+    { src: "/assets/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
+    { src: "/assets/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
+    {
+      src: "/assets/icon-maskable-512.png",
+      sizes: "512x512",
+      type: "image/png",
+      purpose: "maskable",
+    },
+  ],
+  // Волна 8 (5.3): shortcuts манифеста — один ожидаемый переминт WebAPK. Входы идентичности
+  // (id/start_url/scope/иконки) НЕ меняются (сторож def295), меняется только список ярлыков.
+  // Ярлык ведёт на существующий маршрут `/?new=1` (App.readRoute: «Новая задача»).
+  shortcuts: [
+    {
+      name: "New task",
+      short_name: "New task",
+      description: "Open the new task form",
+      url: "/?new=1",
+      icons: [{ src: "/assets/icon-192.png", sizes: "192x192", type: "image/png" }],
+    },
+  ],
+};
 
 export default defineConfig({
   base: "/",
@@ -118,9 +200,5 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     include: ["src/**/*.test.{ts,tsx}"],
-    alias: {
-      // Semi тянет lottie-web, которому в jsdom нужен canvas.
-      "lottie-web": resolve(import.meta.dirname, "src/test/lottie-stub.ts"),
-    },
   },
 });

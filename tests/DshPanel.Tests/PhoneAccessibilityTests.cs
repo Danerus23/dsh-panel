@@ -345,19 +345,15 @@ public class PhoneAccessibilityTests
             nameof(PanelStrings.BackupScopeExtraLabel),
             nameof(PanelStrings.BackupScopeLabel),
             nameof(PanelStrings.SettingsActiveAgentLabel),
-            nameof(PanelStrings.SettingsBackupEveryLabel),
             nameof(PanelStrings.SettingsBackupKeepLabel),
-            nameof(PanelStrings.SettingsBalancePeriodLabel),
             nameof(PanelStrings.SettingsBalanceThresholdLabel),
-            nameof(PanelStrings.SettingsKeysDirsLabel),
             nameof(PanelStrings.SettingsLanguageLabel),
-            nameof(PanelStrings.SettingsPeakNotifyLabel),
             nameof(PanelStrings.SettingsPortLabel),
             nameof(PanelStrings.SettingsThemeLabel),
             nameof(PanelStrings.SettingsWorkDirLabel),
         };
 
-        Assert.Equal(16, labels.Length);
+        Assert.Equal(12, labels.Length);
 
         foreach (var language in new[] { "ru", "en", "zh" })
         {

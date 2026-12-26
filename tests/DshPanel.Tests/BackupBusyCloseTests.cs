@@ -53,6 +53,9 @@ public class BackupBusyCloseTests
         public bool Writable => true;
         public IReadOnlyList<BackupEntry> Entries => Array.Empty<BackupEntry>();
         public string ListProblem => string.Empty;
+
+        /// <summary>Брошенных .part в подмене нет — они к этому окну отношения не имеют.</summary>
+        public string OrphanNote => string.Empty;
         public string InstalledEngineVersion => "0.0.0-test";
         public bool WithKeys => false;
         public bool CanChangeComposition => true;

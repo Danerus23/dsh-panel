@@ -57,7 +57,7 @@ public class SettingsTruthTests
         var differs = RestoreEngine.VersionNote("0.1.5-rc.3", "0.1.7-rc.2");
         Assert.Contains("0.1.5-rc.3", differs, StringComparison.Ordinal);
         Assert.Contains("0.1.7-rc.2", differs, StringComparison.Ordinal);
-        Assert.Contains("может не открыть", differs, StringComparison.Ordinal);
+        Assert.Contains("прежний сервер DSH может не увидеть", differs, StringComparison.Ordinal);
     }
 
     /// <summary>Версии копии нет вовсе — это по-прежнему отдельный ответ, и он не про движок машины.</summary>

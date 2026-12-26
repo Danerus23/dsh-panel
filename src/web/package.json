@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
-  "description": "Телефонный пульт DSH Panel: React + Semi, экраны S1 (вход, список сессий, живой поток).",
+  "description": "Телефонный пульт DSH Panel: React, экраны S1 (вход, список сессий, живой поток).",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
@@ -17,8 +17,6 @@
     "check:words": "node scripts/check-words.mjs"
   },
   "dependencies": {
-    "@douyinfe/semi-icons": "2.104.0",
-    "@douyinfe/semi-ui": "2.104.0",
     "dompurify": "3.4.17",
     "marked": "18.2.0",
     "react": "19.3.1",

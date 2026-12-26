@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Text;
 using DshPanel.Isolation;
 using DshPanel.Server;
@@ -904,8 +904,10 @@ public static class BackupPlanner
     ///   группа говорит накату, что это домашний каталог движка, а что рабочая папка.
     ///   ⚠️ И правило не должно зависеть от ПОРЯДКА корней: «кто первый встал» решало бы,
     ///   что попадёт в копию, — а это уже тихая потеря;
-    /// * **два разных корня с одним именем группы** — ОТКАЗ: записи легли бы под одним именем
-    ///   и смешались, а это потеря данных, а не «неудобная раскладка».
+    /// * **два разных корня с одним именем группы** — второй получает хвост «-2», и это
+    ///   названо замечанием. Прежде это был ОТКАЗ — и у СВОЕГО движка (папка пакетов и папка Node
+    ///   названы версией) копия с движком не снималась вовсе (t26, F5). Смешать два дерева
+    ///   под одним именем нельзя, но и не снимать копию из-за имени — тоже.
     /// </summary>
     private static BackupPlan Tidy(List<BackupRoot> roots, List<string> notes)
     {
@@ -937,18 +939,49 @@ public static class BackupPlanner
             kept.Add(root);
         }
 
-        var conflict = kept
-            .GroupBy(root => root.Prefix, StringComparer.Ordinal)
-            .FirstOrDefault(group => group.Count() > 1);
+        // ИМЯ ГРУППЫ — УНИКАЛЬНОЕ, А НЕ ПОВОД НЕ СНИМАТЬ КОПИЮ (t26, F5). У СВОЕГО движка папка
+        // пакетов и папка Node называются ОДНИМ именем — версией (`engine\0.2.1-rc.2` и
+        // `node\0.2.1-rc.2`). Прежде такой случай отказывал целиком, и своя копия с движком не
+        // снималась вовсе. Два разных дерева под одним именем — потеря, поэтому второй корень
+        // получает хвост «-2», а факт назван замечанием; накат читает группы по описи, и хвост
+        // ему безвреден.
+        var renamed = new List<BackupRoot>(kept.Count);
+        var taken = new HashSet<string>(StringComparer.Ordinal);
+        var repeated = new Dictionary<string, List<string>>(StringComparer.Ordinal);
 
-        if (conflict is not null)
+        // Первое место каждого имени: без него замечание называло бы только ВТОРОЙ корень,
+        // а текст говорит «у двух корней одно имя» — и обязан назвать оба.
+        var firstPlace = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var root in kept)
         {
-            var names = string.Join(", ", conflict.Select(root => DisplayMask.Path(root.Directory)));
-            return new BackupPlan(kept, notes,
-                string.Format(CultureInfo.CurrentCulture, PanelStrings.BackupSameGroupNameFormat, conflict.Key, names));
+            var name = root.Prefix;
+            if (!taken.Add(name))
+            {
+                if (!repeated.TryGetValue(name, out var places))
+                {
+                    places = new List<string>();
+                    if (firstPlace.TryGetValue(name, out var first)) places.Add(first);
+                    repeated[name] = places;
+                }
+
+                places.Add(DisplayMask.Path(root.Directory));
+
+                var index = 2;
+                do { name = root.Prefix + "-" + index++; } while (!taken.Add(name));
+
+                renamed.Add(root with { Source = root.Source with { Prefix = name } });
+                continue;
+            }
+
+            firstPlace[name] = DisplayMask.Path(root.Directory);
+            renamed.Add(root);
         }
 
-        return new BackupPlan(kept, notes, string.Empty);
+        foreach (var (prefix, places) in repeated)
+            notes.Add(string.Format(
+                CultureInfo.CurrentCulture, PanelStrings.BackupSameGroupNameFormat, prefix, string.Join(", ", places)));
+
+        return new BackupPlan(renamed, notes, string.Empty);
     }
 
     /// <summary>

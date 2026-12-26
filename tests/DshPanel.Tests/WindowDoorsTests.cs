@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Layout;
 using Avalonia.Headless.XUnit;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
@@ -62,43 +63,42 @@ public class WindowDoorsTests
     /// не должно быть ни настроек, ни копий.
     /// </summary>
     [AvaloniaFact]
-    public void В_ряду_управления_сервером_нет_посторонних_кнопок()
+    public void В_столбце_управления_сервером_нет_посторонних_кнопок()
     {
         var window = Stand();
 
         var start = Require(window, "StartServerButton");
-        var row = start.Parent as WrapPanel;
+        var stack = start.Parent as StackPanel;
 
-        Assert.NotNull(row);
+        Assert.NotNull(stack);
 
-        var inRow = row!.Children
+        var inRow = stack!.Children
             .OfType<Button>()
             .Select(button => button.Name)
             .Where(name => name is not null)
             .ToList();
 
-        // ⚠️ «RecoverOwnServerButton» — ЧЕТВЁРТАЯ ДВЕРЬ СЕРВЕРА, и она серверная по существу:
-        // «поднять свой сервер заново» гасит найденный сервер и поднимает свой (решение владельца
-        // 13.10.2026). Скрыта по умолчанию и появляется только в положении «сервер поднят
-        // не панелью» — рядом с «Отвязаться», которое в том положении, наоборот, не показывается.
+        // ⚠️ ПОРЯДОК — ЧАСТЬ ОБЕЩАНИЯ (макет T3): главное действие состояния, потом ремонт,
+        // остановка, «поднять заново», «отвязаться» и последней «Перезапустить». «Открыть журнал»
+        // живёт в ПЛИТКЕ ЖУРНАЛА — там, где о журнале и говорят.
         Assert.Equal(
             new[]
             {
-                "StartServerButton", "RestartServerButton", "StopServerButton", "DetachServerButton",
-                "RecoverOwnServerButton",
+                "StartServerButton", "RepairEngineButton", "StopServerButton",
+                "RecoverOwnServerButton", "DetachServerButton", "RestartServerButton",
             },
             inRow);
 
-        // И обратная сторона обещания: дверей в ряду сервера нет НИ ОДНОЙ — ни в ряду, ни где-то
-        // ещё внутри карточки сервера (карточка — предок ряда).
+        // И обратная сторона обещания: дверей в столбце сервера нет НИ ОДНОЙ — ни в столбце,
+        // ни где-то ещё внутри карточки вердикта (карточка — предок столбца).
         var empty = new List<string>();
 
         foreach (var name in new[] { "SettingsButton", "BackupsButton" })
         {
             var button = Require(window, name);
 
-            if (row.Children.Contains(button) ||
-                button.GetVisualAncestors().Contains(row.Parent))
+            if (stack.Children.Contains(button) ||
+                button.GetVisualAncestors().Contains(stack.Parent))
             {
                 empty.Add(name);
             }
@@ -106,8 +106,8 @@ public class WindowDoorsTests
 
         Assert.True(
             empty.Count == 0,
-            "двери стоят в карточке сервера: " + string.Join(", ", empty) +
-            ". Ряд управления сервером и ряд дверей больше не смешиваются.");
+            "двери стоят в карточке вердикта: " + string.Join(", ", empty) +
+            ". Столбец управления сервером и полоса дверей больше не смешиваются.");
 
         window.Close();
     }
@@ -117,47 +117,27 @@ public class WindowDoorsTests
     /// Справа значит «правее имени» и «в правой колонке», а не «где-то в окне».
     /// </summary>
     [AvaloniaFact]
-    public void В_шапке_справа_копии_и_настройки_а_слева_имя_панели()
+    public void В_нижней_полосе_двери_справа_а_имя_панели_в_заголовке()
     {
         var window = Stand();
 
-        var title = window.FindControl<TextBlock>("AppTitleText");
         var backups = Require(window, "BackupsButton");
         var settings = Require(window, "SettingsButton");
 
-        Assert.NotNull(title);
+        // ИМЯ ПАНЕЛИ — В ЗАГОЛОВКЕ ОКНА (макет T3: сверху отведено 32 точки — это строка ОС).
+        Assert.Equal(PanelStrings.MainWindowTitle, window.Title);
+        Assert.Equal("DSH Panel 2.0", window.Title);
 
-        // Обе двери — соседи в ОДНОМ ряду: две разные двери в двух разных углах шапки
-        // читались бы как разные по смыслу.
+        // Обе двери — соседи в ОДНОМ ряду: две разные двери в двух разных углах читались бы
+        // как разные по смыслу.
         var row = backups.Parent as StackPanel;
         Assert.NotNull(row);
         Assert.Same(row, settings.Parent);
 
-        var grid = row!.Parent as Grid;
-        Assert.NotNull(grid);
+        // И ряд прижат ВПРАВО в своей полосе — не растянут по всей ширине окна.
+        Assert.Equal(HorizontalAlignment.Right, row!.HorizontalAlignment);
 
-        // Имя панели — в первой колонке, двери — во второй.
-        Assert.Equal(0, Grid.GetColumn(title!));
-        Assert.Equal(1, Grid.GetColumn(row));
-
-        // ⚠️ Имя стоит ВНУТРИ знака-логотипа (решение владельца 28.09.2026, вариант A): в первой
-        // колонке теперь не голый TextBlock, а строка «знак + имя». Поэтому проверяется не
-        // «имя лежит прямо в сетке» — это перестало быть правдой, — а «имя лежит в первой колонке»:
-        // подъём по родителям до самой сетки. Так проверка переживёт и следующую правку вида.
-        var column = (Control?)title;
-
-        while (column is not null && !ReferenceEquals(column, grid))
-        {
-            column = column.Parent as Control;
-        }
-
-        Assert.True(ReferenceEquals(column, grid), "имя панели уехало из первой колонки шапки");
-
-        // И знак рядом с именем — часть того же логотипа: монограмма в первой колонке.
-        Assert.NotNull(window.FindControl<TextBlock>("LogoMonogramText"));
-
-        // Геометрия: двери ПРАВЕЕ имени и на одной с ним высоте (шапка — один ряд, не два).
-        var titleTop = title.TranslatePoint(new Point(0, 0), window);
+        var titleTop = backups.TranslatePoint(new Point(0, 0), window);
         var backupsTop = backups.TranslatePoint(new Point(0, 0), window);
         var settingsTop = settings.TranslatePoint(new Point(0, 0), window);
 
@@ -165,27 +145,26 @@ public class WindowDoorsTests
         Assert.NotNull(backupsTop);
         Assert.NotNull(settingsTop);
 
-        var where = $"имя X={titleTop!.Value.X:0.#}, копии X={backupsTop!.Value.X:0.#}, " +
-                    $"настройки X={settingsTop!.Value.X:0.#}, ширина окна {window.ClientSize.Width:0.#}";
+        var where = $"копии X={backupsTop!.Value.X:0.#}, настройки X={settingsTop!.Value.X:0.#}, " +
+                    $"ширина окна {window.ClientSize.Width:0.#}";
 
-        Assert.True(backupsTop.Value.X > titleTop.Value.X, $"«Копии…» не правее имени панели — {where}");
         Assert.True(settingsTop.Value.X > backupsTop.Value.X, $"«Настройки…» не правее «Копий…» — {where}");
-
-        // Двери и имя панели стоят В ОДНОЙ строке шапки: их полосы по вертикали перекрываются,
-        // а не идут одна под другой. Сравнивать верхние края нельзя: у кнопки и строки текста
-        // разная высота, и «не тот же Y» ничего не значило бы.
-        var titleBottom = titleTop.Value.Y + title.Bounds.Height;
-        var doorsBottom = backupsTop.Value.Y + backups.Bounds.Height;
-
-        Assert.True(
-            backupsTop.Value.Y < titleBottom && titleTop.Value.Y < doorsBottom,
-            $"имя панели и двери не в одной строке шапки — {where}, " +
-            $"имя: {titleTop.Value.Y:0.#}…{titleBottom:0.#}, двери: {backupsTop.Value.Y:0.#}…{doorsBottom:0.#}");
 
         // Обе внутри окна: дверь, уехавшая за край, — это недостижимая дверь (дефект Д2).
         Assert.True(
             settingsTop.Value.X + settings.Bounds.Width <= window.ClientSize.Width + 0.5,
-            $"двери шапки не вмещаются в окно — {where}");
+            $"двери полосы не вмещаются в окно — {where}");
+
+        // И двери стоят НИЖЕ содержимого: полоса — не шапка, а подвал окна.
+        var content = window.FindControl<ScrollViewer>("MainContentScroll");
+        Assert.NotNull(content);
+
+        var contentBottom = content!.TranslatePoint(new Point(0, content.Bounds.Height), window);
+        Assert.NotNull(contentBottom);
+
+        Assert.True(
+            backupsTop.Value.Y >= contentBottom.Value.Y - 0.5,
+            $"полоса дверей не ниже содержимого — двери Y={backupsTop.Value.Y:0.#}, содержимое кончается {contentBottom.Value.Y:0.#}");
 
         window.Close();
     }

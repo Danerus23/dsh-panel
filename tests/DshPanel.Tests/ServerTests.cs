@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
+using DshPanel.Agents;
 using DshPanel.Server;
 using DshPanel.Shell;
 using DshPanel.Views;
@@ -133,20 +135,45 @@ public class ServerTests
         }
     }
 
+    /// <summary>
+    /// ОТПЕЧАТОК СЕРВЕРА ЗНАЕТ ОБЕ ЛИНИИ ДВИЖКА. `GET /` без cookie у 0.1.5/0.2.1 отвечает 401 с телом
+    /// «dsh web authentication required; …», у 0.3.0-rc.4 — 401 со страницей входа «Connect to this Host»
+    /// (старой строки в ней нет). Панель обязана принимать ОБА маркера: без нового свой сервер 0.3.0
+    /// не признаётся и ожидание тянется до таймаута (разведка 19.12.2026: 480 с).
+    ///
+    /// Обратная сторона — по-прежнему строгая: иной код (200/403/404…), иное тело, пустое тело и `null`
+    /// не признаются. Мутации: убрать новый маркер · убрать старый · признать любой 401 · снять проверку кода.
+    /// </summary>
     [Fact]
-    public void Отпечаток_узнаётся_только_по_401_и_своей_строке()
+    public void Отпечаток_узнаётся_по_401_с_одним_из_двух_маркеров()
     {
-        const string Real = "dsh web authentication required; reopen the URL printed by dsh web.";
+        const string Old = "dsh web authentication required; reopen the URL printed by dsh web.";
+        const string Fresh = "<!doctype html><html><head><title>Connect to this Host</title></head><body><h1>Connect to this Host</h1></body></html>";
 
-        Assert.True(ServerDecisions.LooksLikeDshWeb(401, Real));
-        Assert.True(ServerDecisions.LooksLikeDshWeb(401, Real.ToUpperInvariant()));
-        Assert.True(ServerDecisions.LooksLikeDshWeb(401, "  " + Real + "\n"));
+        // Старый маркер (0.1.5/0.2.1) — как раньше: регистр и обрамление не важны.
+        Assert.True(ServerDecisions.LooksLikeDshWeb(401, Old));
+        Assert.True(ServerDecisions.LooksLikeDshWeb(401, Old.ToUpperInvariant()));
+        Assert.True(ServerDecisions.LooksLikeDshWeb(401, "  " + Old + "\n"));
 
-        // 200 в ответ на GET / означает, что отвечает НЕ DSH: без cookie он доступа не даёт.
-        Assert.False(ServerDecisions.LooksLikeDshWeb(200, Real));
+        // Новый маркер (0.3.0): 401 + «Connect to this Host»; старой строки в теле нет.
+        Assert.DoesNotContain(ServerDecisions.Fingerprint, Fresh, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("Connect to this Host", ServerDecisions.FingerprintCurrent);
+        Assert.True(ServerDecisions.LooksLikeDshWeb(401, Fresh));
+        Assert.True(ServerDecisions.LooksLikeDshWeb(401, Fresh.ToUpperInvariant()));
+        Assert.True(ServerDecisions.LooksLikeDshWeb(401, "страница входа: Connect to this Host"));
+
+        // Обратная сторона: ни иной код, ни иное тело, ни пустота не признаются.
+        Assert.False(ServerDecisions.LooksLikeDshWeb(200, Old));
+        Assert.False(ServerDecisions.LooksLikeDshWeb(200, Fresh));
         Assert.False(ServerDecisions.LooksLikeDshWeb(401, "authentication required"));
         Assert.False(ServerDecisions.LooksLikeDshWeb(401, null));
         Assert.False(ServerDecisions.LooksLikeDshWeb(401, ""));
+
+        foreach (var code in new[] { 200, 203, 301, 400, 403, 404, 500 })
+        {
+            Assert.False(ServerDecisions.LooksLikeDshWeb(code, Old), $"код {code} со старым маркером не должен признаваться");
+            Assert.False(ServerDecisions.LooksLikeDshWeb(code, Fresh), $"код {code} с новым маркером не должен признаваться");
+        }
     }
 
     /// <summary>
@@ -587,16 +614,78 @@ public class ServerTests
 
         // А В СПИСКЕ — своя кнопка на каждого, с портом в подписи, и все доступны:
         // «видно, но нажать нельзя» оставило бы человека без выхода.
-        var buttons = list!.Children.OfType<Button>().ToList();
+        var buttons = list!.Children.OfType<Grid>()
+            .SelectMany(row => row.Children.OfType<Button>())
+            .ToList();
 
         Assert.Equal(2, buttons.Count);
-        Assert.Contains(buttons, b => (b.Content as string ?? string.Empty).Contains("3080", StringComparison.Ordinal));
-        Assert.Contains(buttons, b => (b.Content as string ?? string.Empty).Contains("3099", StringComparison.Ordinal));
+        Assert.All(buttons, b => Assert.Equal(PanelStrings.AdoptButton, b.Content as string));
+        Assert.Contains(buttons, b => (AutomationProperties.GetName(b) ?? string.Empty).Contains("3080", StringComparison.Ordinal));
+        Assert.Contains(buttons, b => (AutomationProperties.GetName(b) ?? string.Empty).Contains("3099", StringComparison.Ordinal));
         Assert.All(buttons, b => Assert.True(b.IsEnabled, "кнопка «взять под управление» обязана быть доступна"));
 
         // И подсказка у каждой та же: согласие даётся нажатием на СВОЙ сервер.
         Assert.All(buttons, b => Assert.Equal(
             PanelStrings.AdoptNote, ToolTip.GetTip(b) as string ?? string.Empty));
+    }
+
+    /// <summary>
+    /// ДВЕ НАХОДКИ ВЛЕЗАЮТ В ОБЫЧНОЕ ОКНО БЕЗ ПРОКРУТКИ (макет T3c `main-found-list.html`):
+    /// строки «точка + слово + кнопка» вместо общей простыни дают карточке высоту макета,
+    /// и содержимое умещается в 764. До правки замер давал Extent больше Viewport — окно
+    /// с двумя серверами прокручивалось, хотя обычный масштаб прокрутки не имеет.
+    /// </summary>
+    [AvaloniaFact]
+    public void Две_находки_влезают_без_прокрутки()
+    {
+        var window = new MainWindow();
+        var server = new FakeServer(ServerState.Stopped(0));
+
+        server.FoundMany.Add(new FoundServer(3080, 19804, "node"));
+        server.FoundMany.Add(new FoundServer(3099, 22222, "node"));
+
+        // ОКНО — ТЕМ ЖЕ НАБОРОМ, ЧТО КАДР `--shot`: без баланса и выбора агента плитки
+        // выходят другой высоты, и проверка мерила бы не то состояние, которое видит человек.
+        var drawers = ShotDrawers.All();
+
+        window.Attach(server);
+        window.AttachBalance(drawers.Balance);
+        window.AttachAgentChoice(drawers.Settings);
+        window.RefreshNow();
+        window.Show();
+        PanelTestStand.Settle();
+
+        try
+        {
+            var scroll = window.FindControl<ScrollViewer>("MainContentScroll");
+            Assert.NotNull(scroll);
+
+            Assert.True(
+                scroll!.Extent.Height <= scroll.Viewport.Height + 0.5,
+                "две находки прокручиваются на обычном размере окна: " +
+                $"Extent={scroll.Extent.Height:0.#}, Viewport={scroll.Viewport.Height:0.#}, " +
+                $"окно={window.ClientSize.Width:0.#}x{window.ClientSize.Height:0.#}, " +
+                $"карточка={window.FindControl<Border>("FoundServerPanel")!.Bounds.Height:0.#}, " +
+                $"строк={window.FindControl<StackPanel>("FoundServersList")!.Children.Count}, " +
+                $"текст виден={window.FindControl<TextBlock>("FoundServerText")!.IsVisible}, " +
+                $"пояснение видно={window.FindControl<TextBlock>("AdoptNoteText")!.IsVisible}");
+
+            // И КАРТОЧКА ВИДНА ЦЕЛИКОМ: «нет прокрутки» при обрезанной карточке — не успех.
+            var panel = window.FindControl<Border>("FoundServerPanel");
+            Assert.NotNull(panel);
+
+            var bottom = panel!.TranslatePoint(new Point(0, panel.Bounds.Height), window);
+            Assert.NotNull(bottom);
+
+            Assert.True(
+                bottom!.Value.Y <= scroll.Viewport.Height + 0.5,
+                $"карточка находки ниже видимой области: низ {bottom.Value.Y:0.#} " +
+                $"при {scroll.Viewport.Height:0.#}");
+        }
+        finally
+        {
+            window.Close();
+        }
     }
 
     /// <summary>
@@ -636,7 +725,9 @@ public class ServerTests
         Assert.True(File.Exists(frame), "кадр не сохранён: " + frame);
 
         var text = window.FindControl<TextBlock>("FoundServerText")!.Text ?? string.Empty;
-        var buttons = window.FindControl<StackPanel>("FoundServersList")!.Children.OfType<Button>().ToList();
+        var buttons = window.FindControl<StackPanel>("FoundServersList")!.Children.OfType<Grid>()
+            .SelectMany(row => row.Children.OfType<Button>())
+            .ToList();
 
         Assert.Contains("3080", text, StringComparison.Ordinal);
         Assert.Contains("3099", text, StringComparison.Ordinal);
@@ -665,8 +756,10 @@ public class ServerTests
         window.RefreshNow();
         Dispatcher.UIThread.RunJobs();
 
-        var buttons = window.FindControl<StackPanel>("FoundServersList")!.Children.OfType<Button>().ToList();
-        var second = buttons.Single(b => (b.Content as string ?? string.Empty).Contains("3099", StringComparison.Ordinal));
+        var buttons = window.FindControl<StackPanel>("FoundServersList")!.Children.OfType<Grid>()
+            .SelectMany(row => row.Children.OfType<Button>())
+            .ToList();
+        var second = buttons.Single(b => (AutomationProperties.GetName(b) ?? string.Empty).Contains("3099", StringComparison.Ordinal));
 
         second.Command?.Execute(null);
         second.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -882,38 +975,25 @@ public class ServerTests
         window.RefreshNow();
         Dispatcher.UIThread.RunJobs();
 
-        var button = window.FindControl<Button>("OpenAgentButton");
+        // ⚠️ ДВЕРИ «ОТКРЫТЬ АГЕНТА» В ГЛАВНОМ ОКНЕ БОЛЬШЕ НЕТ (T3c, слово владельца 28.11.2026):
+        // на её месте — ВЫПАДАЮЩИЙ СПИСОК активного агента. Страница агента открывается из
+        // настроек; второй вход был бы вторым способом делать то же самое.
+        Assert.Null(window.FindControl<Button>("OpenAgentButton"));
 
-        Assert.NotNull(button);
-        Assert.Equal(PanelStrings.OpenAgentButton, PanelTestStand.Label(button!));
+        var box = window.FindControl<ComboBox>("AgentBox");
+        var label = window.FindControl<TextBlock>("ActiveAgentLabel");
 
-        // Надписи под кнопкой нет вовсе — и это проверяется прямо: она была обращением к человеку
-        // от лица программы и занимала строку на виду.
-        Assert.Null(window.FindControl<TextBlock>("OpenAgentNoteText"));
+        Assert.NotNull(box);
+        Assert.NotNull(label);
+        Assert.Equal(PanelStrings.SettingsActiveAgentLabel, label!.Text);
+        Assert.Same(label, AutomationProperties.GetLabeledBy(box!));
 
-        // Ссылки панель ещё не знает — кнопка недоступна, и ПОДСКАЗКА называет причину.
-        Assert.False(button.IsEnabled);
-        Assert.Equal(PanelStrings.OpenAgentNoLinkNote, ToolTip.GetTip(button) as string);
+        // Список показывает НАСТОЯЩИЕ имена каталога, а не выдуманные: их ровно столько, сколько
+        // агентов знает домен, и каждое имя — из `AgentCatalog`.
+        var items = box!.ItemsSource?.Cast<object>().Select(item => item?.ToString()).ToList() ?? new List<string?>();
 
-        // Ссылка появилась — кнопка доступна, и подсказка говорит, что произойдёт.
-        server.EntryLink = "http://127.0.0.1:3080/?token=SECRET-TOKEN-42";
-        window.RefreshNow();
-        Dispatcher.UIThread.RunJobs();
-
-        Assert.True(button.IsEnabled);
-        Assert.Equal(PanelStrings.OpenAgentReadyNote, ToolTip.GetTip(button) as string);
-
-        // Ни подпись, ни подсказка ссылку не выдают.
-        Assert.DoesNotContain("SECRET-TOKEN-42", ToolTip.GetTip(button) as string ?? string.Empty, StringComparison.Ordinal);
-        Assert.DoesNotContain("SECRET-TOKEN-42", button.Content?.ToString() ?? string.Empty, StringComparison.Ordinal);
-
-        // И щелчок поднимает ПРОСЬБУ, а не открывает браузер сам: окно не знает, где ссылка.
-        var asked = 0;
-        window.OpenAgentRequested += () => asked++;
-
-        button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-
-        Assert.Equal(1, asked);
+        Assert.NotEmpty(items);
+        Assert.All(items, item => Assert.Contains(item, AgentCatalog.All.Select(agent => agent.Title)));
     }
 
     /// <summary>

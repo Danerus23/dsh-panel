@@ -1,19 +1,42 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="DshPanel.Views.UnsavedChangesWindow"
-        Width="560" SizeToContent="Height"
+        Width="560" Height="290"
         MinWidth="440"
         CanResize="False"
         ShowInTaskbar="False"
+        Background="{DynamicResource PanelBgBrush}"
         WindowStartupLocation="CenterOwner">
-  <!-- Текстов в разметке нет: заголовок, вопрос и подписи кнопок ставит конструктор из PanelStrings. -->
-  <StackPanel Margin="24" Spacing="16">
-    <TextBlock x:Name="QuestionText" TextWrapping="Wrap" FontSize="14" />
+  <!--
+    ШАБЛОН УТВЕРЖДЁННОГО ДИАЛОГА (T7, `dialogs/07-unsaved.html`, слово владельца 28.11.2026):
+    метка тона кружком 32 (`warn` — правка не потеряна, но и не сохранена), ЗАГОЛОВОК 20 отдельной
+    строкой, тело 14; действия — «Отмена» СЛЕВА, затем «Закрыть без сохранения», «Сохранить» справа.
+    Главное действие — заливкой (`panelPrimary` ставит код, как у прочих диалогов).
 
-    <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Right">
-      <Button x:Name="DiscardButton" />
-      <Button x:Name="SaveButton" />
-      <Button x:Name="CancelButton" IsCancel="True" />
+    Текстов в разметке нет: заголовок, вопрос и подписи кнопок ставит конструктор из PanelStrings.
+  -->
+  <Grid Margin="24,16" RowDefinitions="Auto,14,Auto,*,16,Auto">
+    <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="12">
+      <!-- Метка тона — та же, что у прочих диалогов T7: круг 32, значок треугольника «внимание». -->
+      <Border x:Name="ToneMark" Classes="panelMark" Background="{DynamicResource PanelWarnBgBrush}">
+        <Path Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center"
+              Stretch="Uniform" Stroke="{DynamicResource PanelWarnBrush}" StrokeThickness="1.8"
+              StrokeLineCap="Round"
+              Data="M10,2.6 L17.4,15.8 H2.6 Z M10,7.6 V11 M10,13.6 H10.01" />
+      </Border>
+
+      <TextBlock x:Name="HeadingText" TextWrapping="Wrap" VerticalAlignment="Center"
+                 FontSize="{DynamicResource PanelValueSize}" FontWeight="SemiBold" />
     </StackPanel>
-  </StackPanel>
+
+    <TextBlock x:Name="QuestionText" Grid.Row="2" TextWrapping="Wrap"
+               FontSize="{DynamicResource PanelBodySize}" />
+
+    <StackPanel x:Name="ActionsPanel" Grid.Row="5" Orientation="Horizontal" Spacing="12"
+                HorizontalAlignment="Right" Margin="0,0,0,4">
+      <Button x:Name="CancelButton" Classes="panelSecondary" IsCancel="True" />
+      <Button x:Name="DiscardButton" Classes="panelSecondary" />
+      <Button x:Name="SaveButton" Classes="panelDialogPrimary" />
+    </StackPanel>
+  </Grid>
 </Window>

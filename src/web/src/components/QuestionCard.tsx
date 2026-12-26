@@ -16,7 +16,8 @@
 // строки «вопрос подчинённого» — функции и кнопки должны быть понятны сами.
 
 import { useId, useMemo, useRef, useState } from "react";
-import { IconChevronLeft, IconChevronRight } from "@douyinfe/semi-icons";
+import { Toast } from "./Toast";
+import { IconChevronLeft, IconChevronRight } from "./icons";
 import {
   buildAnswerItems,
   canSend,
@@ -318,7 +319,6 @@ export function QuestionCard({ t, question, onSend, onCancel, suspend }: Questio
 // больше не печатается нигде (слово владельца 12.11.2026: «вообще не нужно»). Ключи
 // `PhonePageAnswered`/`PhonePageAnsweredNext` остаются в словарях, но не печатаются.
 const OUTCOME_FALLBACK: Record<string, WordKey> = {
-  taken: "PhonePageTaken",
   cancelled: "PhonePageCancelled",
   "no-answer": "PhonePageCancelled",
   unreadable: "PhonePageUnreadable",
@@ -337,9 +337,12 @@ const OUTCOME_NEXT: Partial<Record<string, WordKey>> = {
  * Итог вопроса: «снят другим», «отменён», «не разобрался», «не ответили». Успеха здесь НЕТ
  * (D11 §6.2, DEF-147): карточка ушла — это и есть ответ на «ушло ли»; печатаются только
  * причины, по которым ответ НЕ ушёл, и живут они до нового вопроса (таймера нет).
+ * DEF-299 (B 14.12 ~21:38): «вопрос уже отвечен на компьютере» (`taken`) — больше НЕ вечная
+ * карточка в ленте, а краткий тост ~5 с (`QuestionTakenToast`, время жизни — `useQuestion`).
  */
 export function QuestionOutcomeBlock({ t, state }: { t: T; state: QuestionOutcome }) {
-  if (state.kind === "none" || state.kind === "answered") return null;
+  // DEF-299: `taken` в ленте не рисуется — его показывает transient-тост в нижнем стеке.
+  if (state.kind === "none" || state.kind === "answered" || state.kind === "taken") return null;
   const fallback = OUTCOME_FALLBACK[state.kind] ?? "PhonePageCancelled";
   const message = state.message !== "" ? state.message : t(fallback);
   const next = OUTCOME_NEXT[state.kind];
@@ -348,5 +351,21 @@ export function QuestionOutcomeBlock({ t, state }: { t: T; state: QuestionOutcom
       <p>{message}</p>
       {next !== undefined ? <p className="dp-note">{t(next)}</p> : null}
     </section>
+  );
+}
+
+/**
+ * DEF-299: тост «вопрос уже отвечен на компьютере» — КРАТКИЙ (~5 с), а НЕ вечная карточка в ленте.
+ * Живёт В НИЖНЕМ СТЕКЕ потоком над композером (не поверх): композер и шапку не перекрывает,
+ * ничего не сдвигает за свои пределы. Время жизни считает `useQuestion` (`QUESTION_TOAST_MS`):
+ * повторный опрос того же `taken` тост не возвращает. Роль `status` + `aria-live="polite"` —
+ * читалка объявляет исход, не прерывая ввод.
+ */
+export function QuestionTakenToast({ t, message }: { t: T; message: string }) {
+  const text = message !== "" ? message : t("PhonePageTaken");
+  return (
+    <Toast className="dp-toast-answer">
+      <p className="dp-toast-text">{text}</p>
+    </Toast>
   );
 }

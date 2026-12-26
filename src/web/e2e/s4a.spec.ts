@@ -58,7 +58,7 @@ test.beforeEach(async ({ request }) => {
 test("список: кнопки «Обновить» нет, таймера 10 с нет — за 11 с один запрос", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Сессии" })).toBeVisible();
-  await expect(page.getByText("Сессий: 4")).toBeVisible();
+  await expect(page.getByText("4 сессии")).toBeVisible();
   await expect(page.getByRole("button", { name: WORDS.refresh })).toHaveCount(0);
   expect((await calls(page)).listCalls, "один проход при открытии").toBe(1);
 
@@ -71,7 +71,7 @@ test("список: кнопки «Обновить» нет, таймера 10 
 test("список: подсказка stale перечитывает состав сама, без нажатия", async ({ page, request }) => {
   await request.post("/__mock/scenario", { data: { list: "ok", staleOnce: true } });
   await page.goto("/");
-  await expect(page.getByText("Сессий: 4")).toBeVisible();
+  await expect(page.getByText("4 сессии")).toBeVisible();
   // Порог — не чаще ~3 с; ждём второй проход, которого никто не просил руками.
   await expect.poll(async () => (await calls(page)).listCalls, { timeout: 9_000 }).toBe(2);
   await expect(page.getByRole("button", { name: WORDS.refresh })).toHaveCount(0);
@@ -79,7 +79,7 @@ test("список: подсказка stale перечитывает соста
 
 test("список: возврат на вкладку перечитывает состав", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByText("Сессий: 4")).toBeVisible();
+  await expect(page.getByText("4 сессии")).toBeVisible();
   expect((await calls(page)).listCalls).toBe(1);
 
   await setHidden(page, true);
@@ -137,7 +137,7 @@ test("колокольчик при 1: счёт значком, строка с�
 
   const bell = page.getByRole("button", { name: WORDS.bellOne });
   await expect(bell).toBeVisible();
-  await expect(bell.locator(".dp-waiting-badge")).toHaveText("1");
+  await expect(bell.locator(".dp-waiting-badge")).toHaveCount(0);
   await expect(bell).toHaveAttribute("aria-expanded", "false");
   await expect(bell).toHaveAttribute("aria-controls", "dp-waiting-panel");
 
@@ -244,50 +244,49 @@ test("«Переподключиться» видна только при обр
 
 // ── ремонт вида по D2 (F-04, F-05, F-06) ─────────────────────────────────────────────────────────
 
-const LOST = "Связь с панелью оборвалась";
 const CONNECTING = "Подключаюсь к сессии";
-
-test("обрыв: на экране ОДНО состояние — строка обрыва, без «Подключаюсь…»", async ({ page }) => {
+test("DEF-309: обрыв потока при ONLINE — один ответ в заголовке, без строки связи и «Подключаюсь…»", async ({
+  page,
+}) => {
   await page.goto("/?session=session-lost");
 
-  const lost = page.getByText(LOST);
-  await expect(lost).toBeVisible();
-  // Ровно одна строка состояния: второго ответа («Подключаюсь к сессии…») рядом нет (D2 F-04).
-  await expect(lost).toHaveCount(1);
+  // Связь с панелью живая (значок зелёный), отдельное уведомление о связи убрано —
+  // единственный ответ — заголовок «Сессия не открылась» (L3/поток, не связь).
+  await expect(page.getByRole("heading", { name: "Сессия не открылась" })).toBeVisible();
+  await expect(
+    page.locator(".dp-head > .dp-status"),
+    "отдельной строки обрыва больше нет",
+  ).toHaveCount(0);
+  await expect(page.getByText("Связь с панелью оборвалась")).toHaveCount(0);
   await expect(page.getByText(CONNECTING)).toHaveCount(0);
-  // И это именно обрыв, а не финальный отказ.
   await expect(page.getByText("Слишком много открытых экранов")).toHaveCount(0);
+  await expect(page.locator("button.conn")).toHaveClass(/conn--on/);
 });
 
 test("финальный отказ: один ответ — только его блок, без строки обрыва", async ({ page }) => {
   await page.goto("/?session=session-toomany");
 
   await expect(page.getByText("Слишком много открытых экранов")).toBeVisible();
-  await expect(page.getByText(LOST)).toHaveCount(0);
+  await expect(page.locator(".dp-head > .dp-status")).toHaveCount(0);
   await expect(page.getByText(CONNECTING)).toHaveCount(0);
 });
 
-test("«Переподключиться» — в липкой шапке, видна при прокрученной ленте; в конце страницы её нет", async ({
+test("DEF-309: обрыв потока в длинной ленте — строки связи и «Переподключиться» в шапке нет, лента остаётся", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 360, height: 640 });
   await page.goto("/?session=session-lost-many");
 
-  const retry = page.getByRole("button", { name: WORDS.reconnect });
-  await expect(page.getByText(LOST)).toBeVisible();
-  await expect(retry).toHaveCount(1);
-
-  // Цель ≥ 44 (банк 10 §2.4) и кнопка живёт в шапке, а не в конце документа.
-  const box = await retry.boundingBox();
-  expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
-  const inHeader = await retry.evaluate((node) => node.closest(".dp-head-session") !== null);
-  expect(inHeader, "кнопка — в липкой шапке").toBe(true);
-
-  // Долистали до низа длинной ленты — путь повторения всё равно на экране.
-  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-  await expect(retry).toBeInViewport();
-  const scrolled = await page.evaluate(() => Math.round(window.scrollY));
-  expect(scrolled, "лента действительно прокручена").toBeGreaterThan(0);
+  await expect(page.locator(".dp-feed li").first(), "лента остаётся").toBeVisible();
+  await expect(page.locator(".dp-head > .dp-status"), "строки обрыва нет").toHaveCount(0);
+  await expect(
+    page.locator(".dp-head .dp-reconnect"),
+    "кнопки «Переподключиться» в шапке нет",
+  ).toHaveCount(0);
+  await expect(page.getByText("Связь с панелью оборвалась")).toHaveCount(0);
+  await expect(page.locator("button.conn"), "панель на связи — значок зелёный").toHaveClass(
+    /conn--on/,
+  );
 });
 
 test("очередь: «Показаны первые N из N» не печатается, когда показано всё", async ({

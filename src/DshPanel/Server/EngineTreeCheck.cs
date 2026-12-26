@@ -24,6 +24,8 @@ public sealed record EngineTreeProblem(EngineTreeProblemKind Kind, string Name, 
 /// </summary>
 public sealed record EngineTreeReport(bool Checked, IReadOnlyList<EngineTreeProblem> Problems, int Skipped)
 {
+    /// <summary>Сколько записей замка сверено с диском (пропущенные не сверялись).</summary>
+    public int Compared { get; init; }
     public static EngineTreeReport Nothing(EngineTreeProblemKind kind) =>
         new(false, new[] { new EngineTreeProblem(kind, string.Empty, string.Empty, string.Empty) }, 0);
 
@@ -150,6 +152,11 @@ public static class EngineTreeCheck
                 EngineTreeProblemKind.Extra, path, string.Empty, installedVersionOf(path)?.Trim() ?? string.Empty));
         }
 
-        return new EngineTreeReport(true, problems, skipped);
+        // СКОЛЬКО ПАКЕТОВ СВЕРЯЛИ НА САМОМ ДЕЛЕ — число для строки отказа в окне (t7):
+        // «сверено N, расхождений M» без второго числа была бы отпиской. Считаются только те
+        // записи, которые этой машине нужны: пропущенные (`skipped`) не сравнивались вовсе.
+        var compared = expected.Entries.Count - skipped;
+
+        return new EngineTreeReport(true, problems, skipped) { Compared = compared };
     }
 }

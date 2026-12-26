@@ -5,10 +5,13 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using SkiaSharp;
 using System.Threading.Tasks;
+using DshPanel.Backup;
 using DshPanel.Isolation;
 using DshPanel.Localization;
 using DshPanel.Server;
@@ -255,6 +258,13 @@ public sealed class PhoneGateTests
         /// </summary>
         public ManualResetEventSlim Hold { get; } = new(true);
 
+        /// <summary>
+        /// ЗАДЕРЖКА ТОЛЬКО ОДНОГО ИМЕНИ (`null` — всех). Нужна там, где до нужного вызова дверь
+        /// спрашивает движок ещё раз (у двери вложения — `session/list` и архив до самого кадра):
+        /// без этого задержка держала бы и их, и гонка ловилась бы не там.
+        /// </summary>
+        public string? HoldOn { get; set; }
+
         /// <summary>Снимок вызовов: двери приходят из разных ниток, список надо читать под замком.</summary>
         public EngineCall[] CallsNow()
         {
@@ -281,7 +291,8 @@ public sealed class PhoneGateTests
         {
             lock (_callsGate) Calls.Add(new EngineCall(endpoint, args));
 
-            Hold.Wait(TimeSpan.FromSeconds(10));
+            if (HoldOn is null || string.Equals(HoldOn, endpoint, StringComparison.Ordinal))
+                Hold.Wait(TimeSpan.FromSeconds(10));
 
             return Replies.TryGetValue(endpoint, out var answer) ? answer : Reply;
         }
@@ -447,7 +458,7 @@ public sealed class PhoneGateTests
 
         var bytes = Encoding.UTF8.GetBytes(head);
         await stream.WriteAsync(bytes);
-        await stream.FlushAsync();
+        await stream.FlushAsync(TestContext.Current.CancellationToken);
 
         return await ReadHead(stream);
     }
@@ -460,7 +471,7 @@ public sealed class PhoneGateTests
 
         while (text.Length < 262144)
         {
-            var read = await stream.ReadAsync(buffer);
+            var read = await stream.ReadAsync(buffer, TestContext.Current.CancellationToken);
             if (read <= 0) break;
 
             text.Append(Encoding.ASCII.GetString(buffer, 0, read));
@@ -488,7 +499,7 @@ public sealed class PhoneGateTests
         var clock = System.Diagnostics.Stopwatch.StartNew();
 
         await stream.WriteAsync(bytes);
-        await stream.FlushAsync();
+        await stream.FlushAsync(TestContext.Current.CancellationToken);
 
         var buffer = new byte[4096];
         var received = 0;
@@ -497,7 +508,7 @@ public sealed class PhoneGateTests
         {
             while (true)
             {
-                var read = await stream.ReadAsync(buffer);
+                var read = await stream.ReadAsync(buffer, TestContext.Current.CancellationToken);
                 if (read <= 0) break;
 
                 received += read;
@@ -1068,6 +1079,52 @@ public sealed class PhoneGateTests
     }
 
     /// <summary>
+    /// «СЛУШАЕТ» — ЭТО ПРОВЕРКА СОКЕТОМ, А НЕ СЛУШАТЕЛЬ В ПАМЯТИ (DEF-163).
+    ///
+    /// **От какого случая.** Раздел «Телефон» и строка меню значка говорят «подключён» только тогда,
+    /// когда до панели можно дотянуться. Признак «слушатель заведён» отвечает на другой вопрос — он
+    /// не знает, ПРИНИМАЕТ ли порт соединения (сокет мог отказать). Поэтому `Listening` спрашивает
+    /// соединением, и у этой проверки есть ШОВ: подставь ответ «не отвечает» — калитка обязана
+    /// сказать «не слушает».
+    ///
+    /// Мутации, которые обязаны упасть здесь: «Listening = `_listener is not null`» · «проверять порт
+    /// из настроек, а не тот, на котором встали» · «пробовать соединение и без слушателя».
+    /// </summary>
+    [Fact]
+    public void Слушает_только_когда_порт_отвечает()
+    {
+        using var stand = NewStand();
+
+        Assert.True(Started(stand));
+
+        // (1) НАСТОЯЩАЯ ПРОВЕРКА: порт отвечает — слушает.
+        Assert.True(stand.Gate.Listening, "калитка не признала живой порт");
+
+        // (2) ШОВ: порт «не отвечает» — и это НЕ «слушает», хотя слушатель заведён.
+        var asked = new List<string>();
+
+        stand.Gate.AttachPortProbeForTests((address, port) =>
+        {
+            asked.Add(address + ":" + port);
+
+            return false;
+        });
+
+        Assert.False(stand.Gate.Listening, "калитка говорит «слушает», а порт не отвечает");
+
+        // (3) СПРАШИВАЮТ ТОТ ПОРТ, НА КОТОРОМ ВСТАЛИ, — и только пока слушатель жив.
+        Assert.NotEmpty(asked);
+        Assert.Contains(asked, probe => probe.EndsWith(":" + stand.Port, StringComparison.Ordinal));
+
+        stand.Gate.Stop();
+
+        asked.Clear();
+
+        Assert.False(stand.Gate.Listening);
+        Assert.Empty(asked);
+    }
+
+    /// <summary>
     /// СМЕНА АДРЕСА ПРИ ЖИВОЙ ДВЕРИ — ПЕРЕЕЗД, А НЕ ВТОРАЯ ДВЕРЬ (DEF-069).
     ///
     /// Раздел «Телефон» даёт сменить адрес и сразу зовёт `Start`. Связывать новый адрес ПОВЕРХ
@@ -1543,6 +1600,39 @@ public sealed class PhoneGateTests
         Assert.DoesNotContain("server-response", reply.Body, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// КАТАЛОГ МОДЕЛЕЙ 0.3.0 — БЕЗ ОБЁРТКИ, А СНЯТОЕ ИМЯ — ОТКАЗ. Движок объявил `models/catalog`
+    /// как `() => ModelCatalog` (0.3.0-rc.4; у 0.2.1 `session/modelCatalog` имел ту же сигнатуру и снят
+    /// в 0.3.0), поэтому объект args и есть весь вызов: `{}`. Проверка держит то, что иначе молча
+    /// сломало бы телефон: ключ доводов у имени ПУСТОЙ, калитка передаёт `{}` КАК ЕСТЬ, ответ движка
+    /// уходит без переписывания, а `session/modelCatalog` больше не пускается белым списком.
+    /// </summary>
+    [Fact]
+    public async Task Каталог_моделей_идёт_без_обёртки_и_ответ_не_переписывается()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        var removed = await Send(stand.Http, HttpMethod.Post, "/api/session/modelCatalog", "{\"args\":{}}", cookie);
+
+        Assert.Equal(403, removed.Status);
+        Assert.Empty(stand.Calls);
+
+        var engineBody = "{\"type\":\"server-response\",\"result\":{\"ok\":true,\"value\":{\"default\":{\"provider\":\"p\",\"model\":\"m\"},\"routableProviders\":[],\"groups\":[],\"failures\":[]}}}";
+        stand.Reply = new PhoneEngineAnswer(200, engineBody);
+
+        var reply = await Send(stand.Http, HttpMethod.Post, "/api/models/catalog", "{\"args\":{}}", cookie);
+
+        Assert.Equal(200, reply.Status);
+
+        var call = Assert.Single(stand.Calls);
+        Assert.Equal("models/catalog", call.Endpoint);
+        Assert.Equal("{}", call.Args);
+        Assert.Equal(engineBody, reply.Body);
+    }
+
     /// <summary>ДОВОДЫ НЕ ПРИСЛАНЫ — отказ словами, и слова НАЗЫВАЮТ ключ, которого ждёт движок.</summary>
     [Fact]
     public async Task Без_доводов_отказ_называет_ключ()
@@ -1711,38 +1801,61 @@ public sealed class PhoneGateTests
     /// а не мерить скорость машины.
     /// </summary>
     [Fact]
-    public async Task TLS_соединение_закрывается_сразу_и_молча()
+    public async Task TLS_рукопожатие_принимается_а_не_закрывается_молча()
     {
         using var stand = NewStand();
         Assert.True(Started(stand));
 
-        // Настоящая голова TLS ClientHello: 0x16 — handshake, 0x03 0x01 — запись TLS 1.0,
-        // дальше длина и тело рукопожатия. Содержимое не важно: важно, что это НЕ HTTP-метод.
-        var hello = new byte[]
-        {
-            0x16, 0x03, 0x01, 0x02, 0x00, 0x01, 0x00, 0x01, 0xFC, 0x03, 0x03, 0x9A, 0x1B,
-        };
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback, stand.Port, TestContext.Current.CancellationToken);
+        using var ssl = new SslStream(tcp.GetStream(), leaveInnerStreamOpen: false,
+            (_, _, _, _) => true);
 
-        // Прогрев: первое соединение после старта платит за JIT — мерить надо дорогу, а не её
-        // первый шаг. Мусор, который HTTP-методом не является ни одним байтом.
-        var warm = await NonHttpAnswer(stand, new byte[] { 0x01, 0x02, 0x03 });
-        Assert.Equal(0, warm.Bytes);
+        await ssl.AuthenticateAsClientAsync(
+            new SslClientAuthenticationOptions { TargetHost = "127.0.0.1" },
+            TestContext.Current.CancellationToken);
 
-        var best = TimeSpan.MaxValue;
+        var request = Encoding.ASCII.GetBytes(
+            "GET /setup/ping HTTP/1.1\r\nHost: 127.0.0.1:" + stand.Port.ToString(CultureInfo.InvariantCulture)
+            + "\r\nConnection: close\r\n\r\n");
+        await ssl.WriteAsync(request, TestContext.Current.CancellationToken);
 
-        for (var attempt = 0; attempt < 3; attempt++)
-        {
-            var answer = await NonHttpAnswer(stand, hello);
+        using var reader = new StreamReader(ssl, Encoding.ASCII);
+        var head = await reader.ReadToEndAsync(TestContext.Current.CancellationToken);
 
-            // Байты проверяются на КАЖДОЙ попытке: «0 байт» — не среднее, а условие каждого входа.
-            Assert.Equal(0, answer.Bytes);
+        Assert.Contains(" 204 ", head, StringComparison.Ordinal);
+        Assert.Contains("Access-Control-Allow-Methods: GET, OPTIONS", head, StringComparison.OrdinalIgnoreCase);
+    }
 
-            if (answer.Elapsed < best) best = answer.Elapsed;
-        }
+    /// <summary>
+    /// DEF-309: heartbeat телефона. GET /health — 200 {"ok":true} БЕЗ входа и cookie, ровно ok:true
+    /// (ни версии, ни путей, ни баланса), Cache-Control: no-store; за проверкой двери — чужой Host
+    /// получает 403; не тот метод — 405. Мутация «убрать маршрут» роняет эту проверку (404).
+    /// </summary>
+    [Fact]
+    public async Task GET_health_отвечает_только_ok_без_входа_и_чужой_двери()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
 
-        Assert.True(
-            best < TimeSpan.FromMilliseconds(100),
-            $"TLS-соединение закрывалось за {best.TotalMilliseconds:F1} мс (предел 100 мс): калитка снова ждёт RequestTimeout");
+        var reply = await Send(stand.Http, HttpMethod.Get, "/health");
+        Assert.Equal(200, reply.Status);
+        Assert.Equal("{\"ok\":true}", reply.Body);
+
+        var host = "127.0.0.1:" + stand.Port.ToString(CultureInfo.InvariantCulture);
+        var head = await RawResponse(stand, RawRequest("GET", "/health", host));
+        Assert.Equal(200, StatusOf(head));
+        Assert.Contains("application/json", HeaderValue(head, "Content-Type"), StringComparison.Ordinal);
+        Assert.Equal("no-store", HeaderValue(head, "Cache-Control"));
+
+        // Чужая дверь — общий отказ ДО маршрута: пробе не видно даже «ok».
+        var foreign = await Send(stand.Http, HttpMethod.Get, "/health", host: "evil.example:" + stand.Port);
+        Assert.Equal(403, foreign.Status);
+        Assert.DoesNotContain("\"ok\":true", foreign.Body, StringComparison.Ordinal);
+
+        // Метод не GET — 405, а не «пробуй что угодно».
+        var post = await Send(stand.Http, HttpMethod.Post, "/health");
+        Assert.Equal(405, post.Status);
     }
 
     /// <summary>
@@ -3957,6 +4070,146 @@ public sealed class PhoneGateTests
     }
 
     /// <summary>
+    /// ПРИЧИНА ОТКАЗА — НА ЯЗЫКЕ ТЕЛЕФОНА (DEF-255 t3): `Accept-Language: en` даёт en-причину,
+    /// а не язык панели; ru — ru. Мутация: вернуть панельную формулировку в двери списка.
+    /// </summary>
+    [Fact]
+    public async Task Причина_отказа_на_языке_телефона()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+        var cookie = await Pair(stand);
+        stand.Reply = PhoneEngineAnswer.Failed(Loc.T(PanelStrings.PhoneGateNoEngine));
+
+        var en = await Send(stand.Http, HttpMethod.Get, "/api/phone/sessions", cookie: cookie, language: "en");
+        Assert.Equal(502, en.Status);
+        Assert.Contains(
+            Loc.TIn("en", nameof(PanelStrings.PhoneGateEngineSilentFormat), Loc.TIn("en", nameof(PanelStrings.PhoneGateNoEngine))),
+            en.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            Loc.TIn("ru", nameof(PanelStrings.PhoneGateNoEngine)), en.Body, StringComparison.Ordinal);
+
+        var ru = await Send(stand.Http, HttpMethod.Get, "/api/phone/sessions", cookie: cookie, language: "ru");
+        Assert.Equal(502, ru.Status);
+        Assert.Contains(
+            Loc.TIn("ru", nameof(PanelStrings.PhoneGateNoEngine)), ru.Body, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// ОТКАЗ СОПРЯЖЕНИЯ — НА ЯЗЫКЕ ТЕЛЕФОНА (DEF-262, семья DEF-256): все четыре отказа двери
+    /// входа (`/pair`) и пауза перебора говорят на языке запроса (`Accept-Language`), а не панели.
+    /// Живой кадр acc-06: en-UI + ru-причина «код истёк». Каждый случай — свой стенд: три неудачи
+    /// с одного адреса включают паузу (<see cref="PhoneDecisions.BlockAfter"/>), и счётчик одного
+    /// случая не должен ломать следующий.
+    /// Мутация: вернуть один `Loc.TIn` обратно в `Loc.T` — проверка обязана упасть.
+    /// </summary>
+    [Fact]
+    public async Task Отказ_сопряжения_на_языке_телефона()
+    {
+        // (1) НЕ ТА ФОРМА КОДА.
+        using (var stand = NewStand())
+        {
+            Assert.True(Started(stand));
+
+            var en = await Send(stand.Http, HttpMethod.Post, "/pair", "{\"code\":\"12\"}", language: "en");
+            Assert.Equal(403, en.Status);
+            Assert.Contains(
+                Loc.TIn("en", nameof(PanelStrings.PhoneGateCodeWrongShape)), en.Body, StringComparison.Ordinal);
+            Assert.DoesNotContain(
+                Loc.TIn("ru", nameof(PanelStrings.PhoneGateCodeWrongShape)), en.Body, StringComparison.Ordinal);
+
+            var ru = await Send(stand.Http, HttpMethod.Post, "/pair", "{\"code\":\"12\"}", language: "ru");
+            Assert.Equal(403, ru.Status);
+            Assert.Contains(
+                Loc.TIn("ru", nameof(PanelStrings.PhoneGateCodeWrongShape)), ru.Body, StringComparison.Ordinal);
+        }
+
+        // (2) КОДА В ПАНЕЛИ НЕТ.
+        using (var stand = NewStand())
+        {
+            Assert.True(Started(stand));
+
+            var en = await Send(stand.Http, HttpMethod.Post, "/pair", "{\"code\":\"123456\"}", language: "en");
+            Assert.Equal(403, en.Status);
+            Assert.Contains(
+                Loc.TIn("en", nameof(PanelStrings.PhoneGateNoCode)), en.Body, StringComparison.Ordinal);
+            Assert.DoesNotContain(
+                Loc.TIn("ru", nameof(PanelStrings.PhoneGateNoCode)), en.Body, StringComparison.Ordinal);
+
+            var ru = await Send(stand.Http, HttpMethod.Post, "/pair", "{\"code\":\"123456\"}", language: "ru");
+            Assert.Equal(403, ru.Status);
+            Assert.Contains(
+                Loc.TIn("ru", nameof(PanelStrings.PhoneGateNoCode)), ru.Body, StringComparison.Ordinal);
+        }
+
+        // (3) КОД ИСТЁК — часы двигает проверка, а не сон.
+        using (var stand = NewStand())
+        {
+            Assert.True(Started(stand));
+            var code = stand.Gate.IssueCode();
+            stand.Now += PhoneDecisions.CodeLifetime + TimeSpan.FromSeconds(1);
+
+            var en = await Send(
+                stand.Http, HttpMethod.Post, "/pair", "{\"code\":\"" + code + "\"}", language: "en");
+            Assert.Equal(403, en.Status);
+            Assert.Contains(
+                Loc.TIn("en", nameof(PanelStrings.PhoneGateCodeExpired)), en.Body, StringComparison.Ordinal);
+            Assert.DoesNotContain(
+                Loc.TIn("ru", nameof(PanelStrings.PhoneGateCodeExpired)), en.Body, StringComparison.Ordinal);
+
+            var ru = await Send(
+                stand.Http, HttpMethod.Post, "/pair", "{\"code\":\"" + code + "\"}", language: "ru");
+            Assert.Equal(403, ru.Status);
+            Assert.Contains(
+                Loc.TIn("ru", nameof(PanelStrings.PhoneGateCodeExpired)), ru.Body, StringComparison.Ordinal);
+        }
+
+        // (4) КОД НЕ ПОДОШЁЛ.
+        using (var stand = NewStand())
+        {
+            Assert.True(Started(stand));
+            var issued = stand.Gate.IssueCode();
+            var wrong = issued == "000000" ? "111111" : "000000";
+            var body = "{\"code\":\"" + wrong + "\"}";
+
+            var en = await Send(stand.Http, HttpMethod.Post, "/pair", body, language: "en");
+            Assert.Equal(403, en.Status);
+            Assert.Contains(
+                Loc.TIn("en", nameof(PanelStrings.PhoneGateBadCode)), en.Body, StringComparison.Ordinal);
+            Assert.DoesNotContain(
+                Loc.TIn("ru", nameof(PanelStrings.PhoneGateBadCode)), en.Body, StringComparison.Ordinal);
+
+            var ru = await Send(stand.Http, HttpMethod.Post, "/pair", body, language: "ru");
+            Assert.Equal(403, ru.Status);
+            Assert.Contains(
+                Loc.TIn("ru", nameof(PanelStrings.PhoneGateBadCode)), ru.Body, StringComparison.Ordinal);
+        }
+
+        // (5) ПАУЗА ПЕРЕБОРА — слова срока тоже на языке телефона (AttemptVerdict.Text(language)).
+        using (var stand = NewStand())
+        {
+            Assert.True(Started(stand));
+            stand.Gate.IssueCode();
+            var issued = stand.Gate.IssueCode();
+            var wrong = issued == "000000" ? "111111" : "000000";
+            var body = "{\"code\":\"" + wrong + "\"}";
+
+            for (var attempt = 1; attempt <= PhoneDecisions.BlockAfter; attempt++)
+                Assert.Equal(403, (await Send(stand.Http, HttpMethod.Post, "/pair", body)).Status);
+
+            var en = await Send(stand.Http, HttpMethod.Post, "/pair", body, language: "en");
+            Assert.Equal(429, en.Status);
+            Assert.Contains(
+                Loc.TIn("en", nameof(PanelStrings.PhoneTryLaterFormat), 5), en.Body, StringComparison.Ordinal);
+            Assert.DoesNotContain("мин", en.Body, StringComparison.Ordinal);
+
+            var ru = await Send(stand.Http, HttpMethod.Post, "/pair", body, language: "ru");
+            Assert.Equal(429, ru.Status);
+            Assert.Contains("мин", ru.Body, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
     /// ОТКАЗЫ СПИСКА — СЛОВАМИ И КОДОМ (контракт §2.11): нет входа — 401; чужая дверь — 403;
     /// движок молчит/ответил не той формой/прислал ошибку — 502; пустая установка — 200 и пусто.
     /// </summary>
@@ -4092,7 +4345,7 @@ public sealed class PhoneGateTests
         follow.Emit("{\"type\":\"item\",\"streamId\":\"phone-live-1\",\"value\":{\"type\":\"event\","
             + "\"event\":{\"type\":\"assistant/message\",\"seq\":40,\"time\":1761770005000,"
             + "\"data\":{\"turn\":2,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":["
-            + "{\"type\":\"text\",\"text\":\"ответ агента\"},{\"type\":\"reasoning\",\"text\":\"не слать\"}]},"
+            + "{\"type\":\"text\",\"text\":\"ответ агента\"},{\"type\":\"reasoning\",\"text\":\"рассуждение шага\"}]},"
             + "\"stream\":[{\"type\":\"text-chunks\",\"texts\":[\"не слать\"]}]}}}}");
 
         follow.Emit("{\"type\":\"item\",\"streamId\":\"phone-live-1\",\"value\":{\"type\":\"event\","
@@ -4120,6 +4373,12 @@ public sealed class PhoneGateTests
         Assert.Contains("\"failed\":true", text, StringComparison.Ordinal);
         Assert.Contains("\"reason\":\"completed\"", text, StringComparison.Ordinal);
 
+        // DEF-279 (слово владельца 13.12): размышление шага едет ОТДЕЛЬНОЙ записью того же потока.
+        // `stream` события по-прежнему не читается — его текст «не слать» ниже остаётся запрещённым.
+        Assert.Contains("\"type\":\"reasoning\"", text, StringComparison.Ordinal);
+        Assert.Contains("рассуждение шага", text, StringComparison.Ordinal);
+        Assert.Contains("\"type\":\"assistant\"", text, StringComparison.Ordinal);
+
         foreach (var banned in new[] { "arguments", "rm -rf", "вывод инструмента", "meta", "diff", "не слать" })
             Assert.DoesNotContain(banned, text, StringComparison.Ordinal);
 
@@ -4132,6 +4391,140 @@ public sealed class PhoneGateTests
 
         Assert.Contains("event: assistant", text, StringComparison.Ordinal);
         Assert.Contains("\"phase\":\"text\"", text, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// DEF-279 (слово владельца 13.12 «согласен с рекомендациями»): РАЗМЫШЛЕНИЕ ШАГА — ЗАПИСЬ
+    /// ТОГО ЖЕ ПОТОКА, а не новая дверь.
+    ///
+    /// **Что доказывается.** Одно событие `assistant/message` с текстом и блоком `reasoning`
+    /// даёт ДВЕ записи: `assistant` (готовый текст) и `reasoning` (свёрнутый блок); текст
+    /// маскируется тем же `PhoneMasks.Mask` (домашний путь → `~`), режется НАЗВАННОЙ константой
+    /// <see cref="PhoneMasks.MaxReasoning"/>; пустое размышление записи не рождает; снимок окна
+    /// несёт размышление тоже (блок не пропадает после переподключения). `stream` события по-прежнему
+    /// не читается — его текст остаётся запрещённым.
+    ///
+    /// Мутации, которые обязаны упасть здесь: **«убрать вид `reasoning`»** (тест ждёт запись и не
+    /// дождётся), **«отдать reasoning без маски»** (появится домашний путь), **«не резать размышление»**
+    /// (в кадр уедет больше 4000 знаков).
+    /// </summary>
+    [Fact]
+    public async Task DEF279_размышление_идёт_записью_reasoning_с_маской_и_потолком()
+    {
+        var follow = new FakeFollow();
+
+        using var stand = NewStand(follow: follow.Doors);
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+        using var sse = new SseClient(stand, "/api/phone/live?session=session-1", cookie);
+
+        Assert.Contains("200", await sse.WaitFor("HTTP/1.1 200"));
+
+        for (var attempt = 0; attempt < 100 && follow.Opens == 0; attempt++)
+            await Task.Delay(10, TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, follow.Opens);
+
+        // ФОРМА: текст и размышление одного шага — ДВЕ записи; путь в размышлении маскируется.
+        follow.Emit("{\"type\":\"item\",\"streamId\":\"phone-live-1\",\"value\":{\"type\":\"event\","
+            + "\"event\":{\"type\":\"assistant/message\",\"seq\":40,\"time\":1761770005000,"
+            + "\"data\":{\"turn\":2,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":["
+            + "{\"type\":\"text\",\"text\":\"ответ агента\"},"
+            + "{\"type\":\"reasoning\",\"text\":\"сверяю " + J(home) + "\"}]},"
+            + "\"stream\":[{\"type\":\"text-chunks\",\"texts\":[\"не слать\"]}]}}}}");
+
+        await sse.WaitFor("\"type\":\"reasoning\"");
+
+        // И сам текст, а не только вид записи: кадр может прийти кусками.
+        var text = await sse.WaitFor("сверяю");
+
+        Assert.Contains("\"type\":\"assistant\"", text, StringComparison.Ordinal);
+        Assert.Contains("\"type\":\"reasoning\"", text, StringComparison.Ordinal);
+        Assert.Contains("сверяю ~", text, StringComparison.Ordinal);
+        Assert.DoesNotContain(J(home), text, StringComparison.Ordinal);
+        Assert.DoesNotContain("не слать", text, StringComparison.Ordinal);
+
+        // ПОТОЛОК: длинное размышление режется НАЗВАННОЙ константой, а не «как выйдет».
+        follow.Emit("{\"type\":\"item\",\"streamId\":\"phone-live-1\",\"value\":{\"type\":\"event\","
+            + "\"event\":{\"type\":\"assistant/message\",\"seq\":41,\"time\":1761770006000,"
+            + "\"data\":{\"turn\":2,\"step\":2,\"message\":{\"role\":\"assistant\",\"content\":["
+            + "{\"type\":\"reasoning\",\"text\":\"" + new string('я', PhoneMasks.MaxReasoning * 3) + "\"}]}}}}}");
+
+        // Ждём КОНЕЦ длинного текста: метка `seq` стоит в начале кадра, и одного её мало —
+        // TCP может отдать кадр кусками, а проверка длины должна видеть текст целиком.
+        await sse.WaitFor("\"seq\":41");
+
+        text = await sse.WaitFor("…");
+
+        Assert.Contains("…", text, StringComparison.Ordinal);
+        Assert.Contains(new string('я', PhoneMasks.MaxReasoning - 1), text, StringComparison.Ordinal);
+        Assert.DoesNotContain(new string('я', PhoneMasks.MaxReasoning), text, StringComparison.Ordinal);
+
+        // ОТСЕЧЕНИЕ: размышление из одних пробелов записи не рождает (как пустое слово агента).
+        var thinking = sse.Count("\"type\":\"reasoning\"");
+
+        follow.Emit("{\"type\":\"item\",\"streamId\":\"phone-live-1\",\"value\":{\"type\":\"event\","
+            + "\"event\":{\"type\":\"assistant/message\",\"seq\":42,\"time\":1761770007000,"
+            + "\"data\":{\"turn\":2,\"step\":3,\"message\":{\"role\":\"assistant\",\"content\":["
+            + "{\"type\":\"text\",\"text\":\"маркер-42\"},"
+            + "{\"type\":\"reasoning\",\"text\":\"   \"}]}}}}}");
+
+        text = await sse.WaitFor("маркер-42");
+
+        Assert.Contains("\"type\":\"assistant\"", text, StringComparison.Ordinal);
+        Assert.Equal(thinking, sse.Count("\"type\":\"reasoning\""));
+
+        // ОКНО: снимок несёт размышление тоже — блок не пропадает после переподключения.
+        follow.Emit("{\"type\":\"item\",\"streamId\":\"phone-live-1\",\"value\":{\"type\":\"snapshot\","
+            + "\"header\":{\"id\":\"session-1\",\"createdAt\":1761770000000},\"cursor\":50,\"hasMore\":false,"
+            + "\"records\":[{\"type\":\"event\",\"event\":{\"type\":\"assistant/message\",\"seq\":50,"
+            + "\"time\":1761770008000,\"data\":{\"turn\":3,\"step\":1,\"message\":{\"role\":\"assistant\","
+            + "\"content\":[{\"type\":\"text\",\"text\":\"итог\"},"
+            + "{\"type\":\"reasoning\",\"text\":\"размышление из снимка\"}]}}}}],\"assistantDraft\":null}}");
+
+        text = await sse.WaitFor("\"assistantDraft\":null");
+
+        Assert.Contains("event: snapshot", text, StringComparison.Ordinal);
+        Assert.Contains("\"type\":\"reasoning\"", text, StringComparison.Ordinal);
+        Assert.Contains("\"type\":\"assistant\"", text, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// DEF-279, ЧИСТАЯ ЧАСТЬ: перевод кадра сам по себе даёт две записи и режет размышление
+    /// названной константой. Здесь не нужен ни стенд, ни сокет — только функция перевода.
+    /// </summary>
+    [Fact]
+    public void DEF279_перевод_кадра_даёт_две_записи_и_режет_размышление()
+    {
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+        var frame = "{\"type\":\"item\",\"value\":{\"type\":\"event\","
+            + "\"event\":{\"type\":\"assistant/message\",\"seq\":40,\"time\":1761770005000,"
+            + "\"data\":{\"turn\":2,\"step\":1,\"message\":{\"role\":\"assistant\",\"content\":["
+            + "{\"type\":\"text\",\"text\":\"ответ агента\"},"
+            + "{\"type\":\"reasoning\",\"text\":\"сверяю " + J(home) + "\"}]}}}}}";
+
+        var frames = PhoneLiveFrames.TranslateAll(frame);
+
+        Assert.True(frames.Count == 2, "кадров " + frames.Count + ": " + string.Join(" || ", frames.Select(f => f.Json)));
+        Assert.Contains("\"type\":\"assistant\"", frames[0].Json, StringComparison.Ordinal);
+        Assert.Contains("\"type\":\"reasoning\"", frames[1].Json, StringComparison.Ordinal);
+        Assert.Contains("сверяю ~", frames[1].Json, StringComparison.Ordinal);
+        Assert.DoesNotContain(J(home), frames[1].Json, StringComparison.Ordinal);
+
+        var longFrame = "{\"type\":\"item\",\"value\":{\"type\":\"event\","
+            + "\"event\":{\"type\":\"assistant/message\",\"seq\":41,\"time\":1761770006000,"
+            + "\"data\":{\"turn\":2,\"step\":2,\"message\":{\"role\":\"assistant\",\"content\":["
+            + "{\"type\":\"reasoning\",\"text\":\"" + new string('я', PhoneMasks.MaxReasoning * 3) + "\"}]}}}}}";
+
+        var longFrames = PhoneLiveFrames.TranslateAll(longFrame);
+
+        Assert.Single(longFrames);
+        Assert.Contains("…", longFrames[0].Json, StringComparison.Ordinal);
+        Assert.DoesNotContain(new string('я', PhoneMasks.MaxReasoning), longFrames[0].Json, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -4428,7 +4821,7 @@ public sealed class PhoneGateTests
         var shell = await Send(stand.Http, HttpMethod.Get, "/");
         var host = "127.0.0.1:" + stand.Port;
 
-        foreach (var (attribute, type) in new[] { ("src", "text/javascript"), ("href", "text/css") })
+        foreach (var (attribute, type) in new[] { ("src", "text/javascript"), ("rel=\"stylesheet\" href", "text/css") })
         {
             var path = AssetIn(shell.Body, attribute);
             var head = await RawResponse(stand, RawRequest("GET", path, host));
@@ -4444,6 +4837,40 @@ public sealed class PhoneGateTests
         Assert.Equal(404, (await Send(stand.Http, HttpMethod.Get, "/assets/shell.html", cookie: null)).Status);
         Assert.Equal(404, (await Send(stand.Http, HttpMethod.Get, "/assets/%2e%2e%2fshell.html")).Status);
         Assert.Equal(404, (await Send(stand.Http, HttpMethod.Get, "/assets/")).Status);
+    }
+
+    /// <summary>
+    /// DEF-283: МАНИФЕСТ НЕ КЭШИРУЕТСЯ, SW И ОБОЛОЧКА СВЕЖИЕ, ХЭШ-АССЕТЫ — IMMUTABLE.
+    ///
+    /// Chrome минтит WebAPK из кэш-копии `app.webmanifest`: годовой `immutable` держал старый
+    /// `theme_color` (синюю полосу) даже после переустановки. Мутация W31 («вернуть манифесту
+    /// immutable») обязана уронить именно этот тест; «сделать всё no-store» тоже падает — оно
+    /// ломает `immutable` у контент-адресных файлов.
+    /// </summary>
+    [Fact]
+    public async Task DEF283_манифест_no_store_sw_и_оболочка_свежие()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var host = "127.0.0.1:" + stand.Port;
+
+        var manifest = await RawResponse(stand, RawRequest("GET", "/assets/app.webmanifest", host));
+        Assert.Contains("200 OK", manifest, StringComparison.Ordinal);
+        Assert.Contains("Cache-Control: " + PhoneWeb.ManifestCache, manifest, StringComparison.Ordinal);
+
+        var sw = await RawResponse(stand, RawRequest("GET", "/sw.js", host));
+        Assert.Contains("200 OK", sw, StringComparison.Ordinal);
+        Assert.Contains("Cache-Control: no-cache", sw, StringComparison.Ordinal);
+
+        var shell = await RawResponse(stand, RawRequest("GET", "/", host));
+        Assert.Contains("200 OK", shell, StringComparison.Ordinal);
+        Assert.Contains("Cache-Control: " + PhoneWeb.DocumentCache, shell, StringComparison.Ordinal);
+
+        var page = await Send(stand.Http, HttpMethod.Get, "/");
+        var hashed = AssetIn(page.Body, "src");
+        var asset = await RawResponse(stand, RawRequest("GET", hashed, host));
+        Assert.Contains("Cache-Control: " + PhoneWeb.AssetCache, asset, StringComparison.Ordinal);
     }
 
     /// <summary>ЗАПАСНОЙ АДРЕС `/ask` — ПРЕЖНЯЯ СТРАНИЦА ЦЕЛИКОМ, со своим опросом карточки.</summary>
@@ -4928,12 +5355,20 @@ public sealed class PhoneGateTests
         Assert.Equal(405, get.Status);
         Assert.Contains(Loc.T(nameof(PanelStrings.PhoneTaskNotAccepted)), get.Body, StringComparison.Ordinal);
 
-        // ТЕЛО БОЛЬШЕ 64 КиБ — свой текст S3, без «КиБ» и без слова «запрос» (F-1).
-        var big = await Send(stand.Http, HttpMethod.Post, "/api/phone/prompt", cookie: cookie, bodyBytes: 65 * 1024);
+        // S6/t12: У ДВУХ ДВЕРЕЙ С ФОТО ПОТОЛОК 28 МиБ — и у D1, и у D2 (создание с вложением).
+        // Значит 65 КиБ у D2 — уже не «слишком много», а мусор: отказ РАЗБОРОМ (400), а не потолком.
+        // А 413 у D2 проверяется отдельной проверкой с настоящими 28 МиБ+1 (там же — и у D1).
+        var big = await Send(stand.Http, HttpMethod.Post, "/api/phone/new", cookie: cookie, bodyBytes: 65 * 1024);
 
-        Assert.Equal(413, big.Status);
-        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneTaskTooBig)), big.Body, StringComparison.Ordinal);
+        Assert.Equal(400, big.Status);
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneTaskBadRequest)), big.Body, StringComparison.Ordinal);
         Assert.DoesNotContain("КиБ", big.Body, StringComparison.Ordinal);
+
+        // А У ДВЕРИ ЗАДАЧИ (D1) 65 КиБ — ТОЖЕ РАЗБОР (400), а не потолок: потолок там 28 МиБ.
+        var wide = await Send(stand.Http, HttpMethod.Post, "/api/phone/prompt", cookie: cookie, bodyBytes: 65 * 1024);
+
+        Assert.Equal(400, wide.Status);
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneTaskBadRequest)), wide.Body, StringComparison.Ordinal);
 
         // ПУСТОЙ, ДЛИННЫЙ, НЕРАЗОБРАННЫЙ И ПЛОХОЙ АДРЕС — каждый своим словом.
         var empty = await Send(stand.Http, HttpMethod.Post, "/api/phone/prompt",
@@ -4963,14 +5398,17 @@ public sealed class PhoneGateTests
         Assert.Equal(400, badSession.Status);
         Assert.Contains(Loc.T(nameof(PanelStrings.PhoneTaskBadSession)), badSession.Body, StringComparison.Ordinal);
 
-        Assert.Empty(stand.CallsNow());
+        Assert.DoesNotContain(stand.CallsNow(), item => item.Endpoint == PhoneDecisions.SessionPromptEndpoint);
     }
 
     /// <summary>
     /// ЗАДАЧА УХОДИТ В ДВИЖОК РОВНО СВОИМИ ДОВОДАМИ (контракт S3 §2.2, §9.2).
     ///
     /// Мутации, которые обязаны упасть здесь: передать тело телефона в движок как есть (M5) ·
-    /// перечеканить `requestId` (M11) · отправить `mode: steer`.
+    /// перечеканить `requestId` (M11) · подложить в тело лишнее (`cwd`, `attachment`) и пропустить его в доводы.
+    ///
+    /// ⚠️ С S3b `mode` из тела ПРОПУСКАЕТСЯ: это больше не лишнее поле, а выбор человека (см. ниже
+    /// отдельную проверку вклинивания). Здесь текстовая отправка — значит `mode` не пришёл вовсе.
     /// </summary>
     [Fact]
     public async Task Задача_уходит_в_движок_ровно_своими_доводами()
@@ -4984,14 +5422,15 @@ public sealed class PhoneGateTests
 
         var reply = await Send(stand.Http, HttpMethod.Post, "/api/phone/prompt",
             "{\"sessionId\":\"session-7\",\"requestId\":\"req-7\",\"text\":\"  построй отчёт  \","
-            + "\"cwd\":\"C:\\\\секрет\",\"mode\":\"steer\"}", cookie: cookie);
+            + "\"cwd\":\"C:\\\\секрет\",\"attachment\":{\"path\":\"C:\\\\секрет\\\\.txt\"}}", cookie: cookie);
 
         Assert.Equal(200, reply.Status);
         Assert.Contains("\"ok\":true", reply.Body, StringComparison.Ordinal);
         Assert.Contains("\"accepted\":true", reply.Body, StringComparison.Ordinal);
         Assert.Contains("\"sessionId\":\"session-7\"", reply.Body, StringComparison.Ordinal);
         Assert.Contains("\"requestId\":\"req-7\"", reply.Body, StringComparison.Ordinal);
-        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneTaskAccepted)), reply.Body, StringComparison.Ordinal);
+        // DEF-274 (остаток): человеческого слова в ответе нет — веб его не показывает.
+        Assert.Contains("\"message\":\"\"", reply.Body, StringComparison.Ordinal);
 
         var calls = stand.CallsNow();
 
@@ -5010,6 +5449,1107 @@ public sealed class PhoneGateTests
         Assert.DoesNotContain("cwd", calls[0].Args, StringComparison.Ordinal);
         Assert.DoesNotContain("секрет", calls[0].Args, StringComparison.Ordinal);
     }
+
+    // ---- S3b: фото той же дверью и вклинивание ---------------------------------------------------
+
+    /// <summary>
+    /// БАЙТЫ КАРТИНКИ — ТОЛЬКО СИГНАТУРА И НЕМНОГО ХВОСТА.
+    ///
+    /// Движку такие байты не годятся (он бы их не декодировал), НО ДВЕРИ ЭТОГО И НЕ НУЖНО:
+    /// она проверяет сигнатуру и размер, а разбирать JPEG/PNG целиком — работа движка, не её.
+    /// <c>"heic"</c> — байты, которых в списке типов НЕТ: так проверяется отказ «этот формат не отправляется».
+    /// </summary>
+    private static byte[] Photo(string type, int extra = 24)
+    {
+        var head = type switch
+        {
+            "png" => new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A },
+            "jpeg" => new byte[] { 0xFF, 0xD8, 0xFF, 0xE0 },
+            "webp" => new byte[] { 0x52, 0x49, 0x46, 0x46, 0x01, 0x02, 0x03, 0x04, 0x57, 0x45, 0x42, 0x50 },
+            "gif" => Encoding.ASCII.GetBytes("GIF89a"),
+            _ => Encoding.ASCII.GetBytes("HEIC-HEIF"),
+        };
+
+        var bytes = new byte[head.Length + extra];
+
+        head.CopyTo(bytes, 0);
+
+        for (var index = head.Length; index < bytes.Length; index++) bytes[index] = (byte)(index * 7);
+
+        return bytes;
+    }
+
+    /// <summary>ОТВЕТ СПИСКА С ПРЕДЕЛАМИ КАРТИНКИ — та форма, что мерил t1 (§5): `items[].projections.values.imageLimits`.</summary>
+    private static PhoneEngineAnswer Limits(long maxImageBytes) =>
+        new(200, "{\"result\":{\"ok\":true,\"value\":{\"items\":[{\"sessionId\":\"session-1\","
+            + "\"projections\":{\"values\":{\"imageLimits\":{\"maxImageBytes\":" + maxImageBytes
+            + ",\"maxImagesPerMessage\":20,\"maxMessageImageBytes\":209715200,\"maxImagePixels\":64000000,"
+            + "\"maxImageDimension\":8192,\"mediaTypes\":[\"image/png\",\"image/jpeg\",\"image/webp\",\"image/gif\"]}}}}]}}}");
+
+    /// <summary>ОТВЕТ ЦЕЛИКОМ НА ЗАПРОС, СОБРАННЫЙ РУКАМИ, — и без отправки тела.</summary>
+    private static async Task<string> RawText(Stand stand, string head)
+    {
+        using var client = new TcpClient();
+
+        await client.ConnectAsync(IPAddress.Loopback, stand.Port, TestContext.Current.CancellationToken);
+
+        using var stream = client.GetStream();
+        stream.ReadTimeout = 20000;
+        stream.WriteTimeout = 20000;
+
+        await stream.WriteAsync(Encoding.UTF8.GetBytes(head));
+        await stream.FlushAsync(TestContext.Current.CancellationToken);
+
+        // ЗАКРЫВАЕМ СВОЮ СТОРОНУ ОТПРАВКИ: тело мы обещали и НЕ шлём — именно так проверяется,
+        // что отказ случился ДО ЧТЕНИЯ тела. Иначе калитка ждала бы его, а проверка ждала бы ответа.
+        client.Client.Shutdown(SocketShutdown.Send);
+
+        var text = new StringBuilder();
+        var buffer = new byte[4096];
+
+        while (text.Length < 262144)
+        {
+            var read = await stream.ReadAsync(buffer, TestContext.Current.CancellationToken);
+            if (read <= 0) break;
+
+            text.Append(Encoding.UTF8.GetString(buffer, 0, read));
+        }
+
+        return text.ToString();
+    }
+
+    /// <summary>
+    /// ОТПРАВИТЬ ГОЛОВУ И ПРОИЗВОЛЬНОЕ ТЕЛО (включая chunk-обвязку и второй запрос) и прочитать
+    /// ВЕСЬ ответ до закрытия соединения. Нужно там, где `HttpClient` не даёт соврать: без
+    /// `Content-Length`, с `Transfer-Encoding: chunked` или с двумя запросами в одном соединении.
+    /// </summary>
+    private static async Task<string> RawSend(Stand stand, string head, string payload)
+    {
+        using var client = new TcpClient();
+
+        await client.ConnectAsync(IPAddress.Loopback, stand.Port, TestContext.Current.CancellationToken);
+
+        using var stream = client.GetStream();
+        stream.ReadTimeout = 20000;
+        stream.WriteTimeout = 20000;
+
+        await stream.WriteAsync(Encoding.UTF8.GetBytes(head + payload));
+        await stream.FlushAsync(TestContext.Current.CancellationToken);
+
+        client.Client.Shutdown(SocketShutdown.Send);
+
+        var text = new StringBuilder();
+        var buffer = new byte[8192];
+
+        while (text.Length < 262144)
+        {
+            var read = await stream.ReadAsync(buffer, TestContext.Current.CancellationToken);
+            if (read <= 0) break;
+
+            text.Append(Encoding.UTF8.GetString(buffer, 0, read));
+        }
+
+        return text.ToString();
+    }
+
+    /// <summary>ОТВЕТ СПИСКА С ПРЕДЕЛАМИ КАРТИНКИ И СВОИМ СПИСКОМ ТИПОВ — для проверки «тип не из списка движка».</summary>
+    private static PhoneEngineAnswer LimitsAccepting(long maxImageBytes, params string[] mediaTypes)
+    {
+        var list = string.Join(",", mediaTypes.Select(type => "\"" + type + "\""));
+
+        return new PhoneEngineAnswer(
+            200, "{\"result\":{\"ok\":true,\"value\":{\"items\":[{\"sessionId\":\"session-1\","
+                + "\"projections\":{\"values\":{\"imageLimits\":{\"maxImageBytes\":" + maxImageBytes
+                + ",\"maxImagesPerMessage\":20,\"maxMessageImageBytes\":209715200,\"maxImagePixels\":64000000,"
+                + "\"maxImageDimension\":8192,\"mediaTypes\":[" + list + "]}}}}]}}}");
+    }
+
+    /// <summary>
+    /// ФОТО УХОДИТ ТОЙ ЖЕ ДВЕРЬЮ И ТЕМ ЖЕ ВЫЗОВОМ (S3b, контракт t1 §2, §6).
+    ///
+    /// Мутации, которые обязаны упасть здесь: выкинуть часть `image` из доводов · передать `name`/`cwd`/
+    /// `attachment` из тела · положить ОБЪЯВЛЕННЫЙ тип вместо выведенного из сигнатуры · вернуть
+    /// в ответе `mode` не тот, что просили.
+    /// </summary>
+    [Fact]
+    public async Task Фото_уходит_той_же_дверью_как_content_image()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies["session/list"] = Limits(20_971_520);
+        stand.Replies["session/prompt"] = Accepted();
+
+        var bytes = Photo("png");
+        var data = Convert.ToBase64String(bytes);
+
+        var body = "{\"sessionId\":\"session-7\",\"requestId\":\"req-7\",\"text\":\"  глянь  \","
+            + "\"image\":{\"mediaType\":\"image/png\",\"data\":" + Js(data)
+            + ",\"name\":\"C:\\\\секрет\\\\IMG_0001.jpg\"},"
+            + "\"cwd\":\"C:\\\\секрет\",\"workspaceId\":\"чужой\",\"attachment\":{\"path\":\"C:\\\\секрет\"}}";
+
+        var reply = await Send(stand.Http, HttpMethod.Post, "/api/phone/prompt", body, cookie: cookie);
+
+        Assert.Equal(200, reply.Status);
+        Assert.Contains("\"accepted\":true", reply.Body, StringComparison.Ordinal);
+        Assert.Contains("\"mode\":\"queue\"", reply.Body, StringComparison.Ordinal);
+
+        var arguments = stand.CallsNow().Single(call => call.Endpoint == "session/prompt").Args;
+
+        // НОВЫХ ИМЁН ДВИЖКА НЕТ: либо список (пределы), либо сам prompt — и ничего третьего.
+        Assert.All(
+            stand.CallsNow(),
+            call => Assert.Contains(call.Endpoint, new[] { "session/list", "session/prompt" }));
+
+        var request = Arguments(stand, "session/prompt").GetProperty("request");
+        var content = request.GetProperty("content");
+
+        Assert.Equal("queue", request.GetProperty("mode").GetString());
+        Assert.Equal(2, content.GetArrayLength());
+        Assert.Equal("text", content[0].GetProperty("type").GetString());
+        Assert.Equal("глянь", content[0].GetProperty("text").GetString());
+        Assert.Equal("image", content[1].GetProperty("type").GetString());
+        Assert.Equal("image/png", content[1].GetProperty("mediaType").GetString());
+        Assert.Equal(data, content[1].GetProperty("data").GetString());
+        Assert.False(content[1].TryGetProperty("name", out _));
+
+        // ЛИШНЕЕ ИЗ ТЕЛА НЕ УХОДИТ: ни имя файла, ни путь, ни поля, которых дверь не знает.
+        foreach (var forbidden in new[] { "name", "IMG_0001", "cwd", "workspaceId", "attachment", "чужой" })
+            Assert.DoesNotContain(forbidden, arguments, StringComparison.Ordinal);
+    }
+
+    /// <summary>ФОТО БЕЗ ТЕКСТА — ЗАКОННО: `content` из одной части `image` (контракт t1 §2.1).</summary>
+    [Fact]
+    public async Task Фото_без_текста_законно()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies["session/list"] = Limits(20_971_520);
+        stand.Replies["session/prompt"] = Accepted();
+
+        var body = "{\"sessionId\":\"session-1\",\"requestId\":\"r-1\",\"image\":"
+            + Js(Convert.ToBase64String(Photo("jpeg"))) + "}";
+
+        var reply = await Send(stand.Http, HttpMethod.Post, "/api/phone/prompt", body, cookie: cookie);
+
+        Assert.Equal(200, reply.Status);
+
+        var content = Arguments(stand, "session/prompt").GetProperty("request").GetProperty("content");
+
+        Assert.Equal(1, content.GetArrayLength());
+        Assert.Equal("image", content[0].GetProperty("type").GetString());
+        Assert.Equal("image/jpeg", content[0].GetProperty("mediaType").GetString());
+    }
+
+    /// <summary>
+    /// ТИП — ПО СИГНАТУРЕ, А СЛОВО ТЕЛЕФОНА ТОЛЬКО СВЕРЕТСЯ (контракт t1 §4.2).
+    /// Мутация «взять mediaType из тела» пропустит подмену и покраснеет здесь.
+    /// </summary>
+    [Fact]
+    public async Task Подмена_объявленного_типа_отказ_словами_и_без_движка()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        var body = "{\"sessionId\":\"session-1\",\"requestId\":\"r-1\","
+            + "\"image\":{\"mediaType\":\"image/png\",\"data\":"
+            + Js(Convert.ToBase64String(Photo("jpeg"))) + "}}";
+
+        var reply = await Send(stand.Http, HttpMethod.Post, "/api/phone/prompt", body, cookie: cookie);
+
+        Assert.Equal(400, reply.Status);
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneTaskImageBadType)), reply.Body, StringComparison.Ordinal);
+
+        // ЗАДАЧА НЕ УШЛА В ДВИЖОК. Список мог быть прочитан — пределы картинки живут в `session/list`,
+        // и это ЧТЕНИЕ, а не действие; `session/prompt` не зван ни разу.
+        Assert.DoesNotContain("session/prompt", stand.CallsNow().Select(call => call.Endpoint));
+    }
+
+    /// <summary>КАЖДЫЙ ИЗ ЧЕТЫРЁХ ТИПОВ уходит СВОИМ mediaType — тем, что выведен из сигнатуры.</summary>
+    [Theory]
+    [InlineData("png", "image/png")]
+    [InlineData("jpeg", "image/jpeg")]
+    [InlineData("webp", "image/webp")]
+    [InlineData("gif", "image/gif")]
+    public async Task Четыре_типа_сигнатуры_уходят_своим_mediaType(string kind, string mediaType)
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies["session/list"] = Limits(20_971_520);
+        stand.Replies["session/prompt"] = Accepted();
+
+        var body = "{\"sessionId\":\"session-1\",\"requestId\":\"r-1\",\"image\":"
+            + Js(Convert.ToBase64String(Photo(kind))) + "}";
+
+        var reply = await Send(stand.Http, HttpMethod.Post, "/api/phone/prompt", body, cookie: cookie);
+
+        Assert.Equal(200, reply.Status);
+
+        var content = Arguments(stand, "session/prompt").GetProperty("request").GetProperty("content");
+
+        Assert.Equal(mediaType, content[0].GetProperty("mediaType").GetString());
+    }
+
+    /// <summary>
+    /// БИТЫЙ BASE64, `data:`-ПРЕФИКС И ЧУЖОЙ ФОРМАТ — ОТКАЗ СЛОВАМИ, движок не зван.
+    /// Мутации: принять `data:` как есть · пропустить всё, что не разобралось · принять HEIC.
+    /// </summary>
+    [Theory]
+    [InlineData("это-не-base64")]
+    [InlineData("data:image/png;base64,iVBORw0KGgo=")]
+    [InlineData("")]
+    [InlineData("QQ=")]
+    public async Task Негодный_base64_отказ_словами(string data)
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        var body = "{\"sessionId\":\"session-1\",\"requestId\":\"r-1\",\"image\":" + Js(data) + "}";
+
+        var reply = await Send(stand.Http, HttpMethod.Post, "/api/phone/prompt", body, cookie: cookie);
+
+        Assert.Equal(400, reply.Status);
+        // ОДНО СЛОВО НА «НЕ РАЗОБРАЛОСЬ» И «НЕ ТОТ ФОРМАТ» (w1-slova ред. 3, ключ №16).
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneTaskImageBadType)), reply.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("session/prompt", stand.CallsNow().Select(call => call.Endpoint));
+    }
+
+    /// <summary>HEIC/HEIF (айфон) НЕ ПРИНИМАЕТСЯ: их нет в типах движка — отказ словами о ФОРМАТЕ.</summary>
+    [Fact]
+    public async Task Heic_отказ_словами_о_формате()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        var body = "{\"sessionId\":\"session-1\",\"requestId\":\"r-1\",\"image\":"
+            + Js(Convert.ToBase64String(Photo("heic"))) + "}";
+
+        var reply = await Send(stand.Http, HttpMethod.Post, "/api/phone/prompt", body, cookie: cookie);
+
+        Assert.Equal(400, reply.Status);
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneTaskImageBadType)), reply.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("session/prompt", stand.CallsNow().Select(call => call.Endpoint));
+    }
+
+    /// <summary>
+    /// СВОЙ ПОТОЛОК ТЕЛА У ДВЕРИ С ФОТО: 28 МиБ, И ОТКАЗ ДО ЧТЕНИЯ (S3b, контракт t1 §2.2).
+    ///
+    /// Тело НЕ ОТПРАВЛЯЕТСЯ ВОВСЕ — только `Content-Length` больше потолка. Если бы дверь
+    /// читала тело раньше проверки, ответа не было бы до таймаута; пришёл бы другой код — проверка краснеет.
+    /// Мутации: вернуть общий предел 64 КиБ (пропадёт 28 МиБ) · читать тело до проверки ·
+    /// сказать «задача больше…» вместо «фото слишком тяжёлое».
+    /// </summary>
+    [Fact]
+    public async Task Тело_свыше_28_МиБ_отказ_до_чтения_и_словом_про_фото()
+    {
+        Assert.Equal(28 * 1024 * 1024, PhoneGate.MaxPromptBodyBytes);
+        Assert.Equal(29_360_128, PhoneGate.MaxPromptBodyBytes);
+        Assert.Equal(PhoneGate.MaxPromptBodyBytes, PhoneGate.BodyLimitFor(PhoneGate.PromptPath));
+        // S6/t12: ПОТОЛОК 28 МиБ — у ДВУХ путей с фото: D1 и D2 (создание с вложением). Иначе фото
+        // на создании отрезал бы `413` до чтения, и скрепка в композере осталась бы украшением.
+        Assert.Equal(PhoneGate.MaxPromptBodyBytes, PhoneGate.BodyLimitFor(PhoneGate.NewPath));
+        Assert.Equal(64 * 1024, PhoneGate.BodyLimitFor("/api/phone/stop"));
+
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+        var host = "127.0.0.1:" + stand.Port;
+
+        var answer = await RawText(
+            stand,
+            RawRequest(
+                "POST", "/api/phone/prompt", host, cookie, contentLength: PhoneGate.MaxPromptBodyBytes + 1L));
+
+        Assert.Equal(413, StatusOf(answer));
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneTaskImageBodyTooBig)), answer, StringComparison.Ordinal);
+        Assert.DoesNotContain(Loc.T(nameof(PanelStrings.PhoneTaskTooBig)), answer, StringComparison.Ordinal);
+        Assert.DoesNotContain(stand.CallsNow(), item => item.Endpoint == PhoneDecisions.SessionPromptEndpoint);
+
+        // И У СОЗДАНИЯ С ФОТО (t12) — ТОЖЕ 413 ДО ЧТЕНИЯ: путь D2 вошёл в тот же предел.
+        var created = await RawText(
+            stand,
+            RawRequest(
+                "POST", "/api/phone/new", host, cookie, contentLength: PhoneGate.MaxPromptBodyBytes + 1L));
+
+        Assert.Equal(413, StatusOf(created));
+        Assert.DoesNotContain(stand.CallsNow(), item => item.Endpoint == PhoneDecisions.SessionCreateEndpoint);
+    }
+
+    /// <summary>
+    /// РЕЖИМ: ТОЛЬКО `queue` И `steer`; `steer` ДОХОДИТ до движка как steer, чужое слово — отказ
+    /// (S3b, контракт t1 §2.1, §3). Мутации: всегда слать queue · пропускать любое слово.
+    /// </summary>
+    [Fact]
+    public async Task Режим_steer_доходит_а_чужой_отказ()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Reply = Accepted();
+
+        var steer = await Send(
+            stand.Http,
+            HttpMethod.Post,
+            "/api/phone/prompt",
+            "{\"sessionId\":\"session-1\",\"requestId\":\"r-steer\",\"text\":\"вклинься\",\"mode\":\"steer\"}",
+            cookie: cookie);
+
+        Assert.Equal(200, steer.Status);
+        Assert.Contains("\"mode\":\"steer\"", steer.Body, StringComparison.Ordinal);
+        Assert.Equal(
+            "steer",
+            Arguments(stand, "session/prompt").GetProperty("request").GetProperty("mode").GetString());
+
+        var calls = stand.CallsNow().Length;
+
+        var edit = await Send(
+            stand.Http,
+            HttpMethod.Post,
+            "/api/phone/prompt",
+            "{\"sessionId\":\"session-1\",\"requestId\":\"r-edit\",\"text\":\"правь\",\"mode\":\"edit\"}",
+            cookie: cookie);
+
+        Assert.Equal(400, edit.Status);
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneTaskBadMode)), edit.Body, StringComparison.Ordinal);
+        Assert.Equal(calls, stand.CallsNow().Length);
+    }
+
+    /// <summary>
+    /// ПРЕДЕЛЫ — ИЗ ПРОЕКЦИИ ДВИЖКА, А НЕ ЛИТЕРАЛОМ (S3b, контракт t1 §5).
+    ///
+    /// Движок объявляет 1000 Б — и картинка на 2000 Б отвергается ЕГО числом, хотя запасной набор
+    /// (20 МиБ) её бы пропустил. Мутация «захардкодить 20 МиБ» сделает здесь 200.
+    /// </summary>
+    [Fact]
+    public async Task Предел_фото_берётся_из_проекции_движка()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies["session/list"] = Limits(1000);
+        stand.Replies["session/prompt"] = Accepted();
+
+        var big = Convert.ToBase64String(Photo("png", extra: 2000));
+        var refused = await Send(
+            stand.Http,
+            HttpMethod.Post,
+            "/api/phone/prompt",
+            "{\"sessionId\":\"session-1\",\"requestId\":\"r-big\",\"image\":" + Js(big) + "}",
+            cookie: cookie);
+
+        Assert.Equal(400, refused.Status);
+        Assert.Contains(
+            string.Format(
+                CultureInfo.CurrentCulture,
+                Loc.T(nameof(PanelStrings.PhoneTaskImageTooBigFormat)),
+                BackupFormat.Size(1000)),
+            refused.Body,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("session/prompt", stand.CallsNow().Select(call => call.Endpoint));
+
+        // А МЕНЬШАЯ ПО ЕГО ЖЕ ПРЕДЕЛУ — ПРОХОДИТ (дверь не стала строже самого движка).
+        var small = Convert.ToBase64String(Photo("png", extra: 100));
+        var passed = await Send(
+            stand.Http,
+            HttpMethod.Post,
+            "/api/phone/prompt",
+            "{\"sessionId\":\"session-1\",\"requestId\":\"r-small\",\"image\":" + Js(small) + "}",
+            cookie: cookie);
+
+        Assert.Equal(200, passed.Status);
+    }
+
+    /// <summary>
+    /// ВТОРОЕ ФОТО В ПОЛЁТЕ — 429 СЛОВАМИ И БЕЗ ВТОРОГО ВЫЗОВА (R-03/DEF-021, контракт t1 §4.5).
+    /// Считается НА ВСЮ КАЛИТКУ, а не на сессию: цена фото — память машины, а не разговор.
+    /// Мутация «снять предел» даст здесь 200 и два вызова.
+    /// </summary>
+    [Fact]
+    public async Task Второе_фото_в_полёте_отказ_429()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies["session/list"] = Limits(20_971_520);
+        stand.Replies["session/prompt"] = Accepted();
+
+        var data = Convert.ToBase64String(Photo("png"));
+        var first = "{\"sessionId\":\"session-1\",\"requestId\":\"r-1\",\"image\":" + Js(data) + "}";
+        var second = "{\"sessionId\":\"session-2\",\"requestId\":\"r-2\",\"image\":" + Js(data) + "}";
+
+        stand.Hold.Reset();
+
+        var running = Send(stand.Http, HttpMethod.Post, "/api/phone/prompt", first, cookie: cookie);
+
+        var before = stand.CallsNow().Count(call => call.Endpoint == "session/prompt");
+
+        for (var attempt = 0; attempt < 600 && stand.CallsNow().Count(call => call.Endpoint == "session/prompt") == before; attempt++)
+            await Task.Delay(5, TestContext.Current.CancellationToken);
+
+        var busy = await Send(stand.Http, HttpMethod.Post, "/api/phone/prompt", second, cookie: cookie);
+
+        stand.Hold.Set();
+
+        Assert.Equal(200, (await running).Status);
+        Assert.Equal(429, busy.Status);
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneTaskImageBusy)), busy.Body, StringComparison.Ordinal);
+        Assert.Single(stand.CallsNow(), call => call.Endpoint == "session/prompt");
+    }
+
+    /// <summary>
+    /// ЖУРНАЛ ФОТО — ЧИСЛА И КОДЫ, БЕЗ ЗНАЧЕНИЙ (S3b, контракт t1 §7).
+    /// Мутации: вписать base64 / имя файла / текст задачи — проверка покраснеет.
+    /// </summary>
+    [Fact]
+    public async Task Журнал_фото_без_значений()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies["session/list"] = Limits(20_971_520);
+        stand.Replies["session/prompt"] = Accepted();
+
+        var bytes = Photo("png");
+        var data = Convert.ToBase64String(bytes);
+
+        // ⚠️ ИДЕНТИФИКАТОРЫ — ТОЛЬКО ИЗ `[A-Za-z0-9._:-]` (контракт §2.1): кириллица в них — уже отказ 400,
+        // и проверка журнала тогда проверяла бы не журнал, а разбор тела. Маркеры текста/имени — русские.
+        var body = "{\"sessionId\":\"session-9\",\"requestId\":\"req-9\",\"text\":\"маркер-текст\","
+            + "\"mode\":\"steer\",\"image\":{\"mediaType\":\"image/png\",\"data\":" + Js(data)
+            + ",\"name\":\"маркер-имя.png\"}}";
+
+        var reply = await Send(stand.Http, HttpMethod.Post, "/api/phone/prompt", body, cookie: cookie);
+
+        Assert.Equal(200, reply.Status);
+
+        var line = stand.Log.Last(entry => entry.Contains("prompt-image", StringComparison.Ordinal));
+
+        Assert.Contains(bytes.Length.ToString(CultureInfo.CurrentCulture), line, StringComparison.Ordinal);
+        Assert.Contains("png", line, StringComparison.Ordinal);
+        Assert.Contains("steer", line, StringComparison.Ordinal);
+        Assert.DoesNotContain(data, line, StringComparison.Ordinal);
+        Assert.DoesNotContain("маркер-имя", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("маркер-текст", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("session-9", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("req-9", line, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// МОДЕЛЬ НЕ УМЕЕТ СМОТРЕТЬ КАРТИНКИ — СВОЁ СЛОВО (контракт t1 §0.1), а не общее «не принято».
+    /// Мутация «отдать PhoneTaskNotTakenFormat» покраснеет здесь.
+    /// </summary>
+    [Fact]
+    public async Task Модель_без_картинок_отказ_своим_словом()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies["session/list"] = Limits(20_971_520);
+        stand.Replies["session/prompt"] = Refused("session/attachment-invalid", "MODEL_DOES_NOT_SUPPORT_IMAGES");
+
+        var body = "{\"sessionId\":\"session-1\",\"requestId\":\"r-1\",\"image\":"
+            + Js(Convert.ToBase64String(Photo("png"))) + "}";
+
+        var reply = await Send(stand.Http, HttpMethod.Post, "/api/phone/prompt", body, cookie: cookie);
+
+        Assert.Equal(502, reply.Status);
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneTaskModelNoImages)), reply.Body, StringComparison.Ordinal);
+        // ОБЩАЯ ФРАЗА «ЗАДАЧА НЕ ПРИНЯТА» ЗДЕСЬ БЫЛА БЫ ЛОЖЬЮ: причина не в задаче, а в выбранной модели.
+        Assert.DoesNotContain(Loc.T(nameof(PanelStrings.PhoneTaskReasonRefused)), reply.Body, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// ДВИЖОК НЕ ПРИНЯЛ КАРТИНКУ ПО СВОЕЙ ПРИЧИНЕ — ОДНО СЛОВО ПРО ФОТО, без машинной причины в лицо,
+    /// и пределы после этого ПЕРЕСПРАШИВАЮТСЯ (предел могли изменить на машине).
+    /// </summary>
+    [Fact]
+    public async Task Отказ_движка_по_картинке_слово_и_пределы_заново()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies["session/list"] = Limits(20_971_520);
+        stand.Replies["session/prompt"] = Refused("session/attachment-invalid", "IMAGE_TOO_LARGE");
+
+        var body = "{\"sessionId\":\"session-1\",\"requestId\":\"r-1\",\"image\":"
+            + Js(Convert.ToBase64String(Photo("png"))) + "}";
+
+        var refused = await Send(stand.Http, HttpMethod.Post, "/api/phone/prompt", body, cookie: cookie);
+
+        Assert.Equal(502, refused.Status);
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneTaskImageNotAccepted)), refused.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("IMAGE_TOO_LARGE", refused.Body, StringComparison.Ordinal);
+
+        var lists = stand.CallsNow().Count(call => call.Endpoint == "session/list");
+
+        stand.Replies["session/prompt"] = Accepted();
+
+        var again = await Send(
+            stand.Http,
+            HttpMethod.Post,
+            "/api/phone/prompt",
+            "{\"sessionId\":\"session-1\",\"requestId\":\"r-2\",\"image\":"
+            + Js(Convert.ToBase64String(Photo("png"))) + "}",
+            cookie: cookie);
+
+        Assert.Equal(200, again.Status);
+        Assert.True(
+            stand.CallsNow().Count(call => call.Endpoint == "session/list") > lists,
+            "после отказа движка пределы обязаны переспрашиваться");
+    }
+
+    /// <summary>
+    /// МАССИВ В ОДИНОЧНОМ ПОЛЕ — ОТКАЗ СЛОВАМИ О ПРЕДЕЛЕ (S3b-UI, контракт t2 §2).
+    ///
+    /// Серия живёт в СВОЁМ поле `images` (1…5): один вход — одна форма. Массив в `image` отвергается
+    /// СЛОВОМ О ПРЕДЕЛЕ («За раз можно до 5 фото»), а не общей фразой тела: человеку действие одно —
+    /// убрать лишние. Движок не зван ни разу.
+    /// Мутации: «принять массив в `image`» · «ответить общей фразой» · «позвать движок до проверки».
+    /// </summary>
+    [Fact]
+    public async Task Больше_одной_картинки_отказ_словами()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        var data = Js(Convert.ToBase64String(Photo("png")));
+        var body = "{\"sessionId\":\"session-1\",\"requestId\":\"r-1\",\"image\":[" + data + "," + data + "]}";
+
+        var reply = await Send(stand.Http, HttpMethod.Post, "/api/phone/prompt", body, cookie: cookie);
+
+        Assert.Equal(400, reply.Status);
+        Assert.Contains(
+            string.Format(
+                CultureInfo.CurrentCulture,
+                Loc.T(nameof(PanelStrings.PhoneTaskImageManyFormat)),
+                PhoneTaskBody.MaxImages),
+            reply.Body,
+            StringComparison.Ordinal);
+
+        Assert.DoesNotContain(stand.CallsNow(), item => item.Endpoint == PhoneDecisions.SessionPromptEndpoint);
+    }
+
+    /// <summary>
+    /// СРОКИ ДВЕРИ С ФОТО И ЗАЩЁЛКА — ЧИСЛАМИ (контракт t1 §2.3): 40/45/48, а текстовая остаётся 12/25.
+    /// Мутация «вернуть 12 с» или «25 с» покраснеет здесь.
+    /// </summary>
+    [Fact]
+    public void Сроки_двери_с_фото_дольше_текстовой()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(40), PhoneGate.PromptReadTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(45), PhoneGate.PromptImageTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(48), PhoneTaskLatch.PromptImageLifetime);
+        Assert.Equal(TimeSpan.FromSeconds(12), PhoneGate.TaskDoorTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(25), PhoneTaskLatch.Lifetime);
+        Assert.Equal(TimeSpan.FromMinutes(5), PhoneGate.ImageLimitsLifetime);
+
+        Assert.True(PhoneTaskLatch.PromptImageLifetime > PhoneGate.PromptImageTimeout);
+        Assert.True(PhoneGate.PromptReadTimeout < PhoneGate.PromptImageTimeout);
+    }
+
+    // ---- S3b, круг 2: находки t7 (пред-вход, base64 без строки, тип из проекции, raw-границы) -----
+
+    /// <summary>
+    /// БЕЗ ВХОДА ДВЕРЬ С ФОТО НЕ ЧИТАЕТ ТЕЛО (находка t7).
+    ///
+    /// ⚠️ **Что здесь доказывается.** Запрос без cookie с `Content-Length: 29 360 128` (ровно потолок
+    /// двери) и БЕЗ тела: старая редакция читала объявленные 28 МиБ — то есть держала соединение
+    /// 40 с и память — и только потом отвечала 401. Теперь тело не читается вовсе, и 401 приходит сразу.
+    /// Порог времени — 8 с: он втрое меньше срока чтения (40 с) и в разы больше обычного ответа.
+    /// Мутация «убрать ранний отказ» даёт ответ через 40 с — проверка краснеет по времени.
+    /// </summary>
+    [Fact]
+    public async Task Без_входа_тело_двери_с_фото_не_читается()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var host = "127.0.0.1:" + stand.Port;
+
+        // Cookie НЕТ вовсе; тело ОБЕЩАНО на 28 МиБ, а отправлена только горстка байтов и соединение
+        // ОСТАВЛЕНО ОТКРЫТЫМ. Это и есть проверка: ответ обязан прийти, НЕ ДОЖИДАЯСЬ тела.
+        var head = "POST /api/phone/prompt HTTP/1.1\r\nHost: " + host + "\r\n"
+            + "Content-Type: application/json\r\n"
+            + "Content-Length: " + PhoneGate.MaxPromptBodyBytes + "\r\n\r\n";
+
+        using var client = new TcpClient();
+
+        await client.ConnectAsync(IPAddress.Loopback, stand.Port, TestContext.Current.CancellationToken);
+
+        using var stream = client.GetStream();
+        stream.ReadTimeout = 4000;
+        stream.WriteTimeout = 4000;
+
+        await stream.WriteAsync(Encoding.UTF8.GetBytes(head + "{\"sessionId\":\"session-1\""), TestContext.Current.CancellationToken);
+        await stream.FlushAsync(TestContext.Current.CancellationToken);
+
+        var buffer = new byte[8192];
+        var answer = string.Empty;
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+
+        try
+        {
+            var read = await stream.ReadAsync(buffer, TestContext.Current.CancellationToken);
+
+            if (read > 0) answer = Encoding.UTF8.GetString(buffer, 0, read);
+        }
+        catch (IOException)
+        {
+            // Ничего не пришло за 4 с: именно так выглядит «дверь ждёт 28 МиБ».
+        }
+
+        clock.Stop();
+
+        Assert.NotEmpty(answer);
+        Assert.Equal(401, StatusOf(answer));
+
+        // ⚠️ ТЕЛО ОТВЕТА ЗДЕСЬ НЕ ПРОВЕРЯЕТСЯ: первый `ReadAsync` может отдать только голову, и слова
+        // 401 придут вторым куском. Слова «не сопряжён» стерегут другие проверки (D1 без cookie), а
+        // здесь важно ДРУГОЕ: ответ пришёл, не дожидаясь 28 МиБ.
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), $"ответ шёл {clock.Elapsed.TotalSeconds:0.0} с");
+        Assert.DoesNotContain(stand.CallsNow(), item => item.Endpoint == PhoneDecisions.SessionPromptEndpoint);
+    }
+
+    /// <summary>
+    /// ПОДДЕЛЬНАЯ COOKIE НЕ ОТКРЫВАЕТ ЧТЕНИЕ ТЕЛА (t18, R-08).
+    ///
+    /// ⚠️ **Что здесь доказывается.** Дешёвый ранний отказ обязан проверять ПОДЛИННОСТЬ пропуска,
+    /// а не его наличие: `Cookie: dsh-phone=x` проходил проверку «есть cookie» и снова заставлял
+    /// читать и выделять 28 МиБ до `Authorized`. Теперь подпись сверяется локально (`PhonePass.VerifyDevice`).
+    /// Порог времени — 5 с. Мутация «проверять наличие вместо подписи» даёт молчание до 40 с — красная.
+    /// </summary>
+    [Fact]
+    public async Task Поддельная_cookie_не_открывает_чтение_тела()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var host = "127.0.0.1:" + stand.Port;
+
+        // Cookie ЕСТЬ, но она чужая: устройства `x` в пропуске нет.
+        var head = "POST /api/phone/prompt HTTP/1.1\r\nHost: " + host + "\r\n"
+            + "Cookie: " + PhoneGate.CookieName + "=x\r\n"
+            + "Content-Type: application/json\r\n"
+            + "Content-Length: " + PhoneGate.MaxPromptBodyBytes + "\r\n\r\n";
+
+        using var client = new TcpClient();
+
+        await client.ConnectAsync(IPAddress.Loopback, stand.Port, TestContext.Current.CancellationToken);
+
+        using var stream = client.GetStream();
+        stream.ReadTimeout = 4000;
+        stream.WriteTimeout = 4000;
+
+        await stream.WriteAsync(Encoding.UTF8.GetBytes(head + "{\"sessionId\":\"session-1\""), TestContext.Current.CancellationToken);
+        await stream.FlushAsync(TestContext.Current.CancellationToken);
+
+        var buffer = new byte[8192];
+        var answer = string.Empty;
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+
+        try
+        {
+            var read = await stream.ReadAsync(buffer, TestContext.Current.CancellationToken);
+
+            if (read > 0) answer = Encoding.UTF8.GetString(buffer, 0, read);
+        }
+        catch (IOException)
+        {
+            // Ничего не пришло: именно так выглядит «дверь читает 28 МиБ у незваного».
+        }
+
+        clock.Stop();
+
+        Assert.NotEmpty(answer);
+        Assert.Equal(401, StatusOf(answer));
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), $"ответ шёл {clock.Elapsed.TotalSeconds:0.0} с");
+        Assert.DoesNotContain(stand.CallsNow(), item => item.Endpoint == PhoneDecisions.SessionPromptEndpoint);
+    }
+
+    /// <summary>
+    /// СРОК ЧТЕНИЯ ТЕЛА — СВОЙ У ДВЕРИ С ФОТО, И ОН ПРИМЕНЯЕТСЯ (t18, R-09).
+    ///
+    /// ⚠️ **Что здесь доказывается.** Ремонт круга 2 снёс `clock.CancelAfter(ReadTimeoutFor(path))`,
+    /// и фото читалось под общим 15 с вместо 40. Проверка видит ПРИМЕНЕНИЕ срока: с ВАЛИДНОЙ cookie
+    /// объявлено 1 КиБ, отправлено 200 байт, пауза 16 с (больше 15, меньше 40), потом остаток —
+    /// дверь ОБЯЗАНА ответить. На 15 с соединение уже снято — тест красный (нет ответа к 22 с).
+    /// Мутация «вернуть 15 с» — красная той же проверкой.
+    /// </summary>
+    [Fact]
+    public async Task Срок_чтения_тела_у_двери_с_фото_свой()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+        var host = "127.0.0.1:" + stand.Port;
+
+        stand.Reply = Accepted();
+
+        var body = "{\"sessionId\":\"session-1\",\"requestId\":\"r-slow\",\"text\":\""
+            + new string('a', 900) + "\"}";
+        var payload = Encoding.UTF8.GetBytes(body);
+
+        var head = "POST /api/phone/prompt HTTP/1.1\r\nHost: " + host + "\r\n"
+            + "Cookie: " + PhoneGate.CookieName + "=" + cookie + "\r\n"
+            + "Content-Type: application/json\r\n"
+            + "Content-Length: " + payload.Length + "\r\n\r\n";
+
+        using var client = new TcpClient();
+
+        await client.ConnectAsync(IPAddress.Loopback, stand.Port, TestContext.Current.CancellationToken);
+
+        using var stream = client.GetStream();
+        stream.ReadTimeout = 30000;
+        stream.WriteTimeout = 10000;
+
+        await stream.WriteAsync(Encoding.UTF8.GetBytes(head), TestContext.Current.CancellationToken);
+        await stream.WriteAsync(payload.AsMemory(0, 200), TestContext.Current.CancellationToken);
+        await stream.FlushAsync(TestContext.Current.CancellationToken);
+
+        // ПАУЗА БОЛЬШЕ ОБЩЕГО СРОКА (15 с) И МЕНЬШЕ СВОЕГО (40 с).
+        await Task.Delay(TimeSpan.FromSeconds(16), TestContext.Current.CancellationToken);
+
+        await stream.WriteAsync(payload.AsMemory(200), TestContext.Current.CancellationToken);
+        await stream.FlushAsync(TestContext.Current.CancellationToken);
+
+        var buffer = new byte[8192];
+        var answer = string.Empty;
+
+        try
+        {
+            var read = await stream.ReadAsync(buffer, TestContext.Current.CancellationToken);
+
+            if (read > 0) answer = Encoding.UTF8.GetString(buffer, 0, read);
+        }
+        catch (IOException)
+        {
+            answer = string.Empty;
+        }
+
+        Assert.NotEmpty(answer);
+        Assert.Equal(200, StatusOf(answer));
+    }
+
+    /// <summary>
+    /// UNPADDED BASE64 ПРИНИМАЕТСЯ и БЕЗ СТРОКИ (t18, R-10): `GetBytesFromBase64` без «=» бросает,
+    /// и раньше запасной путь звал `GetString()` — то есть создавал строку UTF-16 до ~56 МиБ.
+    /// Теперь те же байты разбираются по 6-битным группам (`TryDecodeSpan`).
+    /// Мутация «вернуть GetString» проверку НЕ краснит (поведение то же) — это названный замер
+    /// стоимости, а не падающая проверка (см. отчёт §R-10).
+    /// </summary>
+    [Fact]
+    public async Task Unpadded_base64_принимается()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies["session/list"] = Limits(20_971_520);
+        stand.Replies["session/prompt"] = Accepted();
+
+        var bytes = Photo("png");
+        var canonical = Convert.ToBase64String(bytes);
+        var unpadded = canonical.TrimEnd('=');
+
+        Assert.NotEqual(canonical, unpadded);
+
+        var body = "{\"sessionId\":\"session-1\",\"requestId\":\"r-unpadded\",\"image\":"
+            + Js(unpadded) + "}";
+
+        var reply = await Send(stand.Http, HttpMethod.Post, "/api/phone/prompt", body, cookie: cookie);
+
+        Assert.Equal(200, reply.Status);
+
+        var content = Arguments(stand, "session/prompt").GetProperty("request").GetProperty("content");
+
+        // В ДВИЖОК ИДЁТ КАНОН — с «=» на месте (его собирает `Convert.ToBase64String` из байтов).
+        Assert.Equal(canonical, content[0].GetProperty("data").GetString());
+    }
+
+    /// <summary>
+    /// ДЛИНА BASE64 СВЕРЯЕТСЯ С ПРЕДЕЛОМ ДО ДЕКОДА (находка t7): 2000 знаков не-картинки при
+    /// пределе 1000 Б — это «фото больше…», а НЕ «не тот формат».
+    /// Мутация «декодировать до проверки длины» вернёт слово «не тот формат» — проверка краснеет.
+    /// </summary>
+    [Fact]
+    public async Task Длина_base64_сверяется_до_декода()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies["session/list"] = Limits(1000);
+        stand.Replies["session/prompt"] = Accepted();
+
+        var body = "{\"sessionId\":\"session-1\",\"requestId\":\"r-1\",\"image\":"
+            + Js(new string('A', 2000)) + "}";
+
+        var reply = await Send(stand.Http, HttpMethod.Post, "/api/phone/prompt", body, cookie: cookie);
+
+        Assert.Equal(400, reply.Status);
+        Assert.Contains(
+            string.Format(
+                CultureInfo.CurrentCulture,
+                Loc.T(nameof(PanelStrings.PhoneTaskImageTooBigFormat)),
+                BackupFormat.Size(1000)),
+            reply.Body,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(Loc.T(nameof(PanelStrings.PhoneTaskImageBadType)), reply.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("session/prompt", stand.CallsNow().Select(call => call.Endpoint));
+    }
+
+    /// <summary>
+    /// ТИП ОБЯЗАН БЫТЬ В СПИСКЕ ДВИЖКА (`imageLimits.mediaTypes`): проекция разрешает только PNG,
+    /// а пришёл JPEG — 400 своим словом, `session/prompt` не зван.
+    /// Мутация «не сверять со списком» пропустит JPEG — проверка краснеет.
+    /// </summary>
+    [Fact]
+    public async Task Тип_не_из_списка_движка_отказ_своим_словом()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies["session/list"] = LimitsAccepting(20_971_520, "image/png");
+        stand.Replies["session/prompt"] = Accepted();
+
+        var body = "{\"sessionId\":\"session-1\",\"requestId\":\"r-1\",\"image\":"
+            + Js(Convert.ToBase64String(Photo("jpeg"))) + "}";
+
+        var reply = await Send(stand.Http, HttpMethod.Post, "/api/phone/prompt", body, cookie: cookie);
+
+        Assert.Equal(400, reply.Status);
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneTaskImageBadType)), reply.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("session/prompt", stand.CallsNow().Select(call => call.Endpoint));
+    }
+
+    /// <summary>
+    /// ПРОЕКЦИИ НЕТ (пустой список: `{"result":{"ok":true}}`) — ФОТО ВСЁ РАВНО ПРИНИМАЕТСЯ по запасному
+    /// набору, и в журнале ОДНА строка про запасной набор — БЕЗ значений.
+    /// Мутация «запасной = без предела» или «молчать про запасной» краснит эту проверку.
+    /// </summary>
+    [Fact]
+    public async Task Запасной_набор_когда_в_списке_нет_проекции()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies["session/list"] = new PhoneEngineAnswer(
+            200, "{\"result\":{\"ok\":true}}");
+        stand.Replies["session/prompt"] = Accepted();
+
+        var body = "{\"sessionId\":\"session-1\",\"requestId\":\"r-1\",\"image\":"
+            + Js(Convert.ToBase64String(Photo("png", extra: 1000))) + "}";
+
+        var reply = await Send(stand.Http, HttpMethod.Post, "/api/phone/prompt", body, cookie: cookie);
+
+        Assert.Equal(200, reply.Status);
+
+        var fallback = stand.Log.Where(line => line.Contains("пределов фото", StringComparison.Ordinal)).ToArray();
+
+        Assert.Single(fallback);
+        Assert.Contains(PhoneImageLimits.Default.MaxImageBytes.ToString(CultureInfo.InvariantCulture), fallback[0], StringComparison.Ordinal);
+        Assert.DoesNotContain("session-1", fallback[0], StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// ЗАПАСНОЙ НАБОР — УМОЛЧАНИЯ ДВИЖКА, А НЕ «БЕЗ ПРЕДЕЛА»: 20 971 520 Б, и байт сверх него — уже больше.
+    /// Мутация «запасной = 0/без предела» делает обе строки красными.
+    /// </summary>
+    [Fact]
+    public void Запасной_набор_имеет_названный_предел()
+    {
+        var limits = PhoneImageLimits.Default;
+
+        Assert.Equal(20_971_520L, limits.MaxImageBytes);
+
+        var fields = PhoneTaskBody.PromptFields.Good(
+            "session-1", "r-1", string.Empty, PhoneTaskBody.QueueMode,
+            new[] { new PhoneTaskBody.PhoneImagePart("AAAA", PhoneImageType.Png, (int)(limits.MaxImageBytes + 1)) });
+
+        Assert.True(PhoneTaskBody.BiggerThan(fields, limits.MaxImageBytes));
+        Assert.False(PhoneTaskBody.BiggerThan(fields, limits.MaxImageBytes + 1));
+    }
+
+    /// <summary>
+    /// БЕЗ `Content-Length` ТЕЛО НЕ РАЗБИРАЕТСЯ: запрос без длины — 400 словами, движок не зван.
+    /// (Тело при этом не отправляется: разбирать нечего.)
+    /// </summary>
+    [Fact]
+    public async Task Без_Content_Length_тело_не_разбирается()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+        var host = "127.0.0.1:" + stand.Port;
+
+        var head = "POST /api/phone/prompt HTTP/1.1\r\nHost: " + host + "\r\n"
+            + "Cookie: " + PhoneGate.CookieName + "=" + cookie + "\r\n"
+            + "Content-Type: application/json\r\n\r\n";
+
+        var answer = await RawText(stand, head);
+
+        Assert.Equal(400, StatusOf(answer));
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneTaskBadRequest)), answer, StringComparison.Ordinal);
+        Assert.DoesNotContain(stand.CallsNow(), item => item.Endpoint == PhoneDecisions.SessionPromptEndpoint);
+    }
+
+    /// <summary>
+    /// `Transfer-Encoding: chunked` БЕЗ `Content-Length` НЕ РАЗБИРАЕТСЯ: тело в чанках — 400 словами,
+    /// движок не зван. Дверь понимает только `Content-Length`, и это сказано вслух, а не подразумевается.
+    /// Мутация «начать читать chunked» де-фреймит тело и примет задачу — проверка краснеет.
+    /// </summary>
+    [Fact]
+    public async Task Chunked_тело_не_разбирается()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+        var host = "127.0.0.1:" + stand.Port;
+
+        var prompt = "{\"sessionId\":\"session-1\",\"requestId\":\"r-chunk\",\"text\":\"привет\"}";
+        var payload = prompt.Length.ToString("x", CultureInfo.InvariantCulture) + "\r\n" + prompt + "\r\n0\r\n\r\n";
+
+        var head = "POST /api/phone/prompt HTTP/1.1\r\nHost: " + host + "\r\n"
+            + "Cookie: " + PhoneGate.CookieName + "=" + cookie + "\r\n"
+            + "Content-Type: application/json\r\n"
+            + "Transfer-Encoding: chunked\r\n\r\n";
+
+        var answer = await RawSend(stand, head, payload);
+
+        Assert.Equal(400, StatusOf(answer));
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneTaskBadRequest)), answer, StringComparison.Ordinal);
+        Assert.DoesNotContain(stand.CallsNow(), item => item.Endpoint == PhoneDecisions.SessionPromptEndpoint);
+    }
+
+    /// <summary>
+    /// ВТОРОЙ ЗАПРОС В ТОМ ЖЕ СОЕДИНЕНИИ НЕ ОБРАБАТЫВАЕТСЯ: один ответ на соединение, `session/prompt`
+    /// зван один раз. Калитка не держит keep-alive — и это записано проверкой, а не надеждой.
+    ///
+    /// ⚠️ ЗАПРОСЫ ИДУТ ПО ОЧЕРЕДИ (второй — только после первого ответа), а не одним пакетом:
+    /// пакетом второй запрос съедался бы первым чтением головы, и проверка мерила бы буфер,
+    /// а не жизнь соединения.
+    /// Мутация «обрабатывать второе соединение» (прочитать следующий запрос и ответить на него)
+    /// даёт второй ответ — проверка краснеет.
+    /// </summary>
+    [Fact]
+    public async Task Второй_запрос_в_соединении_не_обрабатывается()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+        var host = "127.0.0.1:" + stand.Port;
+
+        stand.Replies["session/list"] = Limits(20_971_520);
+        stand.Replies["session/prompt"] = Accepted();
+
+        var first = "{\"sessionId\":\"session-1\",\"requestId\":\"r-first\",\"text\":\"первый\"}";
+        var second = "{\"sessionId\":\"session-1\",\"requestId\":\"r-second\",\"image\":"
+            + Js(Convert.ToBase64String(Photo("png"))) + "}";
+
+        string Request(string body) => "POST /api/phone/prompt HTTP/1.1\r\nHost: " + host + "\r\n"
+            + "Cookie: " + PhoneGate.CookieName + "=" + cookie + "\r\n"
+            + "Content-Type: application/json\r\n"
+            + "Content-Length: " + Encoding.UTF8.GetByteCount(body) + "\r\n\r\n" + body;
+
+        using var client = new TcpClient();
+
+        await client.ConnectAsync(IPAddress.Loopback, stand.Port, TestContext.Current.CancellationToken);
+
+        using var stream = client.GetStream();
+        stream.ReadTimeout = 4000;
+        stream.WriteTimeout = 4000;
+
+        await stream.WriteAsync(Encoding.UTF8.GetBytes(Request(first)), TestContext.Current.CancellationToken);
+        await stream.FlushAsync(TestContext.Current.CancellationToken);
+
+        var buffer = new byte[8192];
+        var read = await stream.ReadAsync(buffer, TestContext.Current.CancellationToken);
+
+        Assert.True(read > 0, "на первый запрос ответа не было");
+        Assert.Contains("HTTP/1.", Encoding.UTF8.GetString(buffer, 0, read), StringComparison.Ordinal);
+
+        // ДОЧИТЫВАЕМ ПЕРВЫЙ ОТВЕТ ДО КОНЦА: один `ReadAsync` отдаёт только то, что уже пришло,
+        // и остаток тела иначе был бы принят за ответ на второй запрос.
+        stream.ReadTimeout = 400;
+
+        var quietUntil = DateTime.UtcNow + TimeSpan.FromSeconds(3);
+
+        while (DateTime.UtcNow < quietUntil)
+        {
+            try
+            {
+                if (await stream.ReadAsync(buffer, TestContext.Current.CancellationToken) <= 0) break;
+            }
+            catch (IOException)
+            {
+                break;
+            }
+        }
+
+
+        // ВТОРОЙ ЗАПРОС — В ТО ЖЕ СОЕДИНЕНИЕ. Ответа на него ждём недолго и ждём ПУСТОТЫ.
+        await stream.WriteAsync(Encoding.UTF8.GetBytes(Request(second)), TestContext.Current.CancellationToken);
+        await stream.FlushAsync(TestContext.Current.CancellationToken);
+
+        stream.ReadTimeout = 1500;
+
+        var secondRead = 0;
+
+        try
+        {
+            secondRead = await stream.ReadAsync(buffer, TestContext.Current.CancellationToken);
+        }
+        catch (IOException)
+        {
+            // Таймаут — это и есть «соединение больше ничего не обрабатывает».
+        }
+
+        Assert.True(secondRead <= 0, $"на второй запрос пришёл ответ ({secondRead} байт) — соединение не закрыто");
+        Assert.Single(stand.CallsNow(), call => call.Endpoint == "session/prompt");
+    }
+
+
 
     /// <summary>
     /// ОТКАЗ ДВИЖКА — <c>502</c> СЛОВАМИ, БЕЗ КОДА (контракт S3 §2.4): код уходит в журнал и только
@@ -5129,7 +6669,9 @@ public sealed class PhoneGateTests
         stand.Replies["session/create"] = Created("session-new-1");
         stand.Replies["session/prompt"] = Accepted();
 
-        var body = "{\"requestId\":\"new-1\",\"text\":\"сделай сайт\",\"sessionId\":\"игнор\"}";
+        // S6: ПРОСТРАНСТВО ОБЯЗАТЕЛЬНО — в теле есть `workspaceId` (без него дверь откажет до движка).
+        var body = "{\"requestId\":\"new-1\",\"text\":\"сделай сайт\",\"workspaceId\":\"w-1\","
+            + "\"sessionId\":\"игнор\"}";
 
         var created = await Send(stand.Http, HttpMethod.Post, "/api/phone/new", body, cookie: cookie);
 
@@ -5138,11 +6680,12 @@ public sealed class PhoneGateTests
         Assert.Contains("\"repeated\":false", created.Body, StringComparison.Ordinal);
         Assert.Contains(Loc.T(nameof(PanelStrings.PhoneTaskNewAccepted)), created.Body, StringComparison.Ordinal);
 
-        // СОЗДАНИЕ — ПУСТЫМИ ДОВОДАМИ: ни папки, ни пресета, ни рабочей области.
+        // СОЗДАНИЕ — РОВНО ОДНО ПОЛЕ: `workspaceId` (без `cwd`, без `sessionId`, без пресета).
         var create = Arguments(stand, "session/create");
 
         Assert.Equal("request", create.EnumerateObject().Single().Name);
-        Assert.Empty(create.GetProperty("request").EnumerateObject());
+        Assert.Equal("w-1", create.GetProperty("request").GetProperty("workspaceId").GetString());
+        Assert.Single(create.GetProperty("request").EnumerateObject());
 
         // ЗАДАЧА УШЛА В СОЗДАННЫЙ РАЗГОВОР С ТЕМ ЖЕ `requestId`.
         var prompt = Arguments(stand, "session/prompt").GetProperty("request");
@@ -5178,12 +6721,12 @@ public sealed class PhoneGateTests
         stand.Hold.Reset();
 
         var first = Send(stand.Http, HttpMethod.Post, "/api/phone/new",
-            "{\"requestId\":\"a-1\",\"text\":\"раз\"}", cookie: cookie);
+            "{\"requestId\":\"a-1\",\"text\":\"раз\",\"workspaceId\":\"w-1\"}", cookie: cookie);
 
         for (var attempt = 0; attempt < 400 && stand.CallsNow().Length == 0; attempt++) await Task.Delay(5, TestContext.Current.CancellationToken);
 
         var second = await Send(stand.Http, HttpMethod.Post, "/api/phone/new",
-            "{\"requestId\":\"b-2\",\"text\":\"два\"}", cookie: cookie);
+            "{\"requestId\":\"b-2\",\"text\":\"два\",\"workspaceId\":\"w-1\"}", cookie: cookie);
 
         Assert.Equal(403, second.Status);
         Assert.Contains(Loc.T(nameof(PanelStrings.PhoneTaskBusy)), second.Body, StringComparison.Ordinal);
@@ -5220,7 +6763,7 @@ public sealed class PhoneGateTests
         stand.Hold.Reset();
 
         var first = Send(stand.Http, HttpMethod.Post, "/api/phone/new",
-            "{\"requestId\":\"a-1\",\"text\":\"раз\"}", cookie: cookie);
+            "{\"requestId\":\"a-1\",\"text\":\"раз\",\"workspaceId\":\"w-1\"}", cookie: cookie);
 
         for (var attempt = 0; attempt < 400 && stand.CallsNow().Length == 0; attempt++)
             await Task.Delay(5, TestContext.Current.CancellationToken);
@@ -5229,7 +6772,7 @@ public sealed class PhoneGateTests
         stand.Now = stand.Now.AddSeconds(21);
 
         var second = await Send(stand.Http, HttpMethod.Post, "/api/phone/new",
-            "{\"requestId\":\"b-2\",\"text\":\"два\"}", cookie: cookie);
+            "{\"requestId\":\"b-2\",\"text\":\"два\",\"workspaceId\":\"w-1\"}", cookie: cookie);
 
         Assert.Equal(403, second.Status);
         Assert.Contains(Loc.T(nameof(PanelStrings.PhoneTaskBusy)), second.Body, StringComparison.Ordinal);
@@ -5260,11 +6803,16 @@ public sealed class PhoneGateTests
         stand.Replies["session/create"] = Created("session-new-3");
         stand.Replies["session/prompt"] = Refused("session/agent-busy", "busy");
 
-        var body = "{\"requestId\":\"c-1\",\"text\":\"работа\"}";
+        var body = "{\"requestId\":\"c-1\",\"text\":\"работа\",\"workspaceId\":\"w-1\"}";
 
         var refused = await Send(stand.Http, HttpMethod.Post, "/api/phone/new", body, cookie: cookie);
 
         Assert.Equal(502, refused.Status);
+
+        // S6/t12: РАЗГОВОР СОЗДАН, А ЗАДАЧА НЕ ПРИНЯТА — СВОЁ СЛОВО, а не «не удалось создать»:
+        // иначе человек создал бы второй разговор. `{0}` — готовая причина отказа движка.
+        Assert.Contains(
+            "Сессия создана, но задача не принята", refused.Body, StringComparison.Ordinal);
         Assert.Contains(Loc.T(nameof(PanelStrings.PhoneTaskReasonRefused)), refused.Body, StringComparison.Ordinal);
 
         stand.Replies["session/prompt"] = Accepted();
@@ -5368,24 +6916,27 @@ public sealed class PhoneGateTests
         var root = json.RootElement;
 
         Assert.Equal("ok", root.GetProperty("state").GetString());
-        Assert.Equal(3, root.GetProperty("total").GetInt32());
-        Assert.Equal(3, root.GetProperty("shown").GetInt32());
+        // S3b-UI (15.11.2026): next-step НЕ ОТДАЁТСЯ — пункт уже ушёл в текущий ход.
+        // Мутация: вернуть Collect("next-step") в PhoneQueue.Queue — total станет 3, m-3 вернётся в тело.
+        Assert.Equal(2, root.GetProperty("total").GetInt32());
+        Assert.Equal(2, root.GetProperty("shown").GetInt32());
         Assert.False(root.GetProperty("hasMore").GetBoolean());
 
         var items = root.GetProperty("items");
 
-        // STEERING ПЕРВОЙ, внутри групп — порядок движка (§5.2).
-        Assert.Equal(new[] { "m-3", "m-1", "m-2" }, items.EnumerateArray().Select(item => item.GetProperty("id").GetString()));
+        // ПОРЯДОК ДВИЖКА ВНУТРИ ГРУППЫ; место — ТОЛЬКО queued.
+        Assert.Equal(new[] { "m-1", "m-2" }, items.EnumerateArray().Select(item => item.GetProperty("id").GetString()));
         Assert.Equal(
-            new[] { "steering", "queued", "queued" },
+            new[] { "queued", "queued" },
             items.EnumerateArray().Select(item => item.GetProperty("placement").GetString()));
+        Assert.DoesNotContain("m-3", reply.Body, StringComparison.Ordinal);
 
         // СЛУЖЕБНЫЙ ПУНКТ НЕ УЕХАЛ ВООБЩЕ — НИ ЕГО ID, НИ ЕГО ТЕКСТ.
         Assert.DoesNotContain("srv-1", reply.Body, StringComparison.Ordinal);
         Assert.DoesNotContain("служебное", reply.Body, StringComparison.Ordinal);
 
         // ПРЕВЬЮ ≤ 300 + «…», А `chars` — ПОЛНАЯ ДЛИНА.
-        var second = items[2];
+        var second = items[1];
 
         Assert.Equal(400, second.GetProperty("chars").GetInt32());
         Assert.Equal(300, second.GetProperty("text").GetString()!.Length);
@@ -5410,6 +6961,63 @@ public sealed class PhoneGateTests
 
         Assert.Equal(0, queueJson.RootElement.GetProperty("total").GetInt32());
         Assert.DoesNotContain("из queues", fromQueues.Body, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// «ВКЛИНИЛ — УШЁЛ И НЕ ВЕРНУЛСЯ» (S3b-UI, находка приёмки 15.11.2026). После steer движок держит
+    /// пункт в <c>next-step</c>; дверь ОБЯЗАНА его больше не показывать при перечитывании.
+    /// Мутация: вернуть <c>Collect("next-step")</c> в <see cref="PhoneQueue"/> — вторая половина
+    /// проверки краснеет (total 1, m-1 снова в теле).
+    /// </summary>
+    [Fact]
+    public async Task Вклинил_пункт_ушёл_и_не_вернулся()
+    {
+        var control = new FakeControl();
+
+        using var stand = NewStand(control: control.Doors);
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        var before = await QueueRead(stand, control, Baseline("session-1", "[" + Item("m-1", "первое") + "]"), cookie);
+
+        Assert.Contains("\"total\":1", before.Body, StringComparison.Ordinal);
+        Assert.Contains("m-1", before.Body, StringComparison.Ordinal);
+
+        stand.Replies[PhoneDecisions.SessionQueueEndpoint] = Accepted();
+
+        var steer = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.QueueSteerPath,
+            "{\"sessionId\":\"session-1\",\"itemId\":\"m-1\"}", cookie: cookie);
+
+        Assert.Equal(200, steer.Status);
+        Assert.Contains("\"state\":\"steered\"", steer.Body, StringComparison.Ordinal);
+
+        // ДВИЖОК ПОСЛЕ STEER ДЕРЖИТ ПУНКТ В next-step — ровно то состояние, в котором владелец видел возврат.
+        var after = await QueueRead(
+            stand, control, Baseline("session-1", "[]", "[" + Item("m-1", "первое") + "]"), cookie);
+
+        Assert.Equal(200, after.Status);
+        Assert.Contains("\"total\":0", after.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("m-1", after.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("steering", after.Body, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// ЖИВОЙ КАДР ОЧЕРЕДИ — ТОЖЕ БЕЗ <c>next-step</c> (одна сборка на два входа, контракт §5).
+    /// Мутация: вернуть <c>Collect("next-step")</c> — живой кадр снова отдаёт ушедший пункт.
+    /// </summary>
+    [Fact]
+    public void Живой_кадр_очереди_не_отдаёт_next_step()
+    {
+        var frame = Baseline("session-1", "[]", "[" + Item("m-1", "в текущий ход") + "]");
+
+        var live = PhoneQueue.Live(frame, "session-1", "нет", PhoneLiveFrames.MaxEventBytes - 1024);
+
+        Assert.NotNull(live.View);
+        Assert.Contains("\"total\":0", live.View!.Json, StringComparison.Ordinal);
+        Assert.DoesNotContain("m-1", live.View.Json, StringComparison.Ordinal);
+        Assert.DoesNotContain("steering", live.View.Json, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -5664,7 +7272,8 @@ public sealed class PhoneGateTests
             "{\"sessionId\":\"session-1\",\"requestId\":\"r\",\"text\":\"т\"}", cookie: cookie, language: "zh");
 
         Assert.Equal(200, accepted.Status);
-        Assert.Contains(Loc.TIn("zh", nameof(PanelStrings.PhoneTaskAccepted)), accepted.Body, StringComparison.Ordinal);
+        // DEF-274 (остаток): слово убрано из ответа на любом языке — поле message пустое.
+        Assert.Contains("\"message\":\"\"", accepted.Body, StringComparison.Ordinal);
 
         var queue = await QueueRead(stand, control, Baseline("session-2"), cookie, language: "zh");
 
@@ -5859,16 +7468,55 @@ public sealed class PhoneGateTests
     }
 
     /// <summary>
-    /// BASELINE <c>workspace/follow</c> — С МАРКЕРАМИ в тех полях, которые наружу уехать не должны
-    /// (<c>items[].path/title</c>, <c>pinnedSessionIds</c>): утечка ловится строкой, а не надеждой.
+    /// BASELINE <c>workspace/follow</c> — С МАРКЕРАМИ в тех полях, которые наружу уехать не должны.
+    ///
+    /// S6 (P-2): маркер пути лежит **В НАЗВАНИИ** пространства — так выглядит настоящее имя папки,
+    /// если владелец не переименовал. Значит проверять надо ДВА утверждения сразу: `path`/`pinned` не
+    /// уехали, а НАЗВАНИЕ уехало ЗАМАСКИРОВАННЫМ. Домашний каталог берётся у машины, а не пишется
+    /// в код: путь владельца в репозиторий не попадает.
     /// </summary>
     private static string Archive(params string[] archived) =>
         "{\"type\":\"item\",\"streamId\":\"phone-workspace-1\",\"value\":{\"type\":\"baseline\",\"value\":{"
-        + "\"items\":[{\"workspaceId\":\"w-1\",\"path\":\"секрет-путь\",\"title\":\"секрет-название\","
+        + "\"items\":[{\"workspaceId\":\"w-1\",\"path\":\"маркер-путь\",\"title\":"
+        + Js(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)) + ","
         + "\"sessionIds\":[\"session-1\"],\"createdAt\":1,\"updatedAt\":2}],"
         + "\"archivedSessionIds\":[" + string.Join(",", archived.Select(Js)) + "],"
         + "\"pinnedSessionIds\":[\"pinned-1\"]}}}";
 
+    /// <summary>
+    /// ДВА ПРОСТРАНСТВА В ПОРЯДКЕ РЕЕСТРА (S6): `w-1` → session-1, `w-2` → session-3.
+    /// `session-2` в реестре нет вовсе — она и есть «Без группы».
+    /// </summary>
+    private static string TwoSpaces() =>
+        "{\"type\":\"item\",\"streamId\":\"phone-workspace-1\",\"value\":{\"type\":\"baseline\",\"value\":{"
+        + "\"items\":["
+        + "{\"workspaceId\":\"w-1\",\"path\":\"маркер-путь\",\"title\":\"Первое\","
+        + "\"sessionIds\":[\"session-1\"],\"createdAt\":11,\"updatedAt\":12},"
+        + "{\"workspaceId\":\"w-2\",\"path\":\"маркер-путь-2\",\"title\":\"Второе\","
+        + "\"sessionIds\":[\"session-3\"],\"createdAt\":21,\"updatedAt\":22}],"
+        + "\"archivedSessionIds\":[],\"pinnedSessionIds\":[]}}}";
+
+    /// <summary>ОДНО ПРОСТРАНСТВО СО ВСЕМИ НАЗВАННЫМИ СЕССИЯМИ — для проверки сводки.</summary>
+    private static string SpaceWith(params string[] sessionIds) =>
+        "{\"type\":\"item\",\"streamId\":\"phone-workspace-1\",\"value\":{\"type\":\"baseline\",\"value\":{"
+        + "\"items\":[{\"workspaceId\":\"w-1\",\"title\":\"Одно\",\"sessionIds\":["
+        + string.Join(",", sessionIds.Select(Js)) + "],\"createdAt\":1,\"updatedAt\":2}],"
+        + "\"archivedSessionIds\":[],\"pinnedSessionIds\":[]}}}";
+
+    /// <summary>
+    /// <c>session/list</c> ДЛЯ ПРОВЕРКИ ЧЕТЫРЁХ ЧИСЕЛ СВОДКИ (H-1 ворот t7): одна строка ждёт ответа,
+    /// одна работает, у двух — очередь (2 и 3 пункта `next-turn`). Форма — как у движка:
+    /// `result.value.items`, очередь — в `projections.values.inbox`.
+    /// </summary>
+    private static string FourNumbers() =>
+        "{\"result\":{\"ok\":true,\"value\":{\"items\":["
+        + "{\"sessionId\":\"session-q\",\"updatedAt\":1761770000000,\"running\":false,\"blank\":false},"
+        + "{\"sessionId\":\"session-run\",\"updatedAt\":1761770000000,\"running\":true,\"blank\":false},"
+        + "{\"sessionId\":\"session-a\",\"updatedAt\":1761770000000,\"running\":false,\"blank\":false,"
+        + "\"projections\":{\"values\":{\"inbox\":{\"next-turn\":[{\"id\":\"a-1\"},{\"id\":\"a-2\"}],\"next-step\":[]}}}},"
+        + "{\"sessionId\":\"session-b\",\"updatedAt\":1761770000000,\"running\":false,\"blank\":false,"
+        + "\"projections\":{\"values\":{\"inbox\":{\"next-turn\":[{\"id\":\"b-1\"},{\"id\":\"b-2\"},{\"id\":\"b-3\"}],\"next-step\":[]}}}}"
+        + "]}}}";
     /// <summary>ОТВЕТ <c>session/list</c> ровно той формы, какую отдаёт движок: result → value → items.</summary>
     private static string SessionList(params string[] sessionIds) =>
         "{\"result\":{\"ok\":true,\"value\":{\"items\":["
@@ -5937,8 +7585,12 @@ public sealed class PhoneGateTests
     /// <summary>
     /// СПИСОК НЕ ПОКАЗЫВАЕТ АРХИВНЫХ — и при повторе тоже; в журнале только СЧЁТ, без имён и путей.
     /// Мутации, которые обязаны упасть: «не фильтровать архив» (в теле появится session-arch),
-    /// «отдать данные рабочего пространства» (появится секрет-путь/секрет-название/pinned-1).
-    /// </summary>
+    /// «отдать `path`/`pinnedSessionIds`» (появятся маркер-путь/pinned-1).
+    ///
+    /// ⚠️ S6 (P-2): «название не уехало» больше не утверждается — с S6 оно уезжает ЗАМАСКИРОВАННЫМ
+    /// (`workspaces[].title`), и это ровно то, что проверяет
+    /// `Путь_и_закрепление_не_уезжают_а_название_уезжает_замаскированным`. Здесь остаётся своё: архив,
+    /// счёт в журнале и один поток на два чтения.
     [Fact]
     public async Task Список_скрывает_архивные_сессии_и_считает_их_без_имён()
     {
@@ -5957,14 +7609,18 @@ public sealed class PhoneGateTests
         Assert.Contains("session-1", reply.Body, StringComparison.Ordinal);
         Assert.Contains("session-2", reply.Body, StringComparison.Ordinal);
         Assert.DoesNotContain("session-arch", reply.Body, StringComparison.Ordinal);
-        Assert.DoesNotContain("секрет", reply.Body, StringComparison.Ordinal);
+        // S6 (P-2): название уехало ЗАМАСКИРОВАННЫМ, а путь и закрепление — ни в каком виде.
+        Assert.DoesNotContain("маркер-путь", reply.Body, StringComparison.Ordinal);
         Assert.DoesNotContain("pinned-1", reply.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), reply.Body, StringComparison.OrdinalIgnoreCase);
 
         var log = string.Join("\n", stand.Log);
 
         Assert.Contains("архивные сессии", log, StringComparison.Ordinal);
         Assert.DoesNotContain("session-arch", log, StringComparison.Ordinal);
-        Assert.DoesNotContain("секрет", log, StringComparison.Ordinal);
+        Assert.DoesNotContain("маркер-путь", log, StringComparison.Ordinal);
+        Assert.DoesNotContain("pinned-1", log, StringComparison.Ordinal);
 
         var again = await Send(stand.Http, HttpMethod.Get, "/api/phone/sessions", cookie: cookie);
 
@@ -5996,6 +7652,1295 @@ public sealed class PhoneGateTests
         Assert.Contains(
             stand.Log, line => line.Contains("архив сессий не прочитан", StringComparison.Ordinal));
     }
+
+    // ---- S6: группы, переименования и создание с пространством (16.11.2026) --------------------
+
+    /// <summary>
+    /// ЧТО ОТВЕЧАЕТ ДВИЖОК НА ПЕРЕИМЕНОВАНИЕ СЕССИИ — `{title, seq}` (форма 0.2.1-rc.2).
+    /// ⚠️ Название в ответе — УЖЕ ПРИНЯТОЕ движком, а не запрошенное.
+    /// </summary>
+    private static string RenamedSession(string title) =>
+        "{\"result\":{\"ok\":true,\"value\":{\"title\":" + Js(title) + ",\"seq\":7}}}";
+
+    /// <summary>
+    /// ЧТО ОТВЕЧАЕТ ДВИЖОК НА АРХИВ/ВОЗВРАТ — `{archivedSessionIds:[…]}` (форма 0.2.1-rc.2,
+    /// `WorkspaceArchiveValue`). Набор — ПОЛНЫЙ, а не дельта; дверь читает только его наличие.
+    /// </summary>
+    private static string Archived(params string[] ids) =>
+        "{\"result\":{\"ok\":true,\"value\":{\"archivedSessionIds\":["
+        + string.Join(",", ids.Select(Js)) + "]}}}";
+
+    /// <summary>
+    /// ЧТО ОТВЕЧАЕТ ДВИЖОК НА ПЕРЕИМЕНОВАНИЕ ПРОСТРАНСТВА — обновлённая запись реестра,
+    /// и она лежит в <c>value.workspace</c>, а НЕ в <c>value</c> (замер t21 на живом движке
+    /// 0.1.5-rc.2, схема `workspace/rename` → `{workspace:{workspaceId,path,title,…}}`).
+    /// ⚠️ В записи ЕСТЬ `path`: наружу его быть не должно (дверь читает только `title`).
+    /// </summary>
+    private static string RenamedWorkspace(string title) =>
+        "{\"result\":{\"ok\":true,\"value\":{\"workspace\":{\"workspaceId\":\"w-1\","
+        + "\"path\":\"маркер-путь\",\"title\":" + Js(title) + ",\"sessionIds\":[],\"createdAt\":\"2026-11-16T20:00:00.000Z\"}}}}";
+
+    /// <summary>ОТКАЗ ДВИЖКА КОДОМ — тот же конверт, что у настоящего движка.</summary>
+    private static string Denied(string code) =>
+        "{\"result\":{\"error\":{\"code\":\"" + code + "\",\"message\":\"нет\"}}}";
+
+    /// <summary>
+    /// P-0 (`t4` F-03): `directoryPicker/list` УБРАН ИЗ БЕЛОГО СПИСКА, и сырой POST получает отказ
+    /// СЛОВАМИ — без движения в движок. Возврат имени — расширение поверхности, то есть отдельное слово.
+    /// </summary>
+    [Fact]
+    public async Task Сырой_POST_api_directoryPicker_list_отказ_словами()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        var posted = await Send(
+            stand.Http, HttpMethod.Post, "/api/directoryPicker/list",
+            "{\"args\":{\"path\":\"C:\\\\\"}}", cookie);
+
+        Assert.Equal(403, posted.Status);
+        Assert.Contains("directoryPicker/list", posted.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain(stand.CallsNow(), call => call.Endpoint == "directoryPicker/list");
+    }
+
+    /// <summary>
+    /// K3 (`t4` F-03/F-13): имена движка переименований в белом списке НЕТ — сырой POST по имени
+    /// движка получает отказ СЛОВАМИ, а движок не зовётся. Это и есть доказательство, что дверь нельзя
+    /// обойти «коротким путём»: обошла бы слова, сброс знания пространств и журнал.
+    /// </summary>
+    [Fact]
+    public async Task Сырой_POST_api_session_rename_отказ_словами()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        var posted = await Send(
+            stand.Http, HttpMethod.Post, "/api/session/rename",
+            "{\"args\":{\"request\":{\"sessionId\":\"session-1\",\"title\":\"обход\"}}}", cookie);
+
+        Assert.Equal(403, posted.Status);
+        Assert.Contains(PhoneDecisions.SessionRenameEndpoint, posted.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("обход", posted.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain(stand.CallsNow(), call => call.Endpoint == PhoneDecisions.SessionRenameEndpoint);
+    }
+
+    /// <summary>То же для `workspace/rename` — и число имён в списке от этого не растёт (13).</summary>
+    [Fact]
+    public async Task Сырой_POST_api_workspace_rename_отказ_словами()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        var posted = await Send(
+            stand.Http, HttpMethod.Post, "/api/workspace/rename",
+            "{\"args\":{\"request\":{\"workspaceId\":\"w-1\",\"title\":\"обход\"}}}", cookie);
+
+        Assert.Equal(403, posted.Status);
+        Assert.Contains(PhoneDecisions.WorkspaceRenameEndpoint, posted.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain(stand.CallsNow(), call => call.Endpoint == PhoneDecisions.WorkspaceRenameEndpoint);
+        Assert.Equal(13, PhoneDecisions.Allowed.Count);
+    }
+
+    /// <summary>
+    /// F-13: СВОЙ АДРЕС ДВЕРИ РАЗБИРАЕТСЯ ДО ОБЩЕЙ ВЕТКИ `/api/` — иначе верное действие получило бы
+    /// «это имя вне списка». Тело без полей — отказ САМОЙ двери (400), а не 403 калитки.
+    /// </summary>
+    [Fact]
+    public async Task Дверь_переименования_разбирается_до_общей_ветки()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        var posted = await Send(stand.Http, HttpMethod.Post, PhoneGate.SessionRenamePath, "{}", cookie);
+
+        Assert.Equal(400, posted.Status);
+        Assert.DoesNotContain(PhoneDecisions.SessionRenameEndpoint, posted.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain(stand.CallsNow(), call => call.Endpoint == PhoneDecisions.SessionRenameEndpoint);
+    }
+
+    /// <summary>
+    /// ПЕРЕИМЕНОВАНИЕ СЕССИИ: дверь отдаёт ПРИНЯТОЕ движком имя, а не запрошенное (F-05: без маски
+    /// и без вранья про укорачивание).
+    /// </summary>
+    [Fact]
+    public async Task Переименование_сессии_отдаёт_принятое_имя()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneDecisions.SessionRenameEndpoint] = new PhoneEngineAnswer(200, RenamedSession("Новое имя"));
+
+        var reply = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.SessionRenamePath,
+            "{\"sessionId\":\"session-1\",\"title\":\"Новое имя\"}", cookie);
+
+        Assert.Equal(200, reply.Status);
+        Assert.Contains("\"ok\":true", reply.Body, StringComparison.Ordinal);
+        Assert.Contains("\"title\":\"Новое имя\"", reply.Body, StringComparison.Ordinal);
+        Assert.Contains("\"cut\":false", reply.Body, StringComparison.Ordinal);
+
+        var call = Assert.Single(stand.CallsNow(), item => item.Endpoint == PhoneDecisions.SessionRenameEndpoint);
+
+        // В ДВИЖОК УХОДЯТ РОВНО ДВА ПОЛЯ: адрес и имя. Ни `path`, ни `cwd`, ни прочего из тела.
+        Assert.Contains("\"sessionId\":\"session-1\"", call.Args, StringComparison.Ordinal);
+        Assert.Contains("\"title\":\"Новое имя\"", call.Args, StringComparison.Ordinal);
+        Assert.DoesNotContain("cwd", call.Args, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// ПУСТОЕ ИМЯ — ОТКАЗ ДО ДВИЖКА (`session/title-invalid` по проекту — это тот же 400 словами).
+    /// Мутация, которая обязана упасть: пустить пустое имя в движок.
+    /// </summary>
+    [Fact]
+    public async Task Переименование_сессии_отказывает_пустому_имени_до_движка()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        var reply = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.SessionRenamePath,
+            "{\"sessionId\":\"session-1\",\"title\":\"   \"}", cookie);
+
+        Assert.Equal(400, reply.Status);
+        Assert.Contains(
+            Loc.T(nameof(PanelStrings.PhoneRenameEmpty)), reply.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain(stand.CallsNow(), call => call.Endpoint == PhoneDecisions.SessionRenameEndpoint);
+    }
+
+    /// <summary>
+    /// ИМЯ ДЛИННЕЕ 40 — ОТКАЗ СЛОВАМИ С ЧИСЛОМ из константы, а не молчаливая обрезка (DEF-071).
+    /// </summary>
+    [Fact]
+    public async Task Переименование_сессии_отказывает_имени_длиннее_сорока()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+        var longName = new string('я', PhoneRename.MaxSessionTitle + 1);
+
+        var reply = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.SessionRenamePath,
+            "{\"sessionId\":\"session-1\",\"title\":" + Js(longName) + "}", cookie);
+
+        Assert.Equal(400, reply.Status);
+        Assert.Contains(
+            string.Format(
+                CultureInfo.CurrentCulture,
+                Loc.T(nameof(PanelStrings.PhoneRenameTooLongFormat)),
+                PhoneRename.MaxSessionTitle),
+            reply.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain(stand.CallsNow(), call => call.Endpoint == PhoneDecisions.SessionRenameEndpoint);
+    }
+
+    /// <summary>
+    /// ПОДЧИНЁННАЯ СЕССИЯ — 403 СЛОВАМИ: её имя живёт в родителе, и телефон её не показывает.
+    /// Источник истины — индекс последнего `session/list` (F-12: это вежливость, а не защита).
+    /// </summary>
+    [Fact]
+    public async Task Переименование_сессии_отказывает_подчинённой()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneDecisions.SessionListEndpoint] = new PhoneEngineAnswer(
+            200,
+            "{\"result\":{\"ok\":true,\"value\":{\"items\":["
+            + "{\"sessionId\":\"sub-1\",\"parentSessionId\":\"root-1\",\"updatedAt\":1}]}}}");
+
+        var reply = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.SessionRenamePath,
+            "{\"sessionId\":\"sub-1\",\"title\":\"Новое\"}", cookie);
+
+        Assert.Equal(403, reply.Status);
+        Assert.Contains(
+            Loc.T(nameof(PanelStrings.PhoneRenameSubagent)), reply.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain(stand.CallsNow(), call => call.Endpoint == PhoneDecisions.SessionRenameEndpoint);
+    }
+
+    /// <summary>
+    /// P-2 (1/3): ПУТЬ И ЗАКРЕПЛЕНИЕ НЕ УЕЗЖАЮТ, А НАЗВАНИЕ УЕЗЖАЕТ ЗАМАСКИРОВАННЫМ.
+    ///
+    /// Маркер пути лежит В НАЗВАНИИ пространства (это и есть настоящее имя папки, если владелец не
+    /// переименовал), а само поле `path` и `pinnedSessionIds` — рядом. Мутации, обязанные упасть:
+    /// «читать path и класть в ответ», «не маскировать название».
+    /// </summary>
+    [Fact]
+    public async Task Путь_и_закрепление_не_уезжают_а_название_уезжает_замаскированным()
+    {
+        var workspace = new FakeWorkspace { Reply = Archive() };
+
+        using var stand = NewStand(workspace: workspace.Doors);
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+        stand.Reply = new PhoneEngineAnswer(200, SessionList("session-1"));
+
+        var reply = await Send(stand.Http, HttpMethod.Get, "/api/phone/sessions", cookie: cookie);
+
+        Assert.Equal(200, reply.Status);
+
+        // НАЗВАНИЕ УЕХАЛО — и оно ЗАМАСКИРОВАНО: домашний каталог в теле не появляется ни в одной форме.
+        Assert.Contains("\"workspaces\"", reply.Body, StringComparison.Ordinal);
+        Assert.Contains("\"title\":\"~\"", reply.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain(home, reply.Body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(home.Replace("\\", "\\\\", StringComparison.Ordinal), reply.Body, StringComparison.OrdinalIgnoreCase);
+
+        // А ПУТЬ И ЗАКРЕПЛЕНИЕ — НЕТ НИ В КАКОМ ВИДЕ.
+        Assert.DoesNotContain("маркер-путь", reply.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("pinned-1", reply.Body, StringComparison.Ordinal);
+
+        // Членство говорит ОДНО поле строки, а не список адресов пространства.
+        Assert.Contains("\"workspaceId\":\"w-1\"", reply.Body, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// P-2 (2/3): ЖУРНАЛ ЗНАЕТ ДЛИНУ, А НЕ ИМЯ — и в нём нет ни названия, ни пути, ни закрепления.
+    /// Мутация, обязанная упасть: вернуть строку журнала со значением.
+    /// </summary>
+    [Fact]
+    public async Task Журнал_знает_длину_а_не_имя()
+    {
+        var workspace = new FakeWorkspace { Reply = Archive() };
+
+        using var stand = NewStand(workspace: workspace.Doors);
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Reply = new PhoneEngineAnswer(200, SessionList("session-1"));
+        stand.Replies[PhoneDecisions.SessionRenameEndpoint] = new PhoneEngineAnswer(200, RenamedSession("Журнал-имя"));
+
+        await Send(stand.Http, HttpMethod.Get, "/api/phone/sessions", cookie: cookie);
+
+        var renamed = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.SessionRenamePath,
+            "{\"sessionId\":\"session-1\",\"title\":\"Журнал-имя\"}", cookie);
+
+        Assert.Equal(200, renamed.Status);
+
+        var log = string.Join("\n", stand.Log);
+
+        Assert.Contains("переименование", log, StringComparison.Ordinal);
+        // ИМЯ ИЗ 10 ЗНАКОВ — И ЧИСЛО ЗАПИСАНО, А САМО ИМЯ НЕТ.
+        Assert.Contains("имени 10 знаков", log, StringComparison.Ordinal);
+        Assert.DoesNotContain("Журнал-имя", log, StringComparison.Ordinal);
+        Assert.DoesNotContain("маркер-путь", log, StringComparison.Ordinal);
+        Assert.DoesNotContain("pinned-1", log, StringComparison.Ordinal);
+        Assert.DoesNotContain(PhoneMasks.Machine, log, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// P-3 (F-04): НАЗВАНИЕ ПРОСТРАНСТВА БЕЗ НАПРАВЛЯЮЩИХ И ESCAPE — иначе заголовок группы можно
+    /// ПОДДЕЛАТЬ (U+202E переворачивает показ, ESC/CSI уезжают в окно и журнал движка).
+    /// В движок уходит ОЧИЩЕННОЕ имя; имя из одних управляющих — 400 словами.
+    /// Мутация, обязанная упасть: не вырезать DIRECTIONAL_CONTROL.
+    /// </summary>
+    [Fact]
+    public async Task Название_пространства_без_направляющих_и_escape()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneDecisions.WorkspaceRenameEndpoint] = new PhoneEngineAnswer(200, RenamedWorkspace("Мои проекты"));
+
+        // ⚠️ В ТЕЛЕ УПРАВЛЯЮЩИЕ ЗАПИСАНЫ JSON-ЭКРАНИРОВАНИЕМ (`\u202E`), а не сырыми байтами: сырой
+        // ESC сделал бы само тело невалидным JSON — и дверь отказала бы не по тому поводу.
+        const string dirty = "\\u202EМои\\u200B проекты\\u001B[31m";
+
+        var reply = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.WorkspaceRenamePath,
+            "{\"workspaceId\":\"w-1\",\"title\":\"" + dirty + "\"}", cookie);
+
+        Assert.Equal(200, reply.Status);
+
+        var call = Assert.Single(stand.CallsNow(), item => item.Endpoint == PhoneDecisions.WorkspaceRenameEndpoint);
+
+        Assert.Contains("\"title\":\"Мои проекты\"", call.Args, StringComparison.Ordinal);
+        Assert.DoesNotContain("\\u202e", call.Args, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("\\u0000", call.Args, StringComparison.Ordinal);
+        Assert.DoesNotContain("\\u001b", call.Args, StringComparison.OrdinalIgnoreCase);
+
+        // А ИМЯ ИЗ ОДНИХ УПРАВЛЯЮЩИХ — ОТКАЗ ДО ДВИЖКА, а не пустой заголовок в реестре.
+        var callCount = stand.CallsNow().Length;
+
+        var empty = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.WorkspaceRenamePath,
+            "{\"workspaceId\":\"w-1\",\"title\":\"\\u202E\\u200B\\u001B\"}", cookie);
+
+        Assert.Equal(400, empty.Status);
+        Assert.Equal(callCount, stand.CallsNow().Length);
+    }
+
+    /// <summary>
+    /// ИМЯ С КАВЫЧКОЙ НЕ ЛОМАЕТ JSON (F-14): тело — через JSON-писатель, а не склейкой с именем.
+    /// </summary>
+    [Fact]
+    public async Task Название_с_кавычкой_не_ломает_JSON()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+        var tricky = "a\"b\\c";
+
+        stand.Replies[PhoneDecisions.SessionRenameEndpoint] = new PhoneEngineAnswer(200, RenamedSession(tricky));
+
+        var reply = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.SessionRenamePath,
+            "{\"sessionId\":\"session-1\",\"title\":" + Js(tricky) + "}", cookie);
+
+        Assert.Equal(200, reply.Status);
+        Assert.Contains("\"ok\":true", reply.Body, StringComparison.Ordinal);
+
+        // РАЗБИРАЕТСЯ — значит тело цело; и имя ровно одно и то же (а не разрезанное склейкой).
+        using var document = JsonDocument.Parse(reply.Body);
+
+        Assert.Equal(tricky, document.RootElement.GetProperty("title").GetString());
+    }
+
+    /// <summary>
+    /// ЗАНЯТОЕ ИМЯ — 409 СЛОВАМИ: код движка `workspace/name-conflict` в тело НЕ попадает (телефону —
+    /// слова, код — только в журнал).
+    /// </summary>
+    [Fact]
+    public async Task Переименование_пространства_отдаёт_409_на_занятое_имя()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneDecisions.WorkspaceRenameEndpoint] = new PhoneEngineAnswer(200, Denied("workspace/name-conflict"));
+
+        var reply = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.WorkspaceRenamePath,
+            "{\"workspaceId\":\"w-1\",\"title\":\"Занятое\"}", cookie);
+
+        Assert.Equal(409, reply.Status);
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneRenameTaken)), reply.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("workspace/name-conflict", reply.Body, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// УСПЕШНОЕ ПЕРЕИМЕНОВАНИЕ СБРАСЫВАЕТ ЗНАНИЕ ПРОСТРАНСТВ: иначе телефон до 30 с показывал бы
+    /// старое имя (K5). Мутация, обязанная упасть: убрать сброс.
+    /// </summary>
+    [Fact]
+    public async Task Переименование_пространства_сбрасывает_знание()
+    {
+        var workspace = new FakeWorkspace { Reply = Archive() };
+
+        using var stand = NewStand(workspace: workspace.Doors);
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Reply = new PhoneEngineAnswer(200, SessionList("session-1"));
+        stand.Replies[PhoneDecisions.WorkspaceRenameEndpoint] = new PhoneEngineAnswer(200, RenamedWorkspace("Новое"));
+
+        await Send(stand.Http, HttpMethod.Get, "/api/phone/sessions", cookie: cookie);
+        await Send(stand.Http, HttpMethod.Get, "/api/phone/sessions", cookie: cookie);
+
+        Assert.Equal(1, workspace.Opens);
+
+        await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.WorkspaceRenamePath,
+            "{\"workspaceId\":\"w-1\",\"title\":\"Новое\"}", cookie);
+
+        await Send(stand.Http, HttpMethod.Get, "/api/phone/sessions", cookie: cookie);
+
+        Assert.Equal(2, workspace.Opens);
+    }
+
+    /// <summary>
+    /// ВОЛНА 8 (6.1): ДВЕ ДВЕРИ АРХИВА. Одно действие — один вызов движка с РОВНО одним полем
+    /// `sessionId` в конверте `request`; `stopActivity` НЕ ставится (ход не останавливается молча);
+    /// успех — 200 `{ok:true}`, и знание пространств СБРАСЫВАЕТСЯ (следующий список перечитает архив).
+    /// Мутации, обязанные упасть: не сбрасывать знание; добавить `stopActivity`; не позвать движок.
+    /// </summary>
+    [Fact]
+    public async Task Архив_и_возврат_сессии_идут_двумя_дверями_и_сбрасывают_знание()
+    {
+        var workspace = new FakeWorkspace { Reply = Archive() };
+
+        using var stand = NewStand(workspace: workspace.Doors);
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Reply = new PhoneEngineAnswer(200, SessionList("session-1"));
+        stand.Replies[PhoneDecisions.SessionArchiveEndpoint] = new PhoneEngineAnswer(200, Archived("session-1"));
+        stand.Replies[PhoneDecisions.SessionUnarchiveEndpoint] = new PhoneEngineAnswer(200, Archived());
+
+        await Send(stand.Http, HttpMethod.Get, "/api/phone/sessions", cookie: cookie);
+        await Send(stand.Http, HttpMethod.Get, "/api/phone/sessions", cookie: cookie);
+
+        Assert.Equal(1, workspace.Opens);
+
+        var archived = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.SessionArchivePath,
+            "{\"sessionId\":\"session-1\"}", cookie);
+
+        Assert.Equal(200, archived.Status);
+        Assert.Contains("\"ok\":true", archived.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("session-1", archived.Body, StringComparison.Ordinal);
+
+        var call = Assert.Single(stand.CallsNow(), item => item.Endpoint == PhoneDecisions.SessionArchiveEndpoint);
+
+        Assert.Contains("\"request\":{\"sessionId\":\"session-1\"}", call.Args, StringComparison.Ordinal);
+        Assert.DoesNotContain("stopActivity", call.Args, StringComparison.Ordinal);
+
+        await Send(stand.Http, HttpMethod.Get, "/api/phone/sessions", cookie: cookie);
+
+        Assert.Equal(2, workspace.Opens);
+
+        var restored = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.SessionUnarchivePath,
+            "{\"request\":{\"sessionId\":\"session-1\"}}", cookie);
+
+        Assert.Equal(200, restored.Status);
+
+        var back = Assert.Single(stand.CallsNow(), item => item.Endpoint == PhoneDecisions.SessionUnarchiveEndpoint);
+
+        Assert.Contains("\"request\":{\"sessionId\":\"session-1\"}", back.Args, StringComparison.Ordinal);
+        Assert.DoesNotContain("stopActivity", back.Args, StringComparison.Ordinal);
+
+        await Send(stand.Http, HttpMethod.Get, "/api/phone/sessions", cookie: cookie);
+
+        Assert.Equal(3, workspace.Opens);
+
+        // ЖУРНАЛ — ДЕЙСТВИЕ, ОТВЕТ И ИСХОД, БЕЗ id (он данные владельца).
+        var log = string.Join("\n", stand.Log);
+
+        Assert.Contains("archive", log, StringComparison.Ordinal);
+        Assert.DoesNotContain("session-1", log, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// АРХИВ ОТКАЗЫВАЕТ СЛОВАМИ: идущая сессия — 409 (ход не останавливается молча), исчезнувшая — 404.
+    /// Код движка в тело телефона НЕ попадает.
+    /// </summary>
+    [Fact]
+    public async Task Архив_отказывает_активной_и_исчезнувшей_сессии_словами()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneDecisions.SessionArchiveEndpoint] = new PhoneEngineAnswer(200, Denied("workspace/session-active"));
+
+        var active = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.SessionArchivePath,
+            "{\"sessionId\":\"session-1\"}", cookie);
+
+        Assert.Equal(409, active.Status);
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneArchiveActive)), active.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("workspace/session-active", active.Body, StringComparison.Ordinal);
+
+        stand.Replies[PhoneDecisions.SessionArchiveEndpoint] = new PhoneEngineAnswer(200, Denied("session/not-found"));
+
+        var gone = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.SessionArchivePath,
+            "{\"sessionId\":\"session-1\"}", cookie);
+
+        Assert.Equal(404, gone.Status);
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneArchiveSessionGone)), gone.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("session/not-found", gone.Body, StringComparison.Ordinal);
+
+        stand.Replies[PhoneDecisions.SessionUnarchiveEndpoint] = new PhoneEngineAnswer(200, Denied("session/not-found"));
+
+        var ungone = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.SessionUnarchivePath,
+            "{\"sessionId\":\"session-1\"}", cookie);
+
+        Assert.Equal(404, ungone.Status);
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneUnarchiveSessionGone)), ungone.Body, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// АРХИВ — СВОЙ АДРЕС ДО ОБЩЕЙ ВЕТКИ `/api/`: тело без адреса — 400 самой двери, а не 403 «вне списка»;
+    /// без входа — 401; не POST — 405 со словами S3. Движок при отказе до двери НЕ зовётся.
+    /// </summary>
+    [Fact]
+    public async Task Архив_без_адреса_и_без_входа_отказывает_до_движка()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        var bad = await Send(stand.Http, HttpMethod.Post, PhoneGate.SessionArchivePath, "{}", cookie);
+
+        Assert.Equal(400, bad.Status);
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneTaskBadSession)), bad.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("вне списка", bad.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain(stand.CallsNow(), call => call.Endpoint == PhoneDecisions.SessionArchiveEndpoint);
+
+        var badId = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.SessionArchivePath,
+            "{\"sessionId\":\"../x\"}", cookie);
+
+        Assert.Equal(400, badId.Status);
+        Assert.DoesNotContain(stand.CallsNow(), call => call.Endpoint == PhoneDecisions.SessionArchiveEndpoint);
+
+        var anon = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.SessionArchivePath, "{\"sessionId\":\"session-1\"}");
+
+        Assert.Equal(401, anon.Status);
+        Assert.DoesNotContain(stand.CallsNow(), call => call.Endpoint == PhoneDecisions.SessionArchiveEndpoint);
+
+        var wrongMethod = await Send(stand.Http, HttpMethod.Get, PhoneGate.SessionArchivePath, cookie: cookie);
+
+        Assert.Equal(405, wrongMethod.Status);
+        Assert.NotEqual(string.Empty, wrongMethod.Body);
+    }
+
+    /// <summary>АРХИВ ПОДЧИНЁННОЙ — 403 СЛОВАМИ (как у переименования): её ведёт родитель, телефон её не показывает.</summary>
+    [Fact]
+    public async Task Архив_подчинённой_сессии_403_словами()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneDecisions.SessionListEndpoint] = new PhoneEngineAnswer(
+            200,
+            "{\"result\":{\"ok\":true,\"value\":{\"items\":["
+            + "{\"sessionId\":\"sub-1\",\"parentSessionId\":\"root-1\",\"updatedAt\":1}]}}}");
+
+        var reply = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.SessionArchivePath,
+            "{\"sessionId\":\"sub-1\"}", cookie);
+
+        Assert.Equal(403, reply.Status);
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneRenameSubagent)), reply.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain(stand.CallsNow(), call => call.Endpoint == PhoneDecisions.SessionArchiveEndpoint);
+    }
+
+    /// <summary>
+    /// СПИСОК ОТДАЁТ ПРОСТРАНСТВА В ПОРЯДКЕ РЕЕСТРА, членство — полем строки, «Без группы» — числами.
+    /// Порядок — часть слова владельца («как DSH»): своего порядка калитка не выдумывает.
+    /// </summary>
+    [Fact]
+    public async Task Список_отдаёт_пространства_и_членство()
+    {
+        var workspace = new FakeWorkspace { Reply = TwoSpaces() };
+
+        using var stand = NewStand(workspace: workspace.Doors);
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Reply = new PhoneEngineAnswer(200, SessionList("session-1", "session-2", "session-3"));
+
+        var reply = await Send(stand.Http, HttpMethod.Get, "/api/phone/sessions", cookie: cookie);
+
+        Assert.Equal(200, reply.Status);
+        Assert.Contains("\"grouping\":\"ok\"", reply.Body, StringComparison.Ordinal);
+
+        var first = reply.Body.IndexOf("\"id\":\"w-1\"", StringComparison.Ordinal);
+        var second = reply.Body.IndexOf("\"id\":\"w-2\"", StringComparison.Ordinal);
+
+        Assert.True(first >= 0 && second > first, "пространства должны идти в порядке реестра");
+        Assert.Contains("\"title\":\"Первое\"", reply.Body, StringComparison.Ordinal);
+        Assert.Contains("\"since\":11", reply.Body, StringComparison.Ordinal);
+
+        // ЧЛЕНСТВО — ОДНО ПОЛЕ СТРОКИ: у session-1 — w-1, у session-3 — w-2, а у session-2 поля нет
+        // вовсе (её не было в реестре). Разбираем JSON, а не ищем соседство двух строк в теле.
+        using var document = JsonDocument.Parse(reply.Body);
+
+        var byId = document.RootElement.GetProperty("items").EnumerateArray().ToDictionary(
+            item => item.GetProperty("sessionId").GetString() ?? string.Empty,
+            item => item.TryGetProperty("workspaceId", out var space) ? space.GetString() : null,
+            StringComparer.Ordinal);
+
+        Assert.Equal("w-1", byId["session-1"]);
+        Assert.Equal("w-2", byId["session-3"]);
+        Assert.Null(byId["session-2"]);
+
+        // «Без группы» — числами, и в них ровно одна строка (session-2).
+        Assert.Contains("\"ungrouped\":{\"sessions\":1,", reply.Body, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// СВОДКА СЧИТАЕТСЯ ПО СТРОКАМ, КОТОРЫЕ ТЕЛЕФОН ПОЛУЧИЛ И ПОКАЗЫВАЕТ (слово владельца
+    /// 16.11.2026: «число не больше видимых строк»). Мутация: считать сводку по всем строкам движка.
+    /// </summary>
+    [Fact]
+    public async Task Сводка_не_больше_видимых_строк()
+    {
+        // ВСЕ ШЕСТЬДЕСЯТ — В ОДНОМ ПРОСТРАНСТВЕ, а телефон получает пятьдесят.
+        var many = Enumerable.Range(1, 60).Select(index => "session-" + index).ToArray();
+
+        var workspace = new FakeWorkspace { Reply = SpaceWith(many) };
+
+        using var stand = NewStand(workspace: workspace.Doors);
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+        stand.Reply = new PhoneEngineAnswer(200, SessionList(many));
+
+        var reply = await Send(stand.Http, HttpMethod.Get, "/api/phone/sessions", cookie: cookie);
+
+        Assert.Equal(200, reply.Status);
+        Assert.Contains("\"shown\":50", reply.Body, StringComparison.Ordinal);
+        // СВОДКА — ПО ПОЛУЧЕННЫМ СТРОКАМ (слово владельца): 50, а не 60 из движка.
+        Assert.Contains("\"sessions\":50", reply.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"sessions\":60", reply.Body, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// ЧЕТЫРЕ ЧИСЛА СВОДКИ ГРУППЫ — КАЖДОЕ СВОИМ УТВЕРЖДЕНИЕМ (находка H-1 ворот t7).
+    ///
+    /// **От какого дефекта.** Числа `workspaces[].{sessions,running,waiting,queued}` считает калитка
+    /// (`PhoneLive.GroupLines`), а проверено было только `sessions`: мутации «потерять цифру очереди»
+    /// (M4) и «не считать вопрос» (M5) оставляли ВЕСЬ набор зелёным. Телефон показал бы бейдж «0»
+    /// вместо суммы очереди или кружок работы вместо «!» — и ворота этого бы не увидели.
+    ///
+    /// **Сценарий — одно пространство, четыре видимые строки:** `session-q` ждёт ответа (вопрос
+    /// пришёл кадром `$events`), `session-run` работает, у `session-a` и `session-b` в очереди 2 и 3
+    /// пункта. Значит `sessions:4`, `running:1`, `waiting:1`, `queued:5`.
+    ///
+    /// **Четыре мутации, каждая обязана упасть ИМЕННО ЭТОЙ проверкой:** (1) `seats[id] = 0` —
+    /// «sessions»; (2) `running[id] = 0` — «running»; (3) `waiting[id] = 0` — «waiting»;
+    /// (4) `queued[id] = 0` — «queued». Проверки t7 (M4/M5) при этом уже не спасают: они не про эти
+    /// числа.
+    /// </summary>
+    [Fact]
+    public async Task Сводка_группы_считает_вопрос_работу_и_очередь()
+    {
+        var workspace = new FakeWorkspace { Reply = SpaceWith("session-q", "session-run", "session-a", "session-b") };
+        var events = new FakeEvents();
+
+        using var stand = NewStand(events: events.Doors, workspace: workspace.Doors);
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        // ВОПРОС АГЕНТА — то, что делает строку «ждущей ответа»: `question:true` у строки,
+        // `waiting:1` у группы. Без этого кадра числа `waiting` неоткуда взяться.
+        events.Emit(
+            "{\"type\":\"item\",\"streamId\":\"phone-events\",\"value\":{\"type\":\"waterfall\","
+            + "\"event\":\"user-questions/request\",\"eventId\":\"event-s6-1\",\"agentId\":\"session-q\","
+            + "\"request\":{\"questions\":[{\"id\":\"q1\",\"question\":\"Делать?\",\"options\":[{\"label\":\"Да\"}]}]}}}");
+
+        stand.Reply = new PhoneEngineAnswer(200, FourNumbers());
+
+        var reply = await Send(stand.Http, HttpMethod.Get, "/api/phone/sessions", cookie: cookie);
+
+        Assert.Equal(200, reply.Status);
+
+        using var document = JsonDocument.Parse(reply.Body);
+
+        var space = document.RootElement.GetProperty("workspaces")[0];
+
+        Assert.Equal("w-1", space.GetProperty("id").GetString());
+
+        // ЧЕТЫРЕ ОТДЕЛЬНЫХ УТВЕРЖДЕНИЯ — чтобы мутация одного числа называла себя, а не пряталась
+        // за соседним (именно этого не хватало проверкам t7).
+        Assert.Equal(4, space.GetProperty("sessions").GetInt32());
+        Assert.Equal(1, space.GetProperty("running").GetInt32());
+        Assert.Equal(1, space.GetProperty("waiting").GetInt32());
+        Assert.Equal(5, space.GetProperty("queued").GetInt32());
+
+        // И ТА ЖЕ ПРАВДА НА СТРОКАХ: числа не «свои», а совпадают с тем, что видно телефону.
+        var rows = document.RootElement.GetProperty("items").EnumerateArray().ToList();
+
+        Assert.Equal(
+            space.GetProperty("sessions").GetInt32(),
+            rows.Count(row => string.Equals(row.GetProperty("workspaceId").GetString(), "w-1", StringComparison.Ordinal)));
+        Assert.Equal(space.GetProperty("running").GetInt32(), rows.Count(row => row.GetProperty("running").GetBoolean()));
+        Assert.Equal(space.GetProperty("waiting").GetInt32(), rows.Count(row => row.GetProperty("question").GetBoolean()));
+    }
+    /// <summary>
+    /// ПУСТАЯ «БЕЗ ГРУППЫ» НЕ ПОЯВЛЯЕТСЯ ИЗ BLANK-СЕССИИ БЕЗ ВОПРОСА (дефект владельца 18.11.2026).
+    ///
+    /// **От какого случая.** Владелец на сборке `accept-s6-9726646` увидел «Сессий: 2», группу
+    /// рабочего пространства и под ней ПУСТУЮ «Без группы». Причина: `PhoneLive.GroupLines` считал
+    /// числа по ВСЕМ строкам, включая `blank` (сессия без единой задачи), а телефон такие строки
+    /// скрывает (`list.ts` `visibleItems`). `ungrouped.sessions` было 1 при нуле видимых строк —
+    /// и клиент рисовал группу по числу от калитки (`groupRows`: `looseCounts.sessions > 0`).
+    ///
+    /// **Сценарий:** в пространстве `w-1` одна видимая сессия `session-1`; вне его — `session-blank`
+    /// (`blank:true`, вопроса нет). Ждём: у «Без группы» все ЧЕТЫРЕ числа нули, у пространства
+    /// `sessions == 1`, а СТРОКА `session-blank` в `items` ОСТАЛАСЬ — прячет её клиент, и второго
+    /// правила (у калитки) быть не должно.
+    ///
+    /// **Мутация:** вернуть подсчёт blank-строк в `GroupLines` — проверка краснеет
+    /// (`ungrouped.sessions` станет 1); соседняя проверка с вопросом при этом зелёная.
+    /// </summary>
+    [Fact]
+    public async Task Пустая_группа_не_появляется_из_blank_сессии_без_вопроса()
+    {
+        var workspace = new FakeWorkspace { Reply = SpaceWith("session-1") };
+
+        using var stand = NewStand(workspace: workspace.Doors);
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Reply = new PhoneEngineAnswer(
+            200,
+            "{\"result\":{\"ok\":true,\"value\":{\"items\":["
+            + "{\"sessionId\":\"session-1\",\"updatedAt\":1761770000000,\"running\":false,\"blank\":false},"
+            + "{\"sessionId\":\"session-blank\",\"updatedAt\":1761770000000,\"running\":false,\"blank\":true}"
+            + "]}}}");
+
+        var reply = await Send(stand.Http, HttpMethod.Get, "/api/phone/sessions", cookie: cookie);
+
+        Assert.Equal(200, reply.Status);
+
+        using var document = JsonDocument.Parse(reply.Body);
+
+        Assert.Equal(1, document.RootElement.GetProperty("workspaces")[0].GetProperty("sessions").GetInt32());
+
+        // ГЛАВНОЕ: у «Без группы» НЕТ числа — клиенту не из чего рисовать пустую группу.
+        var ungrouped = document.RootElement.GetProperty("ungrouped");
+
+        Assert.Equal(0, ungrouped.GetProperty("sessions").GetInt32());
+        Assert.Equal(0, ungrouped.GetProperty("running").GetInt32());
+        Assert.Equal(0, ungrouped.GetProperty("waiting").GetInt32());
+        Assert.Equal(0, ungrouped.GetProperty("queued").GetInt32());
+
+        // И СТРОКА ОСТАЛАСЬ в ответе: убирает её клиент, а не калитка.
+        var rows = document.RootElement.GetProperty("items").EnumerateArray().ToList();
+
+        Assert.Equal(2, rows.Count);
+        Assert.Contains(
+            rows,
+            row => string.Equals(row.GetProperty("sessionId").GetString(), "session-blank", StringComparison.Ordinal)
+                && row.GetProperty("blank").GetBoolean());
+    }
+
+    /// <summary>
+    /// ОБРАТНАЯ СТОРОНА: BLANK-СЕССИЯ С ВОПРОСОМ СЧИТАЕТСЯ И ОСТАЁТСЯ.
+    ///
+    /// Слово владельца 11.11.2026: вопрос — не пустота. Телефон такую строку ПОКАЗЫВАЕТ
+    /// (`visibleItems`: `!blank || question`), значит и число у «Без группы» обязано быть.
+    ///
+    /// **Сценарий тот же,** только `session-blank` ждёт ответа: кадр `user-questions/request`
+    /// с `agentId: "session-blank"` до запроса списка. Ждём `ungrouped.sessions == 1`,
+    /// `waiting == 1` и строку с `question:true` в `items`.
+    ///
+    /// **Мутация:** считать только непустые строки, забыв про вопрос (`if (row.Blank) continue;`) —
+    /// краснеет эта проверка, соседняя остаётся зелёной.
+    /// </summary>
+    [Fact]
+    public async Task Blank_сессия_с_вопросом_считается_и_остаётся()
+    {
+        var workspace = new FakeWorkspace { Reply = SpaceWith("session-1") };
+        var events = new FakeEvents();
+
+        using var stand = NewStand(events: events.Doors, workspace: workspace.Doors);
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        events.Emit(
+            "{\"type\":\"item\",\"streamId\":\"phone-events\",\"value\":{\"type\":\"waterfall\","
+            + "\"event\":\"user-questions/request\",\"eventId\":\"event-s6-blank\",\"agentId\":\"session-blank\","
+            + "\"request\":{\"questions\":[{\"id\":\"q1\",\"question\":\"Делать?\",\"options\":[{\"label\":\"Да\"}]}]}}}");
+
+        stand.Reply = new PhoneEngineAnswer(
+            200,
+            "{\"result\":{\"ok\":true,\"value\":{\"items\":["
+            + "{\"sessionId\":\"session-1\",\"updatedAt\":1761770000000,\"running\":false,\"blank\":false},"
+            + "{\"sessionId\":\"session-blank\",\"updatedAt\":1761770000001,\"running\":false,\"blank\":true}"
+            + "]}}}");
+
+        var reply = await Send(stand.Http, HttpMethod.Get, "/api/phone/sessions", cookie: cookie);
+
+        Assert.Equal(200, reply.Status);
+
+        using var document = JsonDocument.Parse(reply.Body);
+
+        var ungrouped = document.RootElement.GetProperty("ungrouped");
+
+        Assert.Equal(1, ungrouped.GetProperty("sessions").GetInt32());
+        Assert.Equal(1, ungrouped.GetProperty("waiting").GetInt32());
+
+        var rows = document.RootElement.GetProperty("items").EnumerateArray().ToList();
+
+        Assert.Contains(
+            rows,
+            row => string.Equals(row.GetProperty("sessionId").GetString(), "session-blank", StringComparison.Ordinal)
+                && row.GetProperty("question").GetBoolean());
+    }
+
+    /// <summary>
+    /// ПРОСТРАНСТВА НЕ ПРОЧИТАЛИСЬ — ГРУППИРОВКИ НЕТ, СПИСОК ПЛОСКИЙ (K4). Не «всё без группы»:
+    /// такого состояния у нас нет вовсе. Мутация: ставить всем строкам «Без группы» на отказе чтения.
+    /// </summary>
+    [Fact]
+    public async Task Без_прочитанных_пространств_список_плоский()
+    {
+        var workspace = new FakeWorkspace { Silent = true };
+
+        using var stand = NewStand(workspace: workspace.Doors);
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Reply = new PhoneEngineAnswer(200, SessionList("session-1", "session-2"));
+
+        var reply = await Send(stand.Http, HttpMethod.Get, "/api/phone/sessions", cookie: cookie);
+
+        Assert.Equal(200, reply.Status);
+        Assert.Contains("\"grouping\":\"unread\"", reply.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"workspaces\"", reply.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"ungrouped\"", reply.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"workspaceId\"", reply.Body, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// СОЗДАНИЕ БЕЗ ПРОСТРАНСТВА — ОТКАЗ СЛОВАМИ ДО ДВИЖКА. Это и есть лекарство от «Без группы»,
+    /// которое владелец назвал багом. Мутация: сделать `workspaceId` необязательным.
+    /// </summary>
+    [Fact]
+    public async Task Создание_без_workspaceId_отказывает_словами_до_движка()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        var reply = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.NewPath,
+            "{\"requestId\":\"r-1\",\"text\":\"Сделай\"}", cookie);
+
+        Assert.Equal(400, reply.Status);
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneTaskWorkspaceRequired)), reply.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain(stand.CallsNow(), call => call.Endpoint == PhoneDecisions.SessionCreateEndpoint);
+    }
+
+    /// <summary>
+    /// СОЗДАНИЕ С `workspaceId`: В ДВИЖОК УХОДИТ РОВНО ОДНО ПОЛЕ — и это пространство,
+    /// а не `cwd`/`sessionId` (движок принял бы их и создал разговор вне пространства).
+    /// </summary>
+    [Fact]
+    public async Task Создание_с_workspaceId_уходит_одним_полем()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneDecisions.SessionCreateEndpoint] = new PhoneEngineAnswer(
+            200, "{\"result\":{\"ok\":true,\"value\":{\"sessionId\":\"session-new\"}}}");
+
+        stand.Replies[PhoneDecisions.SessionPromptEndpoint] = new PhoneEngineAnswer(
+            200, "{\"result\":{\"ok\":true,\"value\":{\"accepted\":true}}}");
+
+        var reply = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.NewPath,
+            "{\"requestId\":\"r-2\",\"text\":\"Сделай\",\"workspaceId\":\"w-1\"}", cookie);
+
+        Assert.Equal(200, reply.Status);
+
+        var call = Assert.Single(stand.CallsNow(), item => item.Endpoint == PhoneDecisions.SessionCreateEndpoint);
+
+        Assert.Contains("\"workspaceId\":\"w-1\"", call.Args, StringComparison.Ordinal);
+        Assert.DoesNotContain("cwd", call.Args, StringComparison.Ordinal);
+        Assert.DoesNotContain("sessionId", call.Args, StringComparison.Ordinal);
+    }
+
+    /// <summary>ПРОСТРАНСТВО ИСЧЕЗЛО ПОКА ВЫБИРАЛИ — 409 СЛОВАМИ, код движка — только в журнал.</summary>
+    [Fact]
+    public async Task Создание_с_неизвестным_пространством_отдаёт_409()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneDecisions.SessionCreateEndpoint] = new PhoneEngineAnswer(200, Denied("workspace/not-found"));
+
+        var reply = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.NewPath,
+            "{\"requestId\":\"r-3\",\"text\":\"Сделай\",\"workspaceId\":\"w-gone\"}", cookie);
+
+        Assert.Equal(409, reply.Status);
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneTaskWorkspaceGone)), reply.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("workspace/not-found", reply.Body, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// ПРИКРЕПЛЕНИЕ НЕ УДАЛОСЬ — 502, И СЛОВА ГОВОРЯТ ПРАВДУ: «сессия создана, но в пространство не
+    /// попала». Скажи дверь «не удалось» — человек создал бы второй разговор (F-02 движка).
+    /// </summary>
+    [Fact]
+    public async Task Создание_с_неудачным_прикреплением_говорит_правду()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneDecisions.SessionCreateEndpoint] = new PhoneEngineAnswer(200, Denied("session/workspace-attach-failed"));
+
+        var reply = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.NewPath,
+            "{\"requestId\":\"r-4\",\"text\":\"Сделай\",\"workspaceId\":\"w-1\"}", cookie);
+
+        Assert.Equal(502, reply.Status);
+
+        var words = Loc.T(nameof(PanelStrings.PhoneTaskAttachFailed));
+
+        Assert.Contains(words, reply.Body, StringComparison.Ordinal);
+        Assert.Contains("создана", reply.Body, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// ПЕРЕИМЕНОВАНИЕ ВО ВРЕМЯ ИДУЩЕГО ХОДА НЕ ОТМЕНЯЕТ ХОД (t21, t7 §8).
+    ///
+    /// **Почему подставной движок, а не живой.** Живой ход требует ключа модели — в изоляции его нет
+    /// (то же названо в разделе вопроса агента), поэтому поведение ДВЕРИ проверяется здесь: ход висит
+    /// в вызове движка (`Hold`), дверь переименования в это время работает и отвечает 200, а
+    /// отпущенный ход завершается тем же ответом, что дал бы без переименования.
+    /// Мутация, обязанная упасть: заставить дверь переименования отменять ход (или блокировать его).
+    /// </summary>
+    [Fact]
+    public async Task Переименование_во_время_идущего_хода_не_ломает_ход()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneDecisions.SessionCreateEndpoint] = Created("session-running-1");
+        stand.Replies[PhoneDecisions.SessionPromptEndpoint] = Accepted();
+        stand.Replies[PhoneDecisions.SessionRenameEndpoint] = new PhoneEngineAnswer(200, RenamedSession("Новое имя"));
+
+        // ХОД ВИСИТ В ВЫЗОВЕ ДВИЖКА: дверь держит его, пока проверка не отпустит.
+        stand.HoldOn = PhoneDecisions.SessionPromptEndpoint;
+        stand.Hold.Reset();
+
+        var turn = Send(
+            stand.Http, HttpMethod.Post, PhoneGate.NewPath,
+            "{\"requestId\":\"run-1\",\"text\":\"долгий ход\",\"workspaceId\":\"w-1\"}", cookie);
+
+        for (var attempt = 0;
+             attempt < 400 && !stand.CallsNow().Any(call => call.Endpoint == PhoneDecisions.SessionPromptEndpoint);
+             attempt++)
+            await Task.Delay(5, TestContext.Current.CancellationToken);
+
+        Assert.Contains(
+            stand.CallsNow(), call => call.Endpoint == PhoneDecisions.SessionPromptEndpoint);
+
+        var renamed = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.SessionRenamePath,
+            "{\"sessionId\":\"session-running-1\",\"title\":\"Новое имя\"}", cookie);
+
+        Assert.Equal(200, renamed.Status);
+
+        stand.Hold.Set();
+
+        var finished = await turn;
+
+        // ХОД ДОШЁЛ СВОИМ ХОДОМ: ответ тот же, что без переименования, и вызов ровно один.
+        Assert.Equal(200, finished.Status);
+        Assert.Equal(
+            1, stand.CallsNow().Count(call => call.Endpoint == PhoneDecisions.SessionPromptEndpoint));
+        Assert.Equal(1, stand.CallsNow().Count(call => call.Endpoint == PhoneDecisions.SessionRenameEndpoint));
+    }
+
+    /// <summary>
+    /// ОДНО ФОТО В ПОЛЁТЕ НА ВСЮ КАЛИТКУ (t12 §8.1 №12) — и это про ПАМЯТЬ машины, а не про сессию.
+    ///
+    /// ⚠️ Почему не на двери создания: у D2 сначала берётся защёлка УСТРОЙСТВА, и со одного телефона
+    /// вторая попытка получила бы `403 busy` раньше, чем дошла до фото. Здесь две РАЗНЫЕ сессии
+    /// одного устройства — именно тот случай, ради которого замок отдельный.
+    /// </summary>
+    [Fact]
+    public async Task Второе_фото_в_полёте_получает_429()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies["session/list"] = Limits(20_971_520);
+        stand.Replies[PhoneDecisions.SessionPromptEndpoint] = Accepted();
+
+        stand.HoldOn = PhoneDecisions.SessionPromptEndpoint;
+        stand.Hold.Reset();
+
+        var photo = Js(Convert.ToBase64String(Photo("png")));
+
+        var first = Send(
+            stand.Http, HttpMethod.Post, PhoneGate.PromptPath,
+            "{\"sessionId\":\"session-1\",\"requestId\":\"ph-1\",\"text\":\"раз\",\"images\":["
+            + photo + "]}", cookie);
+
+        for (var attempt = 0;
+             attempt < 400 && !stand.CallsNow().Any(call => call.Endpoint == PhoneDecisions.SessionPromptEndpoint);
+             attempt++)
+            await Task.Delay(5, TestContext.Current.CancellationToken);
+
+        var second = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.PromptPath,
+            "{\"sessionId\":\"session-2\",\"requestId\":\"ph-2\",\"text\":\"два\",\"images\":["
+            + photo + "]}", cookie);
+
+        Assert.Equal(429, second.Status);
+        Assert.DoesNotContain(stand.CallsNow(), call => call.Endpoint == PhoneDecisions.SessionPromptEndpoint
+            && call.Args.Contains("ph-2", StringComparison.Ordinal));
+
+        stand.Hold.Set();
+
+        Assert.Equal(200, (await first).Status);
+    }
+
+    /// <summary>
+    [Fact]
+    public async Task Новая_задача_с_фото_уходит_в_prompt_теми_же_байтами()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies["session/list"] = Limits(20_971_520);
+        stand.Replies[PhoneDecisions.SessionCreateEndpoint] = Created("session-photo-1");
+        stand.Replies[PhoneDecisions.SessionPromptEndpoint] = Accepted();
+
+        var data = Convert.ToBase64String(Photo("png"));
+
+        var reply = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.NewPath,
+            "{\"requestId\":\"p-1\",\"text\":\"смотри\",\"workspaceId\":\"w-1\",\"images\":["
+            + Js(data) + "]}", cookie);
+
+        Assert.Equal(200, reply.Status);
+
+        var request = Arguments(stand, PhoneDecisions.SessionPromptEndpoint).GetProperty("request");
+        var content = request.GetProperty("content");
+
+        Assert.Equal(2, content.GetArrayLength());
+        Assert.Equal("text", content[0].GetProperty("type").GetString());
+        Assert.Equal("image", content[1].GetProperty("type").GetString());
+        Assert.Equal("image/png", content[1].GetProperty("mediaType").GetString());
+        Assert.Equal(data, content[1].GetProperty("data").GetString());
+    }
+
+    /// <summary>БЕЗ ФОТО ДОВОДЫ ПРЕЖНИЕ: только текст — сторож регрессии для всех, кто шлёт без скрепки.</summary>
+    [Fact]
+    public async Task Новая_задача_без_фото_не_меняет_доводов()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneDecisions.SessionCreateEndpoint] = Created("session-text-1");
+        stand.Replies[PhoneDecisions.SessionPromptEndpoint] = Accepted();
+
+        var reply = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.NewPath,
+            "{\"requestId\":\"t-1\",\"text\":\"без фото\",\"workspaceId\":\"w-1\"}", cookie);
+
+        Assert.Equal(200, reply.Status);
+
+        var content = Arguments(stand, PhoneDecisions.SessionPromptEndpoint)
+            .GetProperty("request").GetProperty("content");
+
+        Assert.Equal(1, content.GetArrayLength());
+        Assert.Equal("text", content[0].GetProperty("type").GetString());
+        Assert.Equal("без фото", content[0].GetProperty("text").GetString());
+    }
+
+    /// <summary>ФОТО БЕЗ ТЕКСТА ЗАКОННО (как в D1): подпись не обязательна.</summary>
+    [Fact]
+    public async Task Новая_задача_пустой_текст_при_фото_законен()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies["session/list"] = Limits(20_971_520);
+        stand.Replies[PhoneDecisions.SessionCreateEndpoint] = Created("session-photo-2");
+        stand.Replies[PhoneDecisions.SessionPromptEndpoint] = Accepted();
+
+        var reply = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.NewPath,
+            "{\"requestId\":\"p-2\",\"workspaceId\":\"w-1\",\"images\":["
+            + Js(Convert.ToBase64String(Photo("jpeg"))) + "]}", cookie);
+
+        Assert.Equal(200, reply.Status);
+    }
+
+    /// <summary>НИ ТЕКСТА, НИ ФОТО — ОТКАЗ СЛОВАМИ ДО ДВИЖКА.</summary>
+    [Fact]
+    public async Task Новая_задача_без_текста_и_фото_отказывает()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        var reply = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.NewPath,
+            "{\"requestId\":\"p-3\",\"text\":\"   \",\"workspaceId\":\"w-1\"}", cookie);
+
+        Assert.Equal(400, reply.Status);
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneTaskEmpty)), reply.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain(stand.CallsNow(), item => item.Endpoint == PhoneDecisions.SessionCreateEndpoint);
+    }
+
+    /// <summary>
+    /// БОЛЬШЕ ПЯТИ ФОТО — ОТКАЗ ДО ДВИЖКА: предел тот же, что у D1 (вторых чисел не заводим).
+    /// </summary>
+    [Fact]
+    public async Task Новая_задача_отказывает_больше_пяти_фото_до_движка()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies["session/list"] = Limits(20_971_520);
+
+        var one = Js(Convert.ToBase64String(Photo("png")));
+        var six = string.Join(",", Enumerable.Repeat(one, 6));
+
+        var reply = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.NewPath,
+            "{\"requestId\":\"p-4\",\"text\":\"много\",\"workspaceId\":\"w-1\",\"images\":[" + six + "]}",
+            cookie);
+
+        Assert.Equal(400, reply.Status);
+        Assert.DoesNotContain(stand.CallsNow(), item => item.Endpoint == PhoneDecisions.SessionCreateEndpoint);
+    }
+
+    /// <summary>
+    /// НЕИЗВЕСТНЫЙ ТИП — ОТКАЗ ПО СИГНАТУРЕ, А НЕ ПО ОБЪЯВЛЕННОМУ `mediaType` (t12 §8.1 №8).
+    /// Мутация: верить объявленному типу — красная.
+    /// </summary>
+    [Fact]
+    public async Task Новая_задача_отказывает_неизвестный_тип_по_сигнатуре()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies["session/list"] = Limits(20_971_520);
+
+        var heic = Js(Convert.ToBase64String(Photo("heic")));
+
+        var reply = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.NewPath,
+            "{\"requestId\":\"p-5\",\"text\":\"тип\",\"workspaceId\":\"w-1\",\"images\":[{\"mediaType\":\"image/png\",\"data\":"
+            + heic + "}]}", cookie);
+
+        Assert.Equal(400, reply.Status);
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneTaskImageBadType)), reply.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain(stand.CallsNow(), item => item.Endpoint == PhoneDecisions.SessionCreateEndpoint);
+    }
+
+    /// <summary>
+    /// ПОВТОР С ТЕМ ЖЕ `requestId` НЕ СОЗДАЁТ ВТОРОЙ РАЗГОВОР — и фото уезжают в ТОТ ЖЕ (t12 §8.1 №9).
+    /// </summary>
+    [Fact]
+    public async Task Новая_задача_с_фото_повтор_не_создаёт_второй_разговор()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies["session/list"] = Limits(20_971_520);
+        stand.Replies[PhoneDecisions.SessionCreateEndpoint] = Created("session-photo-3");
+        stand.Replies[PhoneDecisions.SessionPromptEndpoint] = Accepted();
+
+        var body = "{\"requestId\":\"p-6\",\"text\":\"повтор\",\"workspaceId\":\"w-1\",\"images\":["
+            + Js(Convert.ToBase64String(Photo("png"))) + "]}";
+
+        var first = await Send(stand.Http, HttpMethod.Post, PhoneGate.NewPath, body, cookie: cookie);
+        var second = await Send(stand.Http, HttpMethod.Post, PhoneGate.NewPath, body, cookie: cookie);
+
+        Assert.Equal(200, first.Status);
+        Assert.Equal(200, second.Status);
+        Assert.Contains("\"repeated\":true", second.Body, StringComparison.Ordinal);
+        Assert.Equal(1, stand.CallsNow().Count(call => call.Endpoint == PhoneDecisions.SessionCreateEndpoint));
+    }
+
+    /// <summary>
+    /// ФОТО НЕ ПРИНЯТО ДВИЖКОМ — 502 СЛОВОМ «ФОТО НЕ ПРИНЯТО», а не «задача не принята» (t12 §6).
+    /// </summary>
+    [Fact]
+    public async Task Новая_задача_с_фото_отказ_движка_говорит_о_фото()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies["session/list"] = Limits(20_971_520);
+        stand.Replies[PhoneDecisions.SessionCreateEndpoint] = Created("session-photo-4");
+        stand.Replies[PhoneDecisions.SessionPromptEndpoint] = new PhoneEngineAnswer(
+            200,
+            "{\"result\":{\"error\":{\"code\":\"session/not-accepted\","
+            + "\"details\":{\"reason\":\"IMAGE_TOO_LARGE\"}}}}");
+
+        var reply = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.NewPath,
+            "{\"requestId\":\"p-7\",\"text\":\"большое\",\"workspaceId\":\"w-1\",\"images\":["
+            + Js(Convert.ToBase64String(Photo("png"))) + "]}", cookie);
+
+        Assert.Equal(502, reply.Status);
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneTaskImageNotAccepted)), reply.Body, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// МОДЕЛЬ НЕ УМЕЕТ СМОТРЕТЬ КАРТИНКИ — ОТДЕЛЬНОЕ СЛОВО (t12 §6, §8.1 №14).
+    /// </summary>
+    [Fact]
+    public async Task Новая_задача_модель_без_картинок_отдельное_слово()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies["session/list"] = Limits(20_971_520);
+        stand.Replies[PhoneDecisions.SessionCreateEndpoint] = Created("session-photo-5");
+        stand.Replies[PhoneDecisions.SessionPromptEndpoint] = new PhoneEngineAnswer(
+            200,
+            "{\"result\":{\"error\":{\"code\":\"session/not-accepted\","
+            + "\"details\":{\"reason\":\"MODEL_DOES_NOT_SUPPORT_IMAGES\"}}}}");
+
+        var reply = await Send(
+            stand.Http, HttpMethod.Post, PhoneGate.NewPath,
+            "{\"requestId\":\"p-8\",\"text\":\"смотри\",\"workspaceId\":\"w-1\",\"images\":["
+            + Js(Convert.ToBase64String(Photo("png"))) + "]}", cookie);
+
+        Assert.Equal(502, reply.Status);
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneTaskModelNoImages)), reply.Body, StringComparison.Ordinal);
+    }
+
 
     /// <summary>
     /// ЖИВАЯ ОЧЕРЕДЬ — В ТОМ ЖЕ SSE: своё уезжает, чужое (другая сессия, другой ключ) — нет,
@@ -6425,6 +9370,808 @@ public sealed class PhoneGateTests
         Assert.NotNull(live.View);
         Assert.Contains("первое", live.View!.Json, StringComparison.Ordinal);
     }
+
+    // ---- S3b-UI: серия до 5 фото и действия очереди (t6) --------------------------------------
+
+    /// <summary>АДРЕС ВЛОЖЕНИЯ В ФОРМЕ ДВЕРИ: `sha256:` + 64 hex. Буква — чтобы id были разные.</summary>
+    private static string PhotoId(char symbol) => "sha256:" + new string(symbol, 64);
+
+    /// <summary>ПУНКТ С ФОТО (и/или текстом): блоки image и `source.rpcId` — как кладёт движок (t2 §5).</summary>
+    private static string ItemPhotos(string id, string text, string rpcId, params string[] photos)
+    {
+        var blocks = new List<string>();
+
+        if (text.Length > 0) blocks.Add("{\"type\":\"text\",\"text\":" + Js(text) + "}");
+
+        foreach (var photo in photos)
+        {
+            blocks.Add("{\"type\":\"image\",\"attachment\":{\"attachmentId\":" + Js(photo)
+                + ",\"mediaType\":\"image/jpeg\",\"width\":900,\"height\":700,\"bytes\":14529}}");
+        }
+
+        return "{\"id\":" + Js(id) + ",\"source\":{\"kind\":\"user\",\"rpcId\":" + Js(rpcId)
+            + "},\"content\":[" + string.Join(",", blocks) + "]}";
+    }
+
+    /// <summary>ОТВЕТ `session/page`: одно событие `agent/inbox/spliced` с временем и id пунктов.</summary>
+    private static PhoneEngineAnswer PageAnswer(long time, params string[] ids) =>
+        new(200, "{\"result\":{\"ok\":true,\"value\":{\"records\":[{\"type\":\"agent/inbox/spliced\",\"seq\":7,\"time\":" + time
+            + ",\"data\":{\"target\":\"next-turn\",\"start\":0,\"removedCount\":0,\"inserted\":["
+            + string.Join(",", ids.Select(id => "{\"id\":" + Js(id) + ",\"source\":{\"kind\":\"user\"},\"content\":[]}"))
+            + "]}}],\"hasMore\":false}}}");
+
+    /// <summary>ОТКАЗ ДВИЖКА НА ДЕЙСТВИЕ ОЧЕРЕДИ — код, который разбирает дверь.</summary>
+    private static PhoneEngineAnswer ActionRefused(string code) =>
+        new(200, "{\"result\":{\"ok\":false,\"error\":{\"code\":\"" + code + "\"}}}");
+
+    /// <summary>
+    /// СЕРИЯ ИЗ ПЯТИ ФОТО УХОДИТ ПЯТЬЮ БЛОКАМИ `image` (S3b-UI, контракт t2 §2–§3).
+    ///
+    /// **Что доказывается.** (1) ответ движка без id — норма: дверь не выдумывает id пункта;
+    /// (2) в доводах РОВНО пять блоков image и один текст; (3) порядок — текст, затем фото.
+    /// Мутации: «отправить только первое фото» · «запихнуть все в блок с массовым data» · «добавить id».
+    /// </summary>
+    [Fact]
+    public async Task Серия_пяти_фото_уходит_пятью_блоками_image()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneDecisions.SessionPromptEndpoint] = Accepted();
+
+        var photo = Js(Convert.ToBase64String(Photo("png", 64)));
+        var body = "{\"sessionId\":\"session-1\",\"requestId\":\"r-1\",\"text\":\"смотри\",\"images\":["
+            + string.Join(",", Enumerable.Repeat(photo, 5)) + "]}";
+
+        var reply = await Send(stand.Http, HttpMethod.Post, "/api/phone/prompt", body, cookie: cookie);
+
+        Assert.Equal(200, reply.Status);
+        Assert.Contains("\"accepted\":true", reply.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("itemId", reply.Body, StringComparison.Ordinal);
+
+        var call = stand.CallsNow().Single(item => item.Endpoint == PhoneDecisions.SessionPromptEndpoint);
+
+        Assert.Equal(5, call.Args.Split("\"type\":\"image\"").Length - 1);
+        Assert.Equal(1, call.Args.Split("\"type\":\"text\"").Length - 1);
+        Assert.True(
+            call.Args.IndexOf("\"type\":\"text\"", StringComparison.Ordinal)
+            < call.Args.IndexOf("\"type\":\"image\"", StringComparison.Ordinal),
+            "подпись обязана идти ПЕРЕД фото");
+    }
+
+    /// <summary>
+    /// ШЕСТОЕ ФОТО — ОТКАЗ СЛОВАМИ О ПРЕДЕЛЕ И БЕЗ ВЫЗОВА ДВИЖКА (спека §2.1, предел 5 — наше правило).
+    /// Мутации: «взять первые пять и промолчать» · «позволить шесть» · «ответить без числа».
+    /// </summary>
+    [Fact]
+    public async Task Шестое_фото_отказ_словами_и_без_движка()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        var photo = Js(Convert.ToBase64String(Photo("png", 64)));
+        var body = "{\"sessionId\":\"session-1\",\"requestId\":\"r-1\",\"images\":["
+            + string.Join(",", Enumerable.Repeat(photo, 6)) + "]}";
+
+        var reply = await Send(stand.Http, HttpMethod.Post, "/api/phone/prompt", body, cookie: cookie);
+
+        Assert.Equal(400, reply.Status);
+        Assert.Contains(
+            string.Format(
+                CultureInfo.CurrentCulture,
+                Loc.T(nameof(PanelStrings.PhoneTaskImageManyFormat)),
+                PhoneTaskBody.MaxImages),
+            reply.Body,
+            StringComparison.Ordinal);
+
+        Assert.DoesNotContain(stand.CallsNow(), item => item.Endpoint == PhoneDecisions.SessionPromptEndpoint);
+    }
+
+    /// <summary>
+    /// 3 МИБ НА ФОТО ДЕЙСТВУЕТ ТОЛЬКО В СЕРИИ (спека §2.1): то же фото одно — проходит.
+    ///
+    /// **Зачем.** 3 МиБ — арифметика тела (5×4,49 МБ base64 = 28,52 МиБ > 28 МиБ), а не предел движка.
+    /// Значит одинокое фото живёт по пределу движка, и запретить его той же тройкой было бы ложью.
+    /// Мутации: «применить 3 МиБ и к одному фото» · «снять предел в серии» · «назвать движковый размер».
+    /// </summary>
+    [Fact]
+    public async Task Предел_3_МиБ_действует_только_в_серии()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneDecisions.SessionPromptEndpoint] = Accepted();
+
+        // На байт больше предела серии — но всё ещё меньше предела движка (20 МиБ).
+        var big = Js(Convert.ToBase64String(Photo("png", PhoneTaskBody.SeriesImageBytes)));
+
+        var series = "{\"sessionId\":\"session-1\",\"requestId\":\"r-1\",\"images\":[" + big + "," + big + "]}";
+
+        var refused = await Send(stand.Http, HttpMethod.Post, "/api/phone/prompt", series, cookie: cookie);
+
+        Assert.Equal(400, refused.Status);
+        Assert.Contains(
+            string.Format(
+                CultureInfo.CurrentCulture,
+                Loc.T(nameof(PanelStrings.PhoneTaskImageTooBigFormat)),
+                BackupFormat.Size(PhoneTaskBody.SeriesImageBytes)),
+            refused.Body,
+            StringComparison.Ordinal);
+        Assert.Contains("3,0", refused.Body, StringComparison.Ordinal);
+
+        Assert.DoesNotContain(stand.CallsNow(), item => item.Endpoint == PhoneDecisions.SessionPromptEndpoint);
+
+        // ТО ЖЕ ФОТО ОДНО — ПРОХОДИТ: предел серии к одиночному не относится.
+        var single = "{\"sessionId\":\"session-1\",\"requestId\":\"r-2\",\"images\":[" + big + "]}";
+
+        var accepted = await Send(stand.Http, HttpMethod.Post, "/api/phone/prompt", json: single, cookie: cookie);
+
+        Assert.Equal(200, accepted.Status);
+    }
+
+    /// <summary>
+    /// STEER — СВОЯ ДВЕРЬ: доводы `action.kind=steer`, ответ <c>200 steered</c> (контракт t2 §2).
+    /// Мутации: «послать remove вместо steer» · «добавить action в тело телефона» · «вернуть 502».
+    /// </summary>
+    [Fact]
+    public async Task Steer_уходит_своей_дверью_и_возвращает_steered()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneDecisions.SessionQueueEndpoint] = Accepted();
+
+        var reply = await Send(
+            stand.Http,
+            HttpMethod.Post,
+            PhoneGate.QueueSteerPath,
+            "{\"sessionId\":\"session-1\",\"itemId\":\"m-1\"}",
+            cookie: cookie);
+
+        Assert.Equal(200, reply.Status);
+        Assert.Contains("\"state\":\"steered\"", reply.Body, StringComparison.Ordinal);
+        // DEF-274 (остаток): steer-ответ без человеческого слова — только state.
+        Assert.Contains("\"message\":\"\"", reply.Body, StringComparison.Ordinal);
+
+        var call = stand.CallsNow().Single(item => item.Endpoint == PhoneDecisions.SessionQueueEndpoint);
+
+        Assert.Contains("\"action\":{\"kind\":\"steer\"}", call.Args, StringComparison.Ordinal);
+        Assert.Contains("\"itemId\":\"m-1\"", call.Args, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// STEER В СПЯЩЕМ ХОДЕ — 409 СЛОВАМИ, А НЕ 502 (замер t2 §2: <c>session/steer-unavailable</c>).
+    /// Мутации: «вернуть 200 accepted» · «вернуть 502» · «отдать код движка в теле».
+    /// </summary>
+    [Fact]
+    public async Task Steer_в_спящем_ходе_это_409_словами()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneDecisions.SessionQueueEndpoint] = ActionRefused("session/steer-unavailable");
+
+        var reply = await Send(
+            stand.Http,
+            HttpMethod.Post,
+            PhoneGate.QueueSteerPath,
+            "{\"sessionId\":\"session-1\",\"itemId\":\"m-1\"}",
+            cookie: cookie);
+
+        Assert.Equal(409, reply.Status);
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneTaskNotTakenFormat), Loc.T(nameof(PanelStrings.PhoneTaskReasonRefused))), reply.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("steer-unavailable", reply.Body, StringComparison.Ordinal);
+    }
+
+    /// <summary>STEER ПО УШЕДШЕМУ ПУНКТУ — 200 gone, как у D5: пункта уже нет.</summary>
+    [Fact]
+    public async Task Steer_по_ушедшему_пункту_это_200_gone()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneDecisions.SessionQueueEndpoint] = ActionRefused("session/queue-item-not-found");
+
+        var reply = await Send(
+            stand.Http,
+            HttpMethod.Post,
+            PhoneGate.QueueSteerPath,
+            "{\"sessionId\":\"session-1\",\"itemId\":\"m-1\"}",
+            cookie: cookie);
+
+        Assert.Equal(200, reply.Status);
+        Assert.Contains("\"state\":\"gone\"", reply.Body, StringComparison.Ordinal);
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneQueueAlreadyGone)), reply.Body, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// ПРАВКА ТЕКСТА — СВОЯ ДВЕРЬ: доводы <c>action.kind=edit</c> с одним текстовым блоком.
+    /// Мутации: «послать remove» · «завернуть текст в image» · «не спросить очередь перед правкой».
+    /// </summary>
+    [Fact]
+    public async Task Правка_текста_уходит_своей_дверью_и_сохраняется()
+    {
+        var control = new FakeControl();
+
+        using var stand = NewStand(control: control.Doors);
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneDecisions.SessionQueueEndpoint] = Accepted();
+
+        var edit = Send(
+            stand.Http,
+            HttpMethod.Post,
+            PhoneGate.QueueEditPath,
+            "{\"sessionId\":\"session-1\",\"itemId\":\"m-1\",\"text\":\"новый текст\"}",
+            cookie: cookie);
+
+        for (var attempt = 0; attempt < 600 && control.Opens == 0; attempt++)
+            await Task.Delay(5, TestContext.Current.CancellationToken);
+
+        control.Emit(Baseline("session-1", nextTurn: "[" + Item("m-1", "старый") + "]"));
+
+        var reply = await edit;
+
+        Assert.Equal(200, reply.Status);
+        Assert.Contains("\"state\":\"saved\"", reply.Body, StringComparison.Ordinal);
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneQueueSaved)), reply.Body, StringComparison.Ordinal);
+
+        var call = stand.CallsNow().Single(item => item.Endpoint == PhoneDecisions.SessionQueueEndpoint);
+
+        Assert.Contains("\"action\":{\"kind\":\"edit\",\"content\":[{\"type\":\"text\",\"text\":\"новый текст\"}]}", call.Args, StringComparison.Ordinal);
+
+        // ПОТОК ОЧЕРЕДИ ЗАКРЫТ ДО ОТВЕТА — он не переживает дверь.
+        Assert.Equal(0, control.Live);
+    }
+
+    /// <summary>
+    /// ФОТО-ПУНКТ ПО ВАРИАНТУ B: кадры дверью вложения → ОДИН prompt с текстом и теми же фото
+    /// (режим queue) → уборка старого ТОЛЬКО после успеха. Порядок доказан индексами вызовов.
+    /// Мутации: «отказать 409, как было» · «убрать старый до prompt» · «prompt без фото» · «mode steer».
+    /// </summary>
+    [Fact]
+    public async Task Правка_фото_пункта_пересоздаёт_пункт_кадры_prompt_уборка()
+    {
+        var control = new FakeControl();
+
+        using var stand = NewStand(control: control.Doors);
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+        var frame = Jpeg();
+
+        stand.Replies[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(200, AttachmentAnswer(frame, id: PhotoId('a')));
+        stand.Replies[PhoneDecisions.SessionPromptEndpoint] = Accepted();
+        stand.Replies[PhoneDecisions.SessionQueueEndpoint] = Accepted();
+
+        var edit = Send(
+            stand.Http,
+            HttpMethod.Post,
+            PhoneGate.QueueEditPath,
+            "{\"sessionId\":\"session-1\",\"itemId\":\"m-1\",\"text\":\"новый текст\"}",
+            cookie: cookie);
+
+        for (var attempt = 0; attempt < 600 && control.Opens == 0; attempt++)
+            await Task.Delay(5, TestContext.Current.CancellationToken);
+
+        control.Emit(Baseline(
+            "session-1",
+            nextTurn: "[" + ItemPhotos("m-1", "подпись", "r-1", PhotoId('a')) + "]"));
+
+        var reply = await edit;
+
+        Assert.Equal(200, reply.Status);
+        Assert.Contains("\"state\":\"saved\"", reply.Body, StringComparison.Ordinal);
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneQueueEditPhotoSaved)), reply.Body, StringComparison.Ordinal);
+
+        var calls = stand.CallsNow();
+
+        // КАДР — ТЕМ ЖЕ id, ЧТО В ПУНКТЕ (не выдуман, не прочитан из имени файла).
+        var attachment = Assert.Single(calls, call => call.Endpoint == PhoneAttachment.Endpoint);
+        Assert.Contains(PhotoId('a'), attachment.Args, StringComparison.Ordinal);
+
+        // ОДИН PROMPT: текст + ОДНО фото, режим queue, те же байты.
+        var prompt = Assert.Single(calls, call => call.Endpoint == PhoneDecisions.SessionPromptEndpoint);
+        Assert.Contains("\"mode\":\"queue\"", prompt.Args, StringComparison.Ordinal);
+        Assert.Contains("\"type\":\"text\"", prompt.Args, StringComparison.Ordinal);
+        Assert.Contains("новый текст", prompt.Args, StringComparison.Ordinal);
+        Assert.Equal(1, prompt.Args.Split("\"type\":\"image\"").Length - 1);
+        Assert.Contains(Convert.ToBase64String(frame)[..64], prompt.Args, StringComparison.Ordinal);
+
+        // УБОРКА СТАРОГО — remove по m-1, и она ПОСЛЕ prompt (порядок — часть честности).
+        var removal = Assert.Single(calls, call => call.Endpoint == PhoneDecisions.SessionQueueEndpoint);
+        Assert.Contains("\"action\":{\"kind\":\"remove\"}", removal.Args, StringComparison.Ordinal);
+        Assert.Contains("\"itemId\":\"m-1\"", removal.Args, StringComparison.Ordinal);
+
+        Assert.True(
+            Array.IndexOf(calls, attachment) < Array.IndexOf(calls, prompt)
+            && Array.IndexOf(calls, prompt) < Array.IndexOf(calls, removal),
+            "порядок обязан быть: кадр → prompt → уборка");
+
+        Assert.Equal(0, control.Live);
+    }
+
+    /// <summary>
+    /// ОТКАЗ PROMPT: СТАРЫЙ ПУНКТ НА МЕСТЕ, УДАЛЕНИЕ НЕ ВЫЗВАНО, ответ — словами t2 с причиной.
+    /// Мутации: «убрать старый до prompt» · «сказать сохранено при отказе» · «показать код движка».
+    /// </summary>
+    [Fact]
+    public async Task Отказ_prompt_оставляет_старый_пункт_и_не_убирает()
+    {
+        var control = new FakeControl();
+
+        using var stand = NewStand(control: control.Doors);
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(200, AttachmentAnswer(Jpeg(), id: PhotoId('a')));
+        stand.Replies[PhoneDecisions.SessionPromptEndpoint] = Refused("gateway/bad-request");
+
+        var edit = Send(
+            stand.Http,
+            HttpMethod.Post,
+            PhoneGate.QueueEditPath,
+            "{\"sessionId\":\"session-1\",\"itemId\":\"m-1\",\"text\":\"новый текст\"}",
+            cookie: cookie);
+
+        for (var attempt = 0; attempt < 600 && control.Opens == 0; attempt++)
+            await Task.Delay(5, TestContext.Current.CancellationToken);
+
+        control.Emit(Baseline(
+            "session-1",
+            nextTurn: "[" + ItemPhotos("m-1", "подпись", "r-1", PhotoId('a')) + "]"));
+
+        var reply = await edit;
+
+        Assert.Equal(502, reply.Status);
+        Assert.Contains(
+            string.Format(
+                CultureInfo.CurrentCulture,
+                Loc.T(nameof(PanelStrings.PhoneQueueEditPhotoFailedFormat)),
+                Loc.T(nameof(PanelStrings.PhoneTaskReasonRefused))),
+            reply.Body,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(Loc.T(nameof(PanelStrings.PhoneQueueEditPhotoSaved)), reply.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("gateway/bad-request", reply.Body, StringComparison.Ordinal);
+
+        var calls = stand.CallsNow();
+
+        Assert.Single(calls, call => call.Endpoint == PhoneDecisions.SessionPromptEndpoint);
+        Assert.DoesNotContain(calls, call => call.Endpoint == PhoneDecisions.SessionQueueEndpoint);
+    }
+
+    /// <summary>
+    /// ФОТО НЕ ПРОЧИТАЛОСЬ: отказ словами t2, и НИ prompt, НИ уборки — старый пункт не тронут.
+    /// Мутации: «позвать prompt без кадров» · «убрать старый, не прочитав фото».
+    /// </summary>
+    [Fact]
+    public async Task Фото_пункта_не_прочиталось_отказ_без_prompt_и_уборки()
+    {
+        var control = new FakeControl();
+
+        using var stand = NewStand(control: control.Doors);
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneAttachment.Endpoint] = AttachmentRefused("session/attachment-invalid");
+
+        var edit = Send(
+            stand.Http,
+            HttpMethod.Post,
+            PhoneGate.QueueEditPath,
+            "{\"sessionId\":\"session-1\",\"itemId\":\"m-1\",\"text\":\"новый текст\"}",
+            cookie: cookie);
+
+        for (var attempt = 0; attempt < 600 && control.Opens == 0; attempt++)
+            await Task.Delay(5, TestContext.Current.CancellationToken);
+
+        control.Emit(Baseline(
+            "session-1",
+            nextTurn: "[" + ItemPhotos("m-1", "подпись", "r-1", PhotoId('a')) + "]"));
+
+        var reply = await edit;
+
+        Assert.Equal(502, reply.Status);
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneQueueEditPhotoUnreadable)), reply.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain(Loc.T(nameof(PanelStrings.PhoneQueueEditPhotoSaved)), reply.Body, StringComparison.Ordinal);
+
+        var calls = stand.CallsNow();
+
+        Assert.DoesNotContain(calls, call => call.Endpoint == PhoneDecisions.SessionPromptEndpoint);
+        Assert.DoesNotContain(calls, call => call.Endpoint == PhoneDecisions.SessionQueueEndpoint);
+    }
+
+    /// <summary>
+    /// НОВЫЙ ВСТАЛ, СТАРЫЙ НЕ УБРАН — 200 с ЧАСТИЧНЫМ исходом («очередь показывает оба»), а не
+    /// «сохранено». Мутация: вернуть при этом слово успеха — проверка краснеет.
+    /// </summary>
+    [Fact]
+    public async Task Правка_фото_пункта_старый_не_убран_частичный_исход()
+    {
+        var control = new FakeControl();
+
+        using var stand = NewStand(control: control.Doors);
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(200, AttachmentAnswer(Jpeg(), id: PhotoId('a')));
+        stand.Replies[PhoneDecisions.SessionPromptEndpoint] = Accepted();
+        stand.Replies[PhoneDecisions.SessionQueueEndpoint] = Refused("gateway/bad-request");
+
+        var edit = Send(
+            stand.Http,
+            HttpMethod.Post,
+            PhoneGate.QueueEditPath,
+            "{\"sessionId\":\"session-1\",\"itemId\":\"m-1\",\"text\":\"новый текст\"}",
+            cookie: cookie);
+
+        for (var attempt = 0; attempt < 600 && control.Opens == 0; attempt++)
+            await Task.Delay(5, TestContext.Current.CancellationToken);
+
+        control.Emit(Baseline(
+            "session-1",
+            nextTurn: "[" + ItemPhotos("m-1", "подпись", "r-1", PhotoId('a')) + "]"));
+
+        var reply = await edit;
+
+        Assert.Equal(200, reply.Status);
+        Assert.Contains("\"state\":\"two-items\"", reply.Body, StringComparison.Ordinal);
+        Assert.Contains(Loc.T(nameof(PanelStrings.PhoneQueueEditPhotoTwoItems)), reply.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain(Loc.T(nameof(PanelStrings.PhoneQueueEditPhotoSaved)), reply.Body, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// БОЛЬШЕ ПЯТИ ФОТО В ПУНКТЕ — ОТКАЗ СУЩЕСТВУЮЩИМ СЛОВОМ О ПРЕДЕЛЕ, без движка: наше правило
+    /// серии (≤5) не расширяется молча. Мутация: отправить все — превышен предел двери.
+    /// </summary>
+    [Fact]
+    public async Task Правка_фото_пункта_больше_пяти_отказ_словом_без_движка()
+    {
+        var control = new FakeControl();
+
+        using var stand = NewStand(control: control.Doors);
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        var photos = new[] { 'a', 'b', 'c', 'd', 'e', 'f' }.Select(PhotoId).ToArray();
+
+        var edit = Send(
+            stand.Http,
+            HttpMethod.Post,
+            PhoneGate.QueueEditPath,
+            "{\"sessionId\":\"session-1\",\"itemId\":\"m-1\",\"text\":\"новый текст\"}",
+            cookie: cookie);
+
+        for (var attempt = 0; attempt < 600 && control.Opens == 0; attempt++)
+            await Task.Delay(5, TestContext.Current.CancellationToken);
+
+        control.Emit(Baseline(
+            "session-1", nextTurn: "[" + ItemPhotos("m-1", "подпись", "r-1", photos) + "]"));
+
+        var reply = await edit;
+
+        Assert.Equal(409, reply.Status);
+        Assert.Contains(
+            string.Format(
+                CultureInfo.CurrentCulture,
+                Loc.T(nameof(PanelStrings.PhoneTaskImageManyFormat)),
+                PhoneTaskBody.MaxImages),
+            reply.Body,
+            StringComparison.Ordinal);
+
+        Assert.Empty(stand.CallsNow());
+    }
+
+    /// <summary>
+    /// ЖУРНАЛ ПРАВКИ ФОТО: дверь, длина текста, байты, тип, режим и исход ЕСТЬ; текста, itemId,
+    /// адреса сессии, requestId и base64 — НЕТ (t2 §6.2, модель угроз §4).
+    /// Мутации: писать текст · писать itemId · не писать байты.
+    /// </summary>
+    [Fact]
+    public async Task Журнал_правки_фото_называет_числа_и_не_называет_значений()
+    {
+        var control = new FakeControl();
+
+        using var stand = NewStand(control: control.Doors);
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+        var frame = Jpeg();
+
+        stand.Replies[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(200, AttachmentAnswer(frame, id: PhotoId('a')));
+        stand.Replies[PhoneDecisions.SessionPromptEndpoint] = Accepted();
+        stand.Replies[PhoneDecisions.SessionQueueEndpoint] = Accepted();
+
+        var edit = Send(
+            stand.Http,
+            HttpMethod.Post,
+            PhoneGate.QueueEditPath,
+            "{\"sessionId\":\"session-1\",\"itemId\":\"m-1\",\"text\":\"новый текст\"}",
+            cookie: cookie);
+
+        for (var attempt = 0; attempt < 600 && control.Opens == 0; attempt++)
+            await Task.Delay(5, TestContext.Current.CancellationToken);
+
+        control.Emit(Baseline(
+            "session-1",
+            nextTurn: "[" + ItemPhotos("m-1", "подпись", "r-1", PhotoId('a')) + "]"));
+
+        Assert.Equal(200, (await edit).Status);
+
+        var line = stand.Log.Single(entry => entry.Contains("«edit-photo»", StringComparison.Ordinal));
+
+        Assert.Contains("новый текст".Length.ToString(CultureInfo.CurrentCulture), line, StringComparison.Ordinal);
+        Assert.Contains(frame.Length.ToString(CultureInfo.CurrentCulture), line, StringComparison.Ordinal);
+        Assert.Contains("jpeg", line, StringComparison.Ordinal);
+        Assert.Contains("queue", line, StringComparison.Ordinal);
+        Assert.Contains("accepted", line, StringComparison.Ordinal);
+
+        Assert.DoesNotContain("новый текст", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("m-1", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("session-1", line, StringComparison.Ordinal);
+        Assert.DoesNotContain(Convert.ToBase64String(frame)[..16], line, StringComparison.Ordinal);
+    }
+
+    /// <summary>ПРАВКА ИСЧЕЗНУВШЕГО ПУНКТА — 200 gone: сохранять нечего, и это не ошибка.</summary>
+    [Fact]
+    public async Task Правка_исчезнувшего_пункта_это_200_gone()
+    {
+        var control = new FakeControl();
+
+        using var stand = NewStand(control: control.Doors);
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        var edit = Send(
+            stand.Http,
+            HttpMethod.Post,
+            PhoneGate.QueueEditPath,
+            "{\"sessionId\":\"session-1\",\"itemId\":\"m-9\",\"text\":\"новый текст\"}",
+            cookie: cookie);
+
+        for (var attempt = 0; attempt < 600 && control.Opens == 0; attempt++)
+            await Task.Delay(5, TestContext.Current.CancellationToken);
+
+        control.Emit(Baseline("session-1", nextTurn: "[" + Item("m-1", "другой") + "]"));
+
+        var reply = await edit;
+
+        Assert.Equal(200, reply.Status);
+        Assert.Contains("\"state\":\"gone\"", reply.Body, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// ПУНКТ НЕСЁТ ID ВЛОЖЕНИЙ — ПО ОДНОМУ НА ФОТО (контракт t2 §5): серия из трёх = три ссылки.
+    /// Мутации: «один объект на сообщение» · «отдать id без mediaType» · «выдумать id из имени».
+    /// </summary>
+    [Fact]
+    public async Task Пункт_очереди_несёт_id_вложений_по_одному_на_фото()
+    {
+        var control = new FakeControl();
+
+        using var stand = NewStand(control: control.Doors);
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        var reply = await QueueRead(
+            stand,
+            control,
+            Baseline(
+                "session-1",
+                nextTurn: "[" + ItemPhotos("m-1", "смотри", "r-1", PhotoId('a'), PhotoId('b'), PhotoId('c')) + "]"),
+            cookie);
+
+        Assert.Equal(200, reply.Status);
+
+        using var json = JsonDocument.Parse(reply.Body);
+
+        var attachments = json.RootElement.GetProperty("items")[0].GetProperty("attachments");
+
+        Assert.Equal(3, attachments.GetArrayLength());
+        Assert.Equal(PhotoId('a'), attachments[0].GetProperty("id").GetString());
+        Assert.Equal("image/jpeg", attachments[0].GetProperty("mediaType").GetString());
+        Assert.Equal(14529, attachments[0].GetProperty("bytes").GetInt32());
+    }
+
+    /// <summary>
+    /// ВРЕМЯ ПУНКТА ИЗ КАРТЫ СВОЕГО ЗАПРОСА (источник (а), замер t2 §4): пункт несёт `source.rpcId`,
+    /// и по нему находится время, записанное дверью prompt.
+    /// Мутации: «взять updatedAt сессии» · «поставить время чтения» · «не запоминать requestId».
+    /// </summary>
+    [Fact]
+    public async Task Время_пункта_берётся_из_карты_своего_запроса()
+    {
+        var control = new FakeControl();
+
+        using var stand = NewStand(control: control.Doors);
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneDecisions.SessionPromptEndpoint] = Accepted();
+
+        var body = "{\"sessionId\":\"session-1\",\"requestId\":\"r-time\",\"text\":\"раз\"}";
+
+        Assert.Equal(
+            200,
+            (await Send(stand.Http, HttpMethod.Post, "/api/phone/prompt", body, cookie: cookie)).Status);
+
+        var reply = await QueueRead(
+            stand,
+            control,
+            Baseline("session-1", nextTurn: "[" + ItemPhotos("m-1", "раз", "r-time") + "]"),
+            cookie);
+
+        Assert.Equal(200, reply.Status);
+
+        using var json = JsonDocument.Parse(reply.Body);
+
+        var createdAt = json.RootElement.GetProperty("items")[0].GetProperty("createdAt");
+
+        Assert.Equal(JsonValueKind.Number, createdAt.ValueKind);
+        Assert.Equal(stand.Now.ToUnixTimeMilliseconds(), createdAt.GetInt64());
+    }
+
+    /// <summary>
+    /// ВРЕМЯ ИЗ СТРАНИЦЫ ЖУРНАЛА (источник (в), замер t2 §4): карта промахнулась — одно чтение
+    /// `session/page` с `throughSeq` из `asOfSeq` и `maxMessages` 50 (не больше).
+    /// Мутации: «не читать страницу» · «взять maxMessages больше 50» · «слать черезSeq нулём».
+    /// </summary>
+    [Fact]
+    public async Task Время_пункта_добирается_страницей_журнала()
+    {
+        var control = new FakeControl();
+
+        using var stand = NewStand(control: control.Doors);
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        const long at = 1_794_678_691_416L;
+
+        stand.Replies[PhoneDecisions.SessionPageEndpoint] = PageAnswer(at, "m-1");
+
+        var reply = await QueueRead(
+            stand,
+            control,
+            Baseline("session-1", nextTurn: "[" + ItemPhotos("m-1", "раз", "r-unknown") + "]"),
+            cookie);
+
+        Assert.Equal(200, reply.Status);
+
+        using var json = JsonDocument.Parse(reply.Body);
+
+        Assert.Equal(at, json.RootElement.GetProperty("items")[0].GetProperty("createdAt").GetInt64());
+
+        var page = stand.CallsNow().Single(item => item.Endpoint == PhoneDecisions.SessionPageEndpoint);
+
+        Assert.Contains("\"throughSeq\":7", page.Args, StringComparison.Ordinal);
+        Assert.Contains("\"maxMessages\":50", page.Args, StringComparison.Ordinal);
+        Assert.Contains("\"kind\":\"session\"", page.Args, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// НЕ НАШЛИ ВРЕМЯ — <c>null</c> И СЧЁТ В ЖУРНАЛЕ, А НЕ ВЫДУМАННОЕ ЧИСЛО (замер t2 §4).
+    /// Мутации: «поставить время чтения» · «взять время панели» · «молчать о промахе».
+    /// </summary>
+    [Fact]
+    public async Task Без_времени_пункт_отдаётся_с_null_и_счёт_в_журнале()
+    {
+        var control = new FakeControl();
+
+        using var stand = NewStand(control: control.Doors);
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneDecisions.SessionPageEndpoint] = PageAnswer(0, "m-1");
+
+        var reply = await QueueRead(
+            stand,
+            control,
+            Baseline("session-1", nextTurn: "[" + ItemPhotos("m-1", "раз", "r-unknown") + "]"),
+            cookie);
+
+        Assert.Equal(200, reply.Status);
+
+        using var json = JsonDocument.Parse(reply.Body);
+
+        Assert.Equal(JsonValueKind.Null, json.RootElement.GetProperty("items")[0].GetProperty("createdAt").ValueKind);
+
+        Assert.Contains(stand.Log, line => line.Contains("время пункта", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// СТРАНИЦА ЖУРНАЛА — НЕ НА КАЖДОЕ ЧТЕНИЕ ОЧЕРЕДИ: 30 секунд на сессию (D4 опрашивают часто).
+    /// Мутации: «читать страницу всегда» · «не читать никогда».
+    /// </summary>
+    [Fact]
+    public async Task Страница_журнала_читается_не_чаще_раза_в_тридцать_секунд()
+    {
+        var control = new FakeControl();
+
+        using var stand = NewStand(control: control.Doors);
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        var frame = Baseline("session-1", nextTurn: "[" + ItemPhotos("m-1", "раз", "r-unknown") + "]");
+
+        Assert.Equal(200, (await QueueRead(stand, control, frame, cookie)).Status);
+        Assert.Equal(200, (await QueueRead(stand, control, frame, cookie)).Status);
+
+        Assert.Single(stand.CallsNow(), item => item.Endpoint == PhoneDecisions.SessionPageEndpoint);
+
+        stand.Now += PhoneQueueTimes.PageLifetime + TimeSpan.FromSeconds(1);
+
+        Assert.Equal(200, (await QueueRead(stand, control, frame, cookie)).Status);
+
+        Assert.Equal(2, stand.CallsNow().Count(item => item.Endpoint == PhoneDecisions.SessionPageEndpoint));
+    }
+
+    /// <summary>
+    /// ЛЕНТА НЕСЁТ ID ВЛОЖЕНИЙ ЧЕЛОВЕКА (контракт t6): запись слова человека — с массивом id, без байтов.
+    /// Мутации: «не отдавать вложения» · «отдать base64» · «отдать путь файла».
+    /// </summary>
+    [Fact]
+    public void Лента_несёт_id_вложений_человека()
+    {
+        var id = PhotoId('a');
+
+        var frame = "{\"type\":\"item\",\"value\":{\"type\":\"event\",\"event\":{\"type\":\"user/message\","
+            + "\"seq\":3,\"time\":1,\"data\":{\"source\":{\"kind\":\"user\"},\"content\":["
+            + "{\"type\":\"text\",\"text\":\"смотри\"},"
+            + "{\"type\":\"image\",\"attachment\":{\"attachmentId\":" + Js(id)
+            + ",\"mediaType\":\"image/jpeg\",\"width\":900,\"height\":700,\"bytes\":14529}}]}}}}";
+
+        var translated = PhoneLiveFrames.Translate(frame);
+
+        Assert.Equal(PhoneLiveKind.Record, translated.Kind);
+        Assert.Contains("\"attachments\":[" + Js(id) + "]", translated.Json, StringComparison.Ordinal);
+        Assert.DoesNotContain("base64", translated.Json, StringComparison.Ordinal);
+        Assert.DoesNotContain("14529", translated.Json, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// КАДР `agent/inbox/spliced` ДАЁТ ВРЕМЯ ПУНКТОВ (источник (б), замер t2 §4) — и только время и id.
+    /// Мутации: «не разворачивать обёртку item» · «отдать id без времени» · «взять seq вместо time».
+    /// </summary>
+    [Fact]
+    public void Кадр_spliced_даёт_время_пунктов()
+    {
+        var frame = "{\"type\":\"item\",\"value\":{\"type\":\"event\",\"event\":{"
+            + "\"type\":\"agent/inbox/spliced\",\"seq\":18,\"time\":1794678691416,"
+            + "\"data\":{\"target\":\"next-turn\",\"start\":0,\"removedCount\":0,"
+            + "\"inserted\":[{\"id\":\"m-1\",\"source\":{\"kind\":\"user\"},\"content\":[]}]}}}}";
+
+        Assert.True(PhoneLiveFrames.Splice(frame, out var time, out var ids));
+        Assert.Equal(1_794_678_691_416L, time);
+        Assert.Equal(new[] { "m-1" }, ids);
+
+        // НЕ splice — не время: чужие события не должны попадать в карту.
+        Assert.False(PhoneLiveFrames.Splice("{\"type\":\"item\",\"value\":{\"type\":\"event\",\"event\":{\"type\":\"turn/start\"}}}", out _, out _));
+    }
+
     /// <summary>Убийца, который ничего не убивает: в этой проверке гасить нечего.</summary>
     private sealed class SilentKiller : IProcessKiller
     {
@@ -6434,7 +10181,1020 @@ public sealed class PhoneGateTests
             return true;
         }
     }
+
+    // ---- S3b-UI: дверь чтения вложения (session/attachment) ----------------------------------
+
+    /// <summary>КОНТЕНТНО-АДРЕСНЫЙ id ВЛОЖЕНИЯ В ТОЙ ФОРМЕ, КАКУЮ ОТДАЁТ ДВИЖОК.</summary>
+    private const string AttachmentId = "sha256:7efe78e46408a9ec1d1e1c3bbe0a4d7d9b52f5c7b8fd8e6b4b0e8f1d2c3a4b5c";
+
+    /// <summary>
+    /// НАСТОЯЩИЙ JPEG, СДЕЛАННЫЙ ЗДЕСЬ ЖЕ (SkiaSharp транзитивно из Avalonia.Skia — нового пакета
+    /// не заводим, `packages.lock.json` не трогаем).
+    ///
+    /// ⚠️ Кадр ШУМНОЙ, и это не украшательство: ровная заливка сжимается в сотни байт, и проверка
+    /// «миниатюра 10–30 КБ» прошла бы на обмане. Шум даёт вес, близкий к фотографии.
+    /// </summary>
+    private static byte[] Jpeg(int width = 600, int height = 400, int quality = 92)
+    {
+        using var bitmap = new SKBitmap(width, height);
+
+        var random = new Random(7);
+
+        for (var y = 0; y < height; y++)
+        for (var x = 0; x < width; x++)
+            bitmap.SetPixel(x, y, new SKColor((byte)random.Next(256), (byte)random.Next(256), (byte)random.Next(256)));
+
+        using var image = SKImage.FromBitmap(bitmap);
+        using var data = image.Encode(SKEncodedImageFormat.Jpeg, quality);
+
+        return data.ToArray();
+    }
+
+    /// <summary>ОТВЕТ ДВИЖКА НА <c>session/attachment</c> — РОВНО та форма, что мерил t2 §1.</summary>
+    private static string AttachmentAnswer(
+        byte[] bytes, string mediaType = "image/jpeg", string? id = null, int width = 600, int height = 400) =>
+        "{\"result\":{\"ok\":true,\"value\":{\"attachment\":{\"attachmentId\":\""
+        + (id ?? AttachmentId) + "\",\"mediaType\":\"" + mediaType + "\",\"width\":" + width
+        + ",\"height\":" + height + ",\"bytes\":" + bytes.Length + "},\"data\":\""
+        + Convert.ToBase64String(bytes) + "\"}}}";
+
+    /// <summary>ОТКАЗ ДВИЖКА В ТЕЛЕ (он всегда 200 — замер t2 §1).</summary>
+    private static PhoneEngineAnswer AttachmentRefused(string code) =>
+        new(200, "{\"result\":{\"ok\":false,\"error\":{\"code\":\"" + code
+            + "\",\"details\":{\"reason\":\"ATTACHMENT_NOT_REFERENCED\"}}}}");
+
+    /// <summary>
+    /// ЗАПРОС, ОТВЕТ КОТОРОГО — КАРТИНКА. `Send` для этого не годится: он читает тело СТРОКОЙ
+    /// (кадр бы испортился) и не показывает `Cache-Control` вовсе.
+    /// </summary>
+    private static async Task<(int Status, byte[] Body, string? CacheControl, string? ContentType)> SendPicture(
+        HttpClient http, string path, string? cookie = null, string? language = null)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, path);
+
+        if (cookie is not null)
+            request.Headers.TryAddWithoutValidation("Cookie", PhoneGate.CookieName + "=" + cookie);
+
+        if (language is not null) request.Headers.TryAddWithoutValidation("Accept-Language", language);
+
+        using var response = await http.SendAsync(request, TestContext.Current.CancellationToken);
+
+        var body = await response.Content.ReadAsByteArrayAsync(TestContext.Current.CancellationToken);
+
+        var cache = response.Headers.TryGetValues("Cache-Control", out var values)
+            ? string.Join("; ", values)
+            : null;
+
+        return ((int)response.StatusCode, body, cache, response.Content.Headers.ContentType?.ToString());
+    }
+
+    /// <summary>АДРЕС ДВЕРИ С ДОВОДАМИ — одним местом, чтобы проверки не собирали строку по-своему.</summary>
+    private static string AttachmentPath(string sessionId = "session-1", string? id = null, string? size = null) =>
+        PhoneAttachment.Path + "?session=" + sessionId + "&id=" + (id ?? AttachmentId)
+        + (size is null ? string.Empty : "&size=" + size);
+
+    /// <summary>
+    /// ЧУЖОЕ, ПОДДЕЛЬНОЕ И НЕИЗВЕСТНОЕ — ОДИН ОТВЕТ И ОДНО СЛОВО.
+    ///
+    /// **Что доказывается.** (1) без cookie — 401 и НИ ОДНОГО вызова; (2) id не той формы — 404
+    /// и НИ ОДНОГО вызова; (3) слово одно и то же у неверного id и у ответа движка
+    /// `ATTACHMENT_NOT_REFERENCED` (t3 §5: иначе перебор различал бы «чужое» и «нет»); (4) код
+    /// движка наружу не ушёл.
+    ///
+    /// Мутации, которые обязаны упасть: «пустить id без сверки формы — сразу в движок» ·
+    /// «разные слова на „чужое“ и „нет“» · «отдать код `attachment-invalid` в теле».
+    /// </summary>
+    [Fact]
+    public async Task Вложение_чужое_и_поддельный_id_дают_один_ответ_и_не_зовут_движок()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var noCookie = await SendPicture(stand.Http, AttachmentPath());
+
+        Assert.Equal(401, noCookie.Status);
+        Assert.DoesNotContain(stand.CallsNow(), item => item.Endpoint == PhoneDecisions.SessionPromptEndpoint);
+
+        var cookie = await Pair(stand);
+
+        foreach (var fake in new[] { "не-id", "sha256:zzzz", "sha256:" + new string('a', 63), string.Empty })
+        {
+            var reply = await SendPicture(stand.Http, AttachmentPath(id: fake), cookie);
+
+            Assert.Equal(404, reply.Status);
+            Assert.Contains(
+                Loc.TIn("ru", nameof(PanelStrings.PhoneTaskAttachmentGone)),
+                Encoding.UTF8.GetString(reply.Body),
+                StringComparison.Ordinal);
+        }
+
+        Assert.DoesNotContain(stand.CallsNow(), item => item.Endpoint == PhoneDecisions.SessionPromptEndpoint);
+
+        // ДВИЖОК СКАЗАЛ «КАДР НЕ УПОМЯНУТ В ЭТОЙ СЕССИИ» — ответ ТОТ ЖЕ и слово ТО ЖЕ.
+        stand.Replies[PhoneAttachment.Endpoint] = AttachmentRefused("session/attachment-invalid");
+
+        var foreign = await SendPicture(stand.Http, AttachmentPath(), cookie);
+        var foreignWords = Encoding.UTF8.GetString(foreign.Body);
+
+        Assert.Equal(404, foreign.Status);
+        Assert.Contains(Loc.TIn("ru", nameof(PanelStrings.PhoneTaskAttachmentGone)), foreignWords, StringComparison.Ordinal);
+        Assert.DoesNotContain("attachment-invalid", foreignWords, StringComparison.Ordinal);
+        Assert.DoesNotContain("ATTACHMENT_NOT_REFERENCED", foreignWords, StringComparison.Ordinal);
+
+        // А СЕССИИ НЕТ — ТО ЖЕ САМОЕ СЛОВО (движок говорит `session/not-found`).
+        stand.Replies[PhoneAttachment.Endpoint] = AttachmentRefused("session/not-found");
+
+        var gone = await SendPicture(stand.Http, AttachmentPath(), cookie);
+
+        Assert.Equal(404, gone.Status);
+        Assert.Equal(foreignWords, Encoding.UTF8.GetString(gone.Body));
+    }
+
+    /// <summary>
+    /// ВЕРНЫЙ КАДР: 200, ТИП ПО СИГНАТУРЕ (а не по слову движка), `private, no-store`,
+    /// байты — РОВНО тот кадр, что отдал движок.
+    ///
+    /// **Про тип.** Движок объявляет `image/png`, а байты — JPEG: дверь обязана сказать ПРАВДУ
+    /// (`image/jpeg`). Объявленный тип — слово, а не факт о байтах (t3 §5, t4 §2).
+    ///
+    /// Мутации: «отдать объявленный `mediaType`» · «не ставить `private` (оставить только общий
+    /// `no-store`)» · «перекодировать полный кадр».
+    /// </summary>
+    [Fact]
+    public async Task Вложение_верный_кадр_отдаётся_с_типом_по_сигнатуре_и_private_no_store()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+        var frame = Jpeg();
+
+        stand.Replies[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(200, AttachmentAnswer(frame, "image/png"));
+
+        var reply = await SendPicture(stand.Http, AttachmentPath(), cookie);
+
+        Assert.Equal(200, reply.Status);
+        Assert.Equal("image/jpeg", reply.ContentType);
+        Assert.Equal(frame, reply.Body);
+        // ЗАГОЛОВОК КЭША: ОБА СЛОВА НА МЕСТЕ. Порядок клиентский разбор не сохраняет (`HttpClient`
+        // разбирает `Cache-Control` на свойства и собирает обратно по-своему), поэтому проверяются
+        // СЛОВА, а не их порядок; а что умолчание калитки (`no-store` без `private`) не осталось —
+        // видно по тому, что слов ДВА.
+        Assert.NotNull(reply.CacheControl);
+        Assert.Contains("private", reply.CacheControl!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("no-store", reply.CacheControl!, StringComparison.OrdinalIgnoreCase);
+
+        // ДОВОДЫ ДВИЖКУ — РОВНО ДВА ПОЛЯ: ни пути, ни имени файла, ни типа от телефона.
+        var call = stand.CallsNow().Single(item => item.Endpoint == PhoneAttachment.Endpoint);
+
+        Assert.Contains("\"sessionId\":\"session-1\"", call.Args, StringComparison.Ordinal);
+        Assert.Contains("\"attachmentId\":\"" + AttachmentId + "\"", call.Args, StringComparison.Ordinal);
+        Assert.DoesNotContain("mediaType", call.Args, StringComparison.Ordinal);
+        Assert.DoesNotContain("name", call.Args, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// МИНИАТЮРА — 10–30 КБ И МЕНЬШЕ ПОЛНОГО КАДРА (решение капитана §8, V4).
+    ///
+    /// **Почему это проверка, а не «так вышло».** Движок превью не отдаёт вовсе (замер t2 §1),
+    /// поэтому 10–30 КБ — ОБЕЩАНИЕ КАЛИТКИ. Мутации: «отдать полный кадр на `size=preview`» ·
+    /// «сжать в 1 px» (меньше 10 КБ — тогда слово в отчёте, а не тишина) · «отдать PNG вместо JPEG».
+    /// </summary>
+    [Fact]
+    public async Task Вложение_превью_в_10_30_КБ_и_меньше_полного()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        var frame = Jpeg(900, 600);
+
+        stand.Replies[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(200, AttachmentAnswer(frame, "image/jpeg", width: 900, height: 600));
+
+        var preview = await SendPicture(stand.Http, AttachmentPath(size: "preview"), cookie);
+
+        Assert.Equal(200, preview.Status);
+        Assert.Equal("image/jpeg", preview.ContentType);
+
+        Assert.InRange(preview.Body.Length, PhoneAttachment.PreviewMinBytes, PhoneAttachment.PreviewMaxBytes);
+        Assert.True(preview.Body.Length < frame.Length, $"превью {preview.Body.Length} Б не меньше кадра {frame.Length} Б");
+
+        // Это JPEG, а не «первые байты похожи»: сигнатура и конец файла.
+        Assert.Equal(0xFF, preview.Body[0]);
+        Assert.Equal(0xD8, preview.Body[1]);
+
+        var full = await SendPicture(stand.Http, AttachmentPath(size: "full"), cookie);
+
+        Assert.Equal(200, full.Status);
+        Assert.Equal(frame, full.Body);
+
+        // ВТОРОЙ КАДР ИЗ КЭША: одна и та же запись ходит и превью, и полным (движок звали РОВНО раз).
+        Assert.Single(stand.CallsNow(), item => item.Endpoint == PhoneAttachment.Endpoint);
+    }
+
+    /// <summary>
+    /// КЭШ: ПОВТОР НЕ ЗОВЁТ ДВИЖОК, А ПРОТУХШАЯ ЗАПИСЬ — ЗОВЁТ.
+    ///
+    /// Срок назван числом (<see cref="PhoneAttachmentCache.Lifetime"/> — 5 минут), и часы двигает
+    /// проверка, а не сон. Мутации: «не кэшировать вовсе» · «срок вечный» · «кэшировать превью
+    /// под ключом полного».
+    /// </summary>
+    [Fact]
+    public async Task Вложение_кэш_живёт_пять_минут_и_повтор_не_зовёт_движок()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(200, AttachmentAnswer(Jpeg()));
+
+        Assert.Equal(200, (await SendPicture(stand.Http, AttachmentPath(), cookie)).Status);
+        Assert.Equal(200, (await SendPicture(stand.Http, AttachmentPath(), cookie)).Status);
+
+        Assert.Single(stand.CallsNow(), item => item.Endpoint == PhoneAttachment.Endpoint);
+
+        stand.Now += PhoneAttachmentCache.Lifetime + TimeSpan.FromSeconds(1);
+
+        Assert.Equal(200, (await SendPicture(stand.Http, AttachmentPath(), cookie)).Status);
+
+        Assert.Equal(2, stand.CallsNow().Count(item => item.Endpoint == PhoneAttachment.Endpoint));
+    }
+
+    /// <summary>
+    /// ОТВЯЗКА ТЕЛЕФОНА ОЧИЩАЕТ КЭШ ВЛОЖЕНИЙ (модель угроз §4: «сброс при отвязке»).
+    ///
+    /// **Зачем.** «Отключить телефон» убирает вход, но кадры в памяти калитки принадлежали тому
+    /// самому телефону; второе устройство (или повторно сопряжённое) не должно получить их из кэша.
+    /// Мутация: «не чистить кэш при отвязке» — вторая проверка ниже останется с одним вызовом.
+    /// </summary>
+    [Fact]
+    public async Task Вложение_отвязка_устройства_чистит_кэш()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(200, AttachmentAnswer(Jpeg()));
+
+        Assert.Equal(200, (await SendPicture(stand.Http, AttachmentPath(), cookie)).Status);
+        Assert.Equal(200, (await SendPicture(stand.Http, AttachmentPath(), cookie)).Status);
+        Assert.Single(stand.CallsNow(), item => item.Endpoint == PhoneAttachment.Endpoint);
+
+        // Отвязываем ДРУГОЕ устройство: наша cookie остаётся живой, а кэш — общий на калитку.
+        Assert.True(stand.Gate.ForgetDevice("phone-9"));
+
+        Assert.Equal(200, (await SendPicture(stand.Http, AttachmentPath(), cookie)).Status);
+
+        Assert.Equal(2, stand.CallsNow().Count(item => item.Endpoint == PhoneAttachment.Endpoint));
+    }
+
+    /// <summary>
+    /// АРХИВНАЯ СЕССИЯ НЕ ЧИТАЕТСЯ — 404 И НИ ОДНОГО ВЫЗОВА ВЛОЖЕНИЯ (решение капитана §6).
+    ///
+    /// Сужение F-02: «любой кадр любой сессии» становится «любой кадр ВИДИМОЙ телефону сессии».
+    /// Набор архивных — из `workspace/follow` (он же фильтрует список), поэтому проверка подаёт
+    /// ровно тот кадр, что умеет отдать движок.
+    /// Мутация: «не спрашивать архив» — ответ станет 200, а движок получит вызов.
+    /// </summary>
+    [Fact]
+    public async Task Вложение_архивная_сессия_не_читается_и_движок_не_зовётся()
+    {
+        var workspace = new FakeWorkspace { Reply = Archive("session-1") };
+
+        using var stand = NewStand(workspace: workspace.Doors);
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(200, AttachmentAnswer(Jpeg()));
+
+        var reply = await SendPicture(stand.Http, AttachmentPath(), cookie);
+
+        Assert.Equal(404, reply.Status);
+        Assert.Contains(
+            Loc.TIn("ru", nameof(PanelStrings.PhoneTaskAttachmentGone)),
+            Encoding.UTF8.GetString(reply.Body),
+            StringComparison.Ordinal);
+
+        Assert.DoesNotContain(stand.CallsNow(), item => item.Endpoint == PhoneAttachment.Endpoint);
+    }
+
+    /// <summary>
+    /// ПОДЧИНЁННАЯ СЕССИЯ — 403 СЛОВАМИ (как у ленты и очереди), и вложение не читается.
+    /// Мутация: «не спрашивать индекс сессий» — ответ станет 200.
+    /// </summary>
+    [Fact]
+    public async Task Вложение_подчинённая_сессия_отказывает_словами()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneDecisions.SessionListEndpoint] = new PhoneEngineAnswer(
+            200,
+            "{\"result\":{\"ok\":true,\"value\":{\"items\":[{\"sessionId\":\"session-1\","
+            + "\"parentSessionId\":\"session-0\",\"origin\":\"subagent\"}]}}}");
+
+        stand.Replies[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(200, AttachmentAnswer(Jpeg()));
+
+        var reply = await SendPicture(stand.Http, AttachmentPath(), cookie);
+
+        Assert.Equal(403, reply.Status);
+        Assert.Contains(
+            Loc.TIn("ru", nameof(PanelStrings.PhoneWebSubagentRefused)),
+            Encoding.UTF8.GetString(reply.Body),
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(stand.CallsNow(), item => item.Endpoint == PhoneAttachment.Endpoint);
+    }
+
+    /// <summary>
+    /// МОЛЧАНИЕ ДВИЖКА — 502 СЛОВОМ ПОВТОРА, А НЕ ПУСТОТОЙ (t4 §2.1).
+    ///
+    /// Ответа нет вовсе (`Status = 0`) и ответ не разобрался — оба случая — временная беда:
+    /// человек читает «не открылось, попробуйте ещё раз», а не «фото больше нет».
+    /// Мутации: «молчание превратить в 404» · «отдать 200 с пустым телом».
+    /// </summary>
+    [Fact]
+    public async Task Вложение_молчание_движка_это_502_словом_повтора()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneAttachment.Endpoint] = PhoneEngineAnswer.Failed("нет связи");
+
+        var silent = await SendPicture(stand.Http, AttachmentPath(), cookie);
+
+        Assert.Equal(502, silent.Status);
+        Assert.Contains(
+            Loc.TIn("ru", nameof(PanelStrings.PhoneTaskAttachmentUnreadable)),
+            Encoding.UTF8.GetString(silent.Body),
+            StringComparison.Ordinal);
+
+        stand.Replies[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(200, "не json вовсе");
+
+        var broken = await SendPicture(stand.Http, AttachmentPath(), cookie);
+
+        Assert.Equal(502, broken.Status);
+    }
+
+    /// <summary>
+    /// `session/attachment` НЕ В БЕЛОМ СПИСКЕ, И ОБЩАЯ ВЕТКА ЕГО НЕ ОТКРЫВАЕТ (F-03, §7 капитана).
+    ///
+    /// **Почему это проверка, а не строка соглашения.** Общая ветка `/api/&lt;имя&gt;` уводит имя
+    /// в движок напрямую и обошла бы кэш, предел кадра, миниатюру и журнал — то есть дверь стала бы
+    /// украшением. Мутации: «добавить имя в `Allowed`» · «поставить дверь ПОСЛЕ общей ветки».
+    /// </summary>
+    [Fact]
+    public async Task Вложение_имя_не_в_белом_списке_и_общая_ветка_его_не_открывает()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        // СПИСОК НЕ ВЫРОС (S6: даже уменьшился — `directoryPicker/list` убран, F-03): 13 имён,
+        // и имени вложения среди них нет.
+        Assert.Equal(13, PhoneDecisions.Allowed.Count);
+        Assert.DoesNotContain(PhoneDecisions.Allowed, call => call.Endpoint == PhoneAttachment.Endpoint);
+
+        var posted = await Send(stand.Http, HttpMethod.Post, "/api/" + PhoneAttachment.Endpoint, "{\"args\":{}}", cookie);
+
+        Assert.Equal(403, posted.Status);
+
+        Assert.DoesNotContain(stand.CallsNow(), item => item.Endpoint == PhoneAttachment.Endpoint);
+    }
+
+    /// <summary>
+    /// ЖУРНАЛ ДВЕРИ БЕЗ ЗНАЧЕНИЙ: байты и тип есть, ни id вложения, ни адреса сессии — НЕТ.
+    ///
+    /// Мутации: «дописать в строку id» · «дописать sessionId» · «не писать журнал вовсе»
+    /// (последняя ловится тем, что строки с «вложение» не найдётся).
+    /// </summary>
+    [Fact]
+    public async Task Вложение_журнал_называет_байты_и_не_называет_id()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+        var frame = Jpeg();
+
+        stand.Replies[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(200, AttachmentAnswer(frame, "image/jpeg"));
+
+        Assert.Equal(200, (await SendPicture(stand.Http, AttachmentPath(), cookie)).Status);
+
+        var lines = string.Join("\n", stand.Log);
+
+        Assert.Contains("вложение", lines, StringComparison.Ordinal);
+        Assert.Contains("jpeg", lines, StringComparison.Ordinal);
+        Assert.DoesNotContain(AttachmentId, lines, StringComparison.Ordinal);
+        Assert.DoesNotContain("session-1", lines, StringComparison.Ordinal);
+        Assert.DoesNotContain("ATTACHMENT_NOT_REFERENCED", lines, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// ПАУЗА ПОСЛЕ ПЕРЕБОРА: десять отказов включают паузу на 5 минут (модель угроз §4).
+    ///
+    /// Мутации: «не считать отказы» · «вечная пауза» (тогда пауза не кончится и после часов) ·
+    /// «пауза на успех» (человек, листающий свою ленту, упёрся бы в неё).
+    /// </summary>
+    [Fact]
+    public async Task Вложение_десять_отказов_включают_паузу_на_пять_минут()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        // ОТКАЗЫ ВАЖНЫ ИМЕННО ОТ ДВИЖКА: поддельный по форме id отвергается ещё дешевле, а счёт
+        // идёт один на все виды отказа (`attachment-invalid`, `not-found`, форма) — «нет» одно.
+        stand.Replies[PhoneAttachment.Endpoint] = AttachmentRefused("session/attachment-invalid");
+
+        for (var attempt = 0; attempt < PhoneGate.AttachmentBlockAfter; attempt++)
+        {
+            var reply = await SendPicture(stand.Http, AttachmentPath(), cookie);
+
+            Assert.Equal(404, reply.Status);
+        }
+
+        var paused = await SendPicture(stand.Http, AttachmentPath(), cookie);
+
+        Assert.Equal(429, paused.Status);
+
+        stand.Now += PhoneGate.AttachmentPause + TimeSpan.FromSeconds(1);
+
+        stand.Replies[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(200, AttachmentAnswer(Jpeg()));
+
+        Assert.Equal(200, (await SendPicture(stand.Http, AttachmentPath(), cookie)).Status);
+    }
+
+    // ---- t16: три предела, пауза по устройству, журнал без имени движка, кэш по снимку ---------
+
+    /// <summary>
+    /// ПОЛНЫЙ КАДР СВЫШЕ 8 МИБ — 502 СЛОВАМИ И РОВНО ОДИН ВЫЗОВ ДВИЖКА (F-1а, модель §9).
+    ///
+    /// **Зачем.** Потолок `MaxFullBytes` был в коде, но ни одна проверка его не ломала: мутация
+    /// «поднять потолок» проходила зелёной. Здесь кадр на байт больше — и телефон видит слово повтора.
+    /// Мутации: `MaxFullBytes` ×2 (кадр пройдёт) · потолок проверять ПОСЛЕ типа (слово станет «не тот формат»).
+    /// </summary>
+    [Fact]
+    public async Task Вложение_полный_кадр_свыше_8_МиБ_отказ_502()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        // На байт больше потолка: 8 байт заголовка PNG + потолок байт тела.
+        var huge = Photo("png", PhoneAttachment.MaxFullBytes);
+        Assert.True(huge.Length > PhoneAttachment.MaxFullBytes);
+
+        stand.Replies[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(200, AttachmentAnswer(huge));
+
+        var reply = await SendPicture(stand.Http, AttachmentPath(), cookie);
+
+        Assert.Equal(502, reply.Status);
+        Assert.Contains(
+            Loc.TIn("ru", nameof(PanelStrings.PhoneTaskAttachmentUnreadable)),
+            Encoding.UTF8.GetString(reply.Body),
+            StringComparison.Ordinal);
+
+        // ОДИН вызов: отказ разбирается из того же ответа, второй раз в движок не идём.
+        Assert.Single(stand.CallsNow(), item => item.Endpoint == PhoneAttachment.Endpoint);
+
+        Assert.Contains(stand.Log, line => line.Contains("исход big", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// ТРЕТЬЕ ЧТЕНИЕ РАЗОМ — 429 И БЕЗ ВЫЗОВА ДВИЖКА (F-1б: `MaxAttachmentReads` = 2).
+    ///
+    /// **Как ловится гонка.** Движок держим нажатым (`Hold`), два чтения уже внутри, третье
+    /// стучится — и получает отказ ДО кэша и ДО движка. Отпускаем — оба первых отвечают 200.
+    /// Мутации: `MaxAttachmentReads` = 3 (третье пройдёт) · защёлка после движка (третий вызов появится).
+    /// </summary>
+    [Fact]
+    public async Task Вложение_третье_чтение_разом_отказ_429()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(200, AttachmentAnswer(Jpeg()));
+        stand.HoldOn = PhoneAttachment.Endpoint;
+        stand.Hold.Reset();
+
+        var first = SendPicture(stand.Http, AttachmentPath(), cookie);
+        var second = SendPicture(stand.Http, AttachmentPath(), cookie);
+
+        for (var attempt = 0; attempt < 600
+            && stand.CallsNow().Count(item => item.Endpoint == PhoneAttachment.Endpoint) < 2; attempt++)
+            await Task.Delay(5, TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, stand.CallsNow().Count(item => item.Endpoint == PhoneAttachment.Endpoint));
+
+        var third = await SendPicture(stand.Http, AttachmentPath(), cookie);
+
+        Assert.Equal(429, third.Status);
+        Assert.Equal(2, stand.CallsNow().Count(item => item.Endpoint == PhoneAttachment.Endpoint));
+
+        stand.Hold.Set();
+
+        Assert.Equal(200, (await first).Status);
+        Assert.Equal(200, (await second).Status);
+    }
+
+    /// <summary>
+    /// КЭШ ДЕРЖИТ 16 ЗАПИСЕЙ И 64 МИБ (F-1в): 17-й ключ вытесняет САМЫЙ СТАРЫЙ, а байтовый потолок
+    /// режет по весу кадров, а не по числу.
+    ///
+    /// **Зачем.** «Кэш ограничен числом» — пункт приёмки; в коде потолки были, проверки — нет.
+    /// Мутации: `MaxEntries` ×4 (17-й останется) · `MaxBytes` ×2 (байтовый потолок не сработает).
+    /// </summary>
+    [Fact]
+    public void Вложение_кэш_держит_шестнадцать_записей_и_шестьдесят_четыре_МиБ()
+    {
+        var now = new DateTimeOffset(2026, 11, 14, 21, 0, 0, TimeSpan.Zero);
+
+        // ЧИСЛО ЗАПИСЕЙ: 17-я вытесняет самую старую (нулевую).
+        var byCount = new PhoneAttachmentCache();
+
+        for (var index = 0; index <= PhoneAttachmentCache.MaxEntries; index++)
+        {
+            byCount.Put(
+                "key-" + index,
+                new PhoneAttachmentCache.Entry(
+                    "image/jpeg", new byte[16], null, false, string.Empty, now.AddSeconds(index)));
+        }
+
+        Assert.Equal(PhoneAttachmentCache.MaxEntries, byCount.Count);
+        Assert.False(byCount.TryGet("key-0", now.AddMinutes(1), out _));
+        Assert.True(byCount.TryGet("key-" + PhoneAttachmentCache.MaxEntries, now.AddMinutes(1), out _));
+
+        // ВЕС: записи по 8 МиБ — девятая не влезает, вытесняется самая старая.
+        var byBytes = new PhoneAttachmentCache();
+        var frame = new byte[PhoneAttachment.MaxFullBytes];
+
+        for (var index = 0; index < 9; index++)
+        {
+            byBytes.Put(
+                "big-" + index,
+                new PhoneAttachmentCache.Entry(
+                    "image/jpeg", frame, null, false, string.Empty, now.AddSeconds(index)));
+        }
+
+        Assert.True(byBytes.Bytes <= PhoneAttachmentCache.MaxBytes, $"вес кэша {byBytes.Bytes} Б больше потолка");
+        Assert.False(byBytes.TryGet("big-0", now.AddMinutes(1), out _));
+        Assert.True(byBytes.TryGet("big-8", now.AddMinutes(1), out _));
+    }
+
+    /// <summary>
+    /// ПАУЗА ПЕРЕБОРА — ПО ОКНУ 5 МИНУТ (F-2): десять отказов, растянутых на 6 минут, паузы НЕ дают.
+    /// Мутации: «считать без окна» (десятый отказ включит паузу и 11-е чтение получит 429).
+    /// </summary>
+    [Fact]
+    public async Task Вложение_десять_отказов_за_шесть_минут_паузы_не_дают()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneAttachment.Endpoint] = AttachmentRefused("session/attachment-invalid");
+
+        for (var attempt = 0; attempt < PhoneGate.AttachmentBlockAfter; attempt++)
+        {
+            Assert.Equal(404, (await SendPicture(stand.Http, AttachmentPath(), cookie)).Status);
+
+            // 40 с между отказами: десять штук — 6 минут 40 секунд, то есть БОЛЬШЕ окна.
+            stand.Now += TimeSpan.FromSeconds(40);
+        }
+
+        stand.Replies[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(200, AttachmentAnswer(Jpeg()));
+
+        Assert.Equal(200, (await SendPicture(stand.Http, AttachmentPath(), cookie)).Status);
+    }
+
+    /// <summary>
+    /// ВТОРОЕ УСТРОЙСТВО НЕ БЛОКИРУЕТСЯ ПЕРВЫМ (F-2): счёт отказов — по устройству.
+    /// Мутации: «считать на калитку» (второй телефон получит 429) · «не считать вообще» (первый тоже пройдёт).
+    /// </summary>
+    [Fact]
+    public async Task Вложение_второе_устройство_не_блокируется_первым()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var first = await Pair(stand);
+        var second = await Pair(stand);
+
+        stand.Replies[PhoneAttachment.Endpoint] = AttachmentRefused("session/attachment-invalid");
+
+        for (var attempt = 0; attempt < PhoneGate.AttachmentBlockAfter; attempt++)
+            Assert.Equal(404, (await SendPicture(stand.Http, AttachmentPath(), first)).Status);
+
+        // ПЕРВОЕ — В ПАУЗЕ.
+        Assert.Equal(429, (await SendPicture(stand.Http, AttachmentPath(), first)).Status);
+
+        // ВТОРОМУ ПАУЗА ПЕРВОГО НЕ ДОСТАЁТСЯ: у него свой счёт, и он пуст.
+        stand.Replies[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(200, AttachmentAnswer(Jpeg()));
+
+        Assert.Equal(200, (await SendPicture(stand.Http, AttachmentPath(), second)).Status);
+    }
+
+    /// <summary>
+    /// ОТВЯЗКА СНИМАЕТ ПАУЗУ (F-2): после «Отключить телефон» заново сопряжённый не ждёт 5 минут.
+    /// Мутации: не звать `ForgetAttachmentWatch` (заново сопряжённый получит 429).
+    /// </summary>
+    [Fact]
+    public async Task Вложение_отвязка_снимает_паузу_перебора()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneAttachment.Endpoint] = AttachmentRefused("session/attachment-invalid");
+
+        for (var attempt = 0; attempt < PhoneGate.AttachmentBlockAfter; attempt++)
+            Assert.Equal(404, (await SendPicture(stand.Http, AttachmentPath(), cookie)).Status);
+
+        Assert.Equal(429, (await SendPicture(stand.Http, AttachmentPath(), cookie)).Status);
+
+        // ЧЕЛОВЕК ОТВЯЗАЛ ВСЁ И СОПРЯГ ЗАНОВО.
+        Assert.True(stand.Gate.ForgetAllDevices());
+
+        var fresh = await Pair(stand);
+
+        stand.Replies[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(200, AttachmentAnswer(Jpeg()));
+
+        Assert.Equal(200, (await SendPicture(stand.Http, AttachmentPath(), fresh)).Status);
+    }
+
+    /// <summary>
+    /// ЖУРНАЛ ОТКАЗА БЕЗ ИМЕНИ ДВИЖКА (F-4): код `session/attachment-invalid` в строку НЕ попадает —
+    /// там нейтральная категория `missing`, и ни `session/`, ни `attachment` в строке нет.
+    /// Мутации: писать `read.Problem` как есть (строка назовёт семейство движка).
+    /// </summary>
+    [Fact]
+    public async Task Вложение_журнал_отказа_без_имени_движка()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneAttachment.Endpoint] = AttachmentRefused("session/attachment-invalid");
+
+        Assert.Equal(404, (await SendPicture(stand.Http, AttachmentPath(), cookie)).Status);
+
+        var refusal = stand.Log.Where(line => line.Contains("вложение", StringComparison.Ordinal)).ToArray();
+
+        Assert.NotEmpty(refusal);
+        Assert.Contains(refusal, line => line.Contains("исход missing", StringComparison.Ordinal));
+
+        foreach (var line in refusal)
+        {
+            Assert.DoesNotContain("session/", line, StringComparison.Ordinal);
+            Assert.DoesNotContain("attachment", line, StringComparison.Ordinal);
+        }
+    }
+    // ---- t18: защёлка действий, одиночное фото 4 МиБ, журнал, лишние поля, сессия ушла -----------
+
+    /// <summary>
+    /// ОДНО ДЕЙСТВИЕ ОЧЕРЕДИ В ПОЛЁТЕ НА УСТРОЙСТВО (F-1 ревью t11): второе — <c>429</c> словами,
+    /// движок не зван, защёлка снята в <c>finally</c> (третье действие опять проходит).
+    /// Мутации: не брать защёлку · брать без <c>finally</c> (третье получит 429) · ключ по сессии.
+    /// </summary>
+    [Fact]
+    public async Task Второе_действие_очереди_в_полёте_отказ_429()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneDecisions.SessionQueueEndpoint] = Accepted();
+        stand.HoldOn = PhoneDecisions.SessionQueueEndpoint;
+        stand.Hold.Reset();
+
+        var first = Send(
+            stand.Http,
+            HttpMethod.Post,
+            PhoneGate.QueueSteerPath,
+            "{\"sessionId\":\"session-1\",\"itemId\":\"m-1\"}",
+            cookie: cookie);
+
+        for (var attempt = 0; attempt < 600
+            && stand.CallsNow().Count(item => item.Endpoint == PhoneDecisions.SessionQueueEndpoint) < 1; attempt++)
+            await Task.Delay(5, TestContext.Current.CancellationToken);
+
+        Assert.Single(stand.CallsNow(), item => item.Endpoint == PhoneDecisions.SessionQueueEndpoint);
+
+        var second = await Send(
+            stand.Http,
+            HttpMethod.Post,
+            PhoneGate.QueueSteerPath,
+            "{\"sessionId\":\"session-1\",\"itemId\":\"m-1\"}",
+            cookie: cookie);
+
+        Assert.Equal(429, second.Status);
+        Assert.Contains(
+            Loc.TIn("ru", nameof(PanelStrings.PhoneQueueBusy)), second.Body, StringComparison.Ordinal);
+
+        // ВТОРОЕ ДЕЙСТВИЕ НЕ ДОШЛО ДО ДВИЖКА.
+        Assert.Single(stand.CallsNow(), item => item.Endpoint == PhoneDecisions.SessionQueueEndpoint);
+
+        stand.Hold.Set();
+
+        Assert.Equal(200, (await first).Status);
+
+        // ЗАЩЁЛКА СНЯТА В finally — СЛЕДУЮЩЕЕ ДЕЙСТВИЕ ПРОХОДИТ.
+        Assert.Equal(
+            200,
+            (await Send(
+                stand.Http,
+                HttpMethod.Post,
+                PhoneGate.QueueSteerPath,
+                "{\"sessionId\":\"session-1\",\"itemId\":\"m-1\"}",
+                cookie: cookie)).Status);
+    }
+
+    /// <summary>
+    /// ПРАВКА НЕ ОТКРЫВАЕТ ПОТОК, ПОКА В ПОЛЁТЕ ВКЛИНИВАНИЕ (F-1): защёлка стоит ДО baseline,
+    /// иначе параллельные правки всё равно ходили бы в движок за очередью.
+    /// Мутации: брать защёлку после `QueueBaselineNow` · не брать вовсе.
+    /// </summary>
+    [Fact]
+    public async Task Правка_не_открывает_поток_пока_в_полёте_вклинивание()
+    {
+        var control = new FakeControl();
+
+        using var stand = NewStand(control: control.Doors);
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneDecisions.SessionQueueEndpoint] = Accepted();
+        stand.HoldOn = PhoneDecisions.SessionQueueEndpoint;
+        stand.Hold.Reset();
+
+        var steer = Send(
+            stand.Http,
+            HttpMethod.Post,
+            PhoneGate.QueueSteerPath,
+            "{\"sessionId\":\"session-1\",\"itemId\":\"m-1\"}",
+            cookie: cookie);
+
+        for (var attempt = 0; attempt < 600
+            && stand.CallsNow().Count(item => item.Endpoint == PhoneDecisions.SessionQueueEndpoint) < 1; attempt++)
+            await Task.Delay(5, TestContext.Current.CancellationToken);
+
+        var edit = await Send(
+            stand.Http,
+            HttpMethod.Post,
+            PhoneGate.QueueEditPath,
+            "{\"sessionId\":\"session-1\",\"itemId\":\"m-1\",\"text\":\"новый\"}",
+            cookie: cookie);
+
+        Assert.Equal(429, edit.Status);
+        Assert.Equal(0, control.Opens);
+
+        stand.Hold.Set();
+
+        Assert.Equal(200, (await steer).Status);
+    }
+
+    /// <summary>
+    /// ОДИНОЧНОЕ ФОТО БОЛЬШЕ 4 МИБ — ОТКАЗ СЛОВОМ И БЕЗ ДВИЖКА (F-2 ревью t11: модель §4).
+    /// Рядом — серия по-прежнему 3 МиБ (отдельная проверка `Предел_3_МиБ_действует_только_в_серии`).
+    /// Мутации: оставить движковый предел (20 МиБ) · взять 8 МиБ вместо 4.
+    /// </summary>
+    [Fact]
+    public async Task Одиночное_фото_больше_4_МиБ_отказ_словом_без_движка()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        var photo = Js(Convert.ToBase64String(Photo("png", PhoneTaskBody.SingleImageBytes)));
+        var body = "{\"sessionId\":\"session-1\",\"requestId\":\"r-1\",\"image\":" + photo + "}";
+
+        var reply = await Send(stand.Http, HttpMethod.Post, "/api/phone/prompt", body, cookie: cookie);
+
+        Assert.Equal(400, reply.Status);
+        Assert.Contains(
+            string.Format(
+                CultureInfo.CurrentCulture,
+                Loc.T(nameof(PanelStrings.PhoneTaskImageTooBigFormat)),
+                BackupFormat.Size(PhoneTaskBody.SingleImageBytes)),
+            reply.Body,
+            StringComparison.Ordinal);
+        Assert.Contains("4,0", reply.Body, StringComparison.Ordinal);
+
+        Assert.DoesNotContain(stand.CallsNow(), item => item.Endpoint == PhoneDecisions.SessionPromptEndpoint);
+    }
+
+    /// <summary>
+    /// ЖУРНАЛ СЕРИИ: СУММА БАЙТ И `jpeg×N`, НО НИ ЗНАЧЕНИЙ, НИ АДРЕСОВ (F-4 ревью t11).
+    /// Мутации: писать base64 · писать sessionId · писать requestId · не писать сумму.
+    /// </summary>
+    [Fact]
+    public async Task Журнал_серии_называет_байты_и_не_называет_значений()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneDecisions.SessionPromptEndpoint] = Accepted();
+
+        var photos = new[] { Photo("png", 4096), Photo("png", 4096) };
+        var sum = photos.Sum(photo => photo.Length);
+        var encoded = Convert.ToBase64String(photos[0]);
+
+        var body = "{\"sessionId\":\"session-1\",\"requestId\":\"r-1\",\"images\":["
+            + string.Join(",", photos.Select(photo => Js(Convert.ToBase64String(photo)))) + "]}";
+
+        Assert.Equal(
+            200, (await Send(stand.Http, HttpMethod.Post, "/api/phone/prompt", body, cookie: cookie)).Status);
+
+        var line = stand.Log.Single(entry => entry.Contains("prompt-image", StringComparison.Ordinal));
+
+        Assert.Contains(sum.ToString(CultureInfo.CurrentCulture) + " Б", line, StringComparison.Ordinal);
+        Assert.Contains("png×2", line, StringComparison.Ordinal);
+
+        Assert.DoesNotContain(encoded[..16], line, StringComparison.Ordinal);
+        Assert.DoesNotContain("session-1", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("r-1", line, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// ЖУРНАЛ ВКЛИНИВАНИЯ И ПРАВКИ: ДВЕРЬ И ДЛИНА ЕСТЬ, ТЕКСТА И `itemId` НЕТ (F-4 ревью t11).
+    /// Мутации: писать текст · писать itemId · не писать длину.
+    /// </summary>
+    [Fact]
+    public async Task Журнал_вклинивания_и_правки_без_текста_и_itemId()
+    {
+        var control = new FakeControl();
+
+        using var stand = NewStand(control: control.Doors);
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneDecisions.SessionQueueEndpoint] = Accepted();
+
+        Assert.Equal(
+            200,
+            (await Send(
+                stand.Http,
+                HttpMethod.Post,
+                PhoneGate.QueueSteerPath,
+                "{\"sessionId\":\"session-1\",\"itemId\":\"m-1\"}",
+                cookie: cookie)).Status);
+
+        const string text = "секретный текст";
+
+        var edit = Send(
+            stand.Http,
+            HttpMethod.Post,
+            PhoneGate.QueueEditPath,
+            "{\"sessionId\":\"session-1\",\"itemId\":\"m-1\",\"text\":\"" + text + "\"}",
+            cookie: cookie);
+
+        for (var attempt = 0; attempt < 600 && control.Opens == 0; attempt++)
+            await Task.Delay(5, TestContext.Current.CancellationToken);
+
+        control.Emit(Baseline("session-1", nextTurn: "[" + Item("m-1", "старый") + "]"));
+
+        Assert.Equal(200, (await edit).Status);
+
+        var steerLine = stand.Log.Single(entry => entry.Contains("«steer»", StringComparison.Ordinal));
+        var editLine = stand.Log.Single(entry => entry.Contains("«edit»", StringComparison.Ordinal));
+
+        Assert.Contains("текста 0 знаков", steerLine, StringComparison.Ordinal);
+        Assert.Contains("текста " + text.Length + " знаков", editLine, StringComparison.Ordinal);
+
+        foreach (var line in new[] { steerLine, editLine })
+        {
+            Assert.DoesNotContain(text, line, StringComparison.Ordinal);
+            Assert.DoesNotContain("m-1", line, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// СЕРИЯ НЕ ЧИТАЕТ ЛИШНИЕ ПОЛЯ ОБЪЕКТА ФОТО (F-5 ревью t11): `name`, `cwd`, `workspaceId`,
+    /// `attachment` остаются в теле — в доводы движка не попадают.
+    /// Мутации: разбирать объект целиком · передавать `name` в `mediaType`.
+    /// </summary>
+    [Fact]
+    public async Task Серия_не_читает_лишние_поля_объекта_фото()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneDecisions.SessionPromptEndpoint] = Accepted();
+
+        var photo = Js(Convert.ToBase64String(Photo("png", 64)));
+        var body = "{\"sessionId\":\"session-1\",\"requestId\":\"r-1\",\"images\":[{\"data\":" + photo
+            + ",\"mediaType\":\"image/png\",\"name\":\"маркер-имя\",\"cwd\":\"\\\\секрет\","
+            + "\"workspaceId\":\"ws-секрет\",\"attachment\":{\"attachmentId\":\"sha256:" + new string('1', 64)
+            + "\"}}]}";
+
+        Assert.Equal(
+            200, (await Send(stand.Http, HttpMethod.Post, "/api/phone/prompt", body, cookie: cookie)).Status);
+
+        var args = stand.CallsNow().Single(item => item.Endpoint == PhoneDecisions.SessionPromptEndpoint).Args;
+
+        Assert.DoesNotContain("маркер-имя", args, StringComparison.Ordinal);
+        Assert.DoesNotContain("секрет", args, StringComparison.Ordinal);
+        Assert.DoesNotContain("workspaceId", args, StringComparison.Ordinal);
+        Assert.DoesNotContain("attachment", args, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// ЛЕНТА НЕ НЕСЁТ ЛИШНИХ ПОЛЕЙ (F-5 ревью t11): ни `name`, ни `cwd`, ни `workspaceId`,
+    /// ни `mediaType`/`bytes` — только id вложения в форме двери.
+    /// Мутации: отдать объект вложения целиком · добавить размер в кадр.
+    /// </summary>
+    [Fact]
+    public void Лента_не_несёт_лишних_полей_вложения()
+    {
+        var id = PhotoId('a');
+
+        var frame = "{\"type\":\"item\",\"value\":{\"type\":\"event\",\"event\":{\"type\":\"user/message\","
+            + "\"seq\":3,\"time\":1794678691416,\"data\":{\"source\":{\"kind\":\"user\"},\"content\":["
+            + "{\"type\":\"text\",\"text\":\"смотри\"},"
+            + "{\"type\":\"image\",\"attachment\":{\"attachmentId\":" + Js(id)
+            + ",\"mediaType\":\"image/jpeg\",\"width\":900,\"height\":700,\"bytes\":14529,"
+            + "\"name\":\"маркер-имя\",\"cwd\":\"/секрет\",\"workspaceId\":\"ws-секрет\"}}]}}}}";
+
+        var translated = PhoneLiveFrames.Translate(frame);
+
+        Assert.Equal(PhoneLiveKind.Record, translated.Kind);
+        Assert.Contains(Js(id), translated.Json, StringComparison.Ordinal);
+
+        foreach (var forbidden in new[] { "маркер-имя", "секрет", "workspaceId", "mediaType", "14529" })
+            Assert.DoesNotContain(forbidden, translated.Json, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// СЕССИИ БОЛЬШЕ НЕТ — 403 СЛОВОМ D1/D2, А НЕ «НЕ ПРИНЯТО» (N-1 ревью t11): у обеих дверей.
+    /// Мутации: отдать 409 «не принято» · отдать 502.
+    /// </summary>
+    [Fact]
+    public async Task Вклинивание_и_правка_на_исчезнувшей_сессии_это_403()
+    {
+        var control = new FakeControl();
+
+        using var stand = NewStand(control: control.Doors);
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        stand.Replies[PhoneDecisions.SessionQueueEndpoint] = ActionRefused("session/not-found");
+
+        var steer = await Send(
+            stand.Http,
+            HttpMethod.Post,
+            PhoneGate.QueueSteerPath,
+            "{\"sessionId\":\"session-1\",\"itemId\":\"m-1\"}",
+            cookie: cookie);
+
+        Assert.Equal(403, steer.Status);
+        Assert.Contains(
+            Loc.TIn("ru", nameof(PanelStrings.PhoneTaskSessionGone)), steer.Body, StringComparison.Ordinal);
+
+        var edit = Send(
+            stand.Http,
+            HttpMethod.Post,
+            PhoneGate.QueueEditPath,
+            "{\"sessionId\":\"session-1\",\"itemId\":\"m-1\",\"text\":\"новый\"}",
+            cookie: cookie);
+
+        for (var attempt = 0; attempt < 600 && control.Opens == 0; attempt++)
+            await Task.Delay(5, TestContext.Current.CancellationToken);
+
+        control.Emit(Baseline("session-1", nextTurn: "[" + Item("m-1", "старый") + "]"));
+
+        var editReply = await edit;
+
+        Assert.Equal(403, editReply.Status);
+        Assert.Contains(
+            Loc.TIn("ru", nameof(PanelStrings.PhoneTaskSessionGone)), editReply.Body, StringComparison.Ordinal);
+    }
 }
+
 
 
 

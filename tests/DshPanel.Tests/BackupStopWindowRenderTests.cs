@@ -8,6 +8,7 @@ using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using DshPanel.Shell;
@@ -210,6 +211,54 @@ public class BackupStopWindowRenderTests
         finally
         {
             try { owner.Close(); } catch { /* уборка не должна ронять проверку */ }
+        }
+    }
+    /// <summary>
+    /// ОСНОВНОЕ ДЕЙСТВИЕ ЗАЛИТО ГЛАВНЫМ ЦВЕТОМ, остальные два — вторичные (утверждённый макет T7
+    /// `05-backup-stop.html`: «Погасить и снять копию» — `.btn--primary`, «Отмена» и «Снять копию
+    /// на ходу» — `.btn`).
+    ///
+    /// Меряется НАСТОЯЩАЯ кнопка показанного окна: класс роли И подложка из токена. Раньше здесь
+    /// стояла обычная кнопка каркаса, и три действия выглядели одинаково — главное не читалось
+    /// глазами, хотя порядок и подписи были верные.
+    /// </summary>
+    [AvaloniaFact]
+    public void Основное_действие_залито_главным_цветом()
+    {
+        var window = new BackupStopWindow();
+        window.Attach(Port);
+        window.Show();
+        Dispatcher.UIThread.RunJobs();
+        AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+        Dispatcher.UIThread.RunJobs();
+
+        try
+        {
+            var stop = window.FindControl<Button>("StopButton")!;
+            var live = window.FindControl<Button>("LiveButton")!;
+            var cancel = window.FindControl<Button>("CancelButton")!;
+
+            Assert.Contains("panelDialogPrimary", stop.Classes);
+
+            Assert.True(
+                Application.Current!.TryFindResource(
+                    PanelTokens.PrimaryKey, window.ActualThemeVariant, out var value),
+                "роль PanelPrimaryBrush не объявлена — заливку главного действия взять негде");
+            Assert.True(value is ISolidColorBrush, "роль PanelPrimaryBrush — не кисть");
+            var primary = (ISolidColorBrush)value!;
+
+            Assert.Equal(primary.Color, ((ISolidColorBrush)stop.Background!).Color);
+
+            foreach (var other in new[] { live, cancel })
+            {
+                Assert.DoesNotContain("panelDialogPrimary", other.Classes);
+                Assert.Contains("panelSecondary", other.Classes);
+                Assert.NotEqual(primary.Color, ((ISolidColorBrush)other.Background!).Color);
+            }
+        }
+        finally
+        {
+            window.Close();
         }
     }
 }

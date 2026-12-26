@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="#whats-new-in-250">What's new in 2.5.0</a> ·
+  <a href="#whats-new-in-260">What's new in 2.6.0</a> ·
   <a href="#how-to-update">How to update</a> ·
   <a href="#installation">Installation</a> ·
   <a href="#what-it-does">What it does</a> ·
@@ -36,7 +36,7 @@
 
 **Your DSH server, under control** — and out of the way in the tray. One file, `DshPanel.exe`:
 installed into your user profile, no administrator rights, no separate .NET install — the runtime is
-inside. This panel version is **2.5.0**.
+inside. This panel version is **2.6.0**.
 
 Start and stop the server, install, update and roll back DSH from a verified set, a tray icon that
 shows its state, your balance, peak windows and price history, copies of your data with restore,
@@ -52,36 +52,37 @@ needs the network for that. What it does not do is in [“What is missing”](#w
 Russian is the original. **English and Chinese are translated from the Russian:** the meaning is
 right, but some wording may not sound native.
 
-## What's new in 2.5.0
+## What's new in 2.6.0
 
-* **The phone has become a remote control.** It shows the list of live sessions and a session itself;
-  the agent's question arrives there by itself, options are tapped, your own answer is typed in
-  words, and “Answer” sends it once.
-* **You can send a task and stop a run from the phone.** The task field goes into the open session or
-  a new one, the queue is fully visible, a queue item can be removed, and “Stop” stops the current
-  run and says the queued tasks stay.
-* **Live state without manual refreshing.** The session header says “Working” or “Waiting for an
-  answer”, the feed and the queue arrive as a stream, the list re-reads when you open it or come back
-  to the tab, and a bell with a count shows how many questions wait for an answer.
-* **The agent's answer reads as text:** paragraphs, lists, bold and italic, code that scrolls inside
-  its block, quotes. Links open in the same tab and only over `http(s)`.
-* **The layout reaches a tablet and a foldable:** up to 720 points wide the lines stay no longer than
-  60 characters. Success no longer hangs in the task sheet: the outcome line fades.
+* **The panel is ready for the new DSH 0.3.0 engine.** Every skill it has — the server, sessions,
+  tasks, the agent's questions, balance, copies and the phone remote — has been checked live on the
+  new engine.
+* **Engine updates are calm:** a safety copy before the replacement, a live check after the install,
+  the previous version stays on disk and you can go back to it.
+* **Sessions stay visible in both directions between 0.2.1 and 0.3.0** — moving forward or rolling
+  back hides nothing.
+* **The phone remote is ready for the new engine** — everything it could do in 2.5.0 works on 0.3.0
+  too.
 
-The details are in the version history ([`CHANGELOG.md`](CHANGELOG.md)). The panel still installs the
-DSH server from a verified set, and the default version is the same — **`0.2.1-rc.2`**: this release
-brings no new engine versions.
+The offer to update the engine to 0.3.0 will appear in the "Update" section after the hint about the
+new verified version is published — a separate step that follows the panel release; until then the
+default version is **`0.2.1-rc.2`**. The update order is **panel → plugins → engine**; the procedure
+with the exact plugin versions is in the version history ([`CHANGELOG.md`](CHANGELOG.md)), section
+2.6.0.
 
 ## How to update
 
 Open the **“Update”** section and press **“Check now”**. The panel finds the new version, downloads
-`DshPanel.zip` from this release, checks its SHA-256 and replaces its files **after the panel
-exits**; a safety copy of the previous version is taken first. Nothing to unpack or uninstall by
-hand.
+`DshPanel.zip` from this release, checks its sum and replaces its files **after the panel exits**; a
+safety copy of the previous version is taken first. Nothing to unpack or uninstall by hand.
 
 `dsh-panel-setup.exe` from the files below is for a **closed** panel: it stops a running panel
 itself, so leave the panel from the tray menu first — “Exit”, not “Stop”: “Stop” shuts down the DSH
 server together with the agent's work.
+
+Updating the engine and the plugins are separate steps: **panel first, then plugins, then the
+engine**. The full procedure (the copy, the exact plugin versions, the setting) is in section 2.6.0
+of the version history.
 
 Whom this update is not for and what the panel does not do — [“What is missing”](#what-is-missing).
 
@@ -109,10 +110,10 @@ downloads its own (see “What is missing”).
 
 ### The server
 
-Start, restart and stop the local DSH server. The panel shows the real state: running, stopped, or
-the port taken by another program. The entry link opens in your browser **only when you click it** —
-the panel never opens it by itself and never shows it. Next to it is the server log: you can read
-what the server printed while starting.
+Start, restart and stop the local DSH server — with buttons, no command line. The panel shows the
+real state: running, stopped, or the port taken by another program. The entry link opens in your
+browser **only when you click it** — the panel never opens it by itself and never shows it. Next to
+it is the server log: you can read what the server printed while starting.
 
 ### Picking up a server that is already running
 
@@ -125,59 +126,63 @@ panel shows a row for each, marked “the panel's server” or “a found server
 
 ### The DSH server: install, update, roll back
 
-The panel installs the DSH server **from a verified set of versions** — exact versions and sums of
-every package — and after the install the tree is checked against the set path by path. The
-“Update” section has a “DSH server” block: the first line is **your own** version, then the
-**recommended** (verified) one and the **fresh** one from the npm registry, with words about how
-they differ. The main button installs the verified version — today that is **`0.2.1-rc.2`** — and it
-installs it **from its own set**; the previous verified **`0.1.5-rc.2`** stays the version to roll
-back to. The fresh one is a separate action with a confirmation; when there is no server at all, the
-button is called “Install”.
+The panel installs the DSH server itself, over the network, **from a verified set of versions**:
+only what the panel has verified is installed, and every package is checked. The “Update” section
+has a “DSH server” block: the first line is **your own** version, then the **recommended**
+(verified) one and the **fresh** one from the npm registry, with words about how they differ. The
+main button installs the verified version; the fresh one is a separate action with a confirmation;
+when there is no server at all, the button is called “Install”. Which verified version the main
+button installs is decided by the version hints — they are updated separately from the panel.
 
-Before replacing a version the panel always asks: “will stop the DSH server, take a copy, install
-{version}; agent work will be interrupted”. It takes a safety copy of the profile (a failed copy
-refuses the update — there is no such thing as half an archive), stops **only its own** server,
-installs the verified version and **checks what was installed live**: raises it on a free port in
-its own temporary home and runs the probe. Passed — the server comes back up on the new version;
-failed or broken — the **previous** one comes back. Words before the deed, one line after it.
+Before replacing a version the panel always asks in words: it will stop the DSH server, take a
+copy, install the new version; agent work will be interrupted. It takes a safety copy of the
+profile (a failed copy refuses the update — there is no such thing as half an archive), stops
+**only its own** server, installs the verified version and **checks what was installed live**:
+raises it on a free port and looks that everything needed works. Passed — the server comes back up
+on the new version; failed or broken — the **previous** one comes back. Words before the deed, one
+line after it.
 
-The “Return to version {X}…” line under the buttons is visible only when there is somewhere to
-return to. The return goes into the **own** folder of the previous version: the panel keeps **two**
-versions on disk — the current and the previous one — and each is installed **from its own verified
-set** (the 0.2.x line has its own: 683 packages, the set file's sum pinned in the build). If the
-system Node does not fit by version, the panel downloads **its own** — from the official source and
-with the sum checked; the Node threshold is taken **no weaker than the strictest** of the sets, so
-that a rollback does not raise the previous version on an unsuitable Node.
+The panel keeps **two** versions on disk — the current and the previous one — so going back does
+not mean reinstalling. If the system runtime does not fit by version, the panel downloads **its
+own** — from the official source and with the sum checked; the system one is not touched. The
+runtime is chosen so that it fits both versions.
 
-About sessions the panel speaks **in numbers**, not in general words: “DSH server {version} will
-not see N of M sessions: their journal is already in the new format, and it will not say so — they
-will disappear from the list silently”. The history is intact; visibility is returned in one step —
-remove the new journal file (session.v4) from the session folder — and the panel does not do that
-itself. The numbers come from the disk: the panel counts journal file names and reads no content.
-After a successful rollback the final line repeats the number in the past tense.
+About sessions the panel speaks **in numbers**, not in general words: how many sessions the
+previous engine will not see after a rollback. Between 0.2.1 and 0.3.0 sessions are visible in both
+directions; a rollback to the older 0.1.5 hides new-format sessions — the panel names the number
+before the rollback, while the step that brings visibility back (removing the new journal file
+from the session folder) is done by a human. The panel reads no session content — it only counts
+files.
+
+**New in 2.6.0:** the verified version **`0.3.0-rc.4`** is already supported by the panel. The
+offer to update will appear when the hint about the new verified version is published; at the time
+of the 2.6.0 release the hints recommend **`0.2.1-rc.2`**.
 
 ### The phone
 
-The settings have a “Phone” section: the “Allow the phone” switch, the port, the “Show the code” button —
-**six digits** with a lifetime, the list of connected devices with “Unlink” next to each, and the
-address the panel waits on for the phone. Next to it is a **QR code** with the address and port: a
-camera opens the phone page straight away, no need to type the code by hand. The tray menu carries a
-“Phone: connected” or “Phone: waiting to connect” line.
+The settings have a “Phone” section: the “Allow the phone” switch, the port, the “Show the code”
+button — **six digits** with a lifetime, the list of connected devices with “Unlink” next to each,
+and the address the panel waits on for the phone. Next to it is a **QR code** with the address and
+port: a camera opens the phone page straight away, no need to type the code by hand. The tray menu
+carries a “Phone: connected” or “Phone: waiting to connect” line.
 
 The phone page is a remote control: the list of live sessions, a session itself with the feed and
-questions, the task field, the queue and “Stop”. The agent's question is a surface of its own:
-options, “Answer”, the “Your own answer” field and “Cancel the agent's run”, which says plainly that
-the work of that run will not continue. The firewall rule for the phone is placed **only when you
-click**, and it is narrow: private profile only, the panel's port only, this program only and your
-own subnet only.
+questions, the task field, the queue and “Stop”. The agent's question arrives by itself: options
+are tapped, your own answer is typed in words, and “Answer” sends it once. “Cancel the agent's run”
+says plainly that the work of that run will not continue. The state is live: the session header
+says “Working” or “Waiting for an answer”, the feed and the queue arrive as a stream — no need to
+refresh the page.
+
+The firewall rule for the phone is placed **only when you click**, and it is narrow: private
+profile only, the panel's port only, this program only and your own subnet only.
 
 The phone shows **only root conversations**: a subagent session cannot be opened without the
 parent's address, so it is not in the list, and the panel writes the number of hidden ones into its
-journal. An answer counts as sent only when the server **accepted** it: “not accepted” is shown to
-the phone as a refusal, and the question stays open.
+journal. An answer counts as sent only when the server **accepted** it: “not accepted” is shown as
+a refusal, and the question stays open.
 
-The phone works on your own network and makes no external connections. What it does not have yet —
-attachments, tables and panel data; the full list of limits is in
+The phone works **on your own network** and makes no external connections. What it does not have
+yet — attachments, tables and panel data; the full list of limits is in
 [“What is missing”](#what-is-missing).
 
 ### The tray
@@ -190,39 +195,46 @@ the window to the tray: the server keeps running.
 
 ### Balance and peak windows
 
-Balance is read with the key of the active model and refreshed on a schedule. Peak windows are shown
-in **your local time**. The panel tells you when a peak is about to start and when the balance falls
-below your threshold, and how long is left until the tariff switches. A balloon on start says where
-the panel lives.
+Balance is read with the key of the active model and refreshed on a schedule. Peak windows are
+shown in **your local time**. The panel tells you when a peak is about to start and when the
+balance falls below your threshold, and how long is left until the tariff switches. A balloon on
+start says where the panel lives.
 
 ### Prices and price history
 
 The “Cost” table is parsed from the pricing page. Separately the panel keeps a **history of
 changes**: a record appears only when prices or peak windows have **actually changed**. Each new
 record is compared with the previous one, the newest is marked “current”, a price rise is shown in
-red with an up arrow and a drop in green with a down arrow. When something changes, the balloon says
-**what exactly** changed.
+red with an up arrow and a drop in green with a down arrow. When something changes, the balloon
+says **what exactly** changed.
 
 ### Copies and restore
 
-A copy of your DSH data is a ZIP archive. The panel lists the copies it has, and before restoring it
-lays out a plan: what exactly will come back and where, changing nothing on disk. Restoring takes a
-safety copy of the current state first, automatic copies are taken on a schedule and rotated, and
-the size of a copy is one of three modes. **Private keys** outside `~/.dsh` go into a copy only with a
-separate permission, and then the archive itself becomes the key. A **“copy to hand over”** is a
-one-off action, not a setting: the checkbox in the copies window clears itself after the copy, a copy
-without a window has its own `--shareable` switch, and scheduled copies are never shareable. The
-access-key file is not put into such a copy at all, so it can be given to another person. **Private
-keys together with a copy to hand over are refused** — the panel says why, in words.
+A copy of your DSH data is a ZIP archive. The panel lists the copies it has, and before restoring
+it lays out a plan: what exactly will come back and where, changing nothing on disk. Restoring
+takes a safety copy of the current state first, automatic copies are taken on a schedule and
+rotated, and the size of a copy is one of three modes. **Private keys** outside `~/.dsh` go into a
+copy only with a separate permission, and then the archive itself becomes the key. A **“copy to
+hand over”** is a one-off action, not a setting: the checkbox in the copies window clears itself
+after the copy, and scheduled copies are never shareable. The access-key file is not put into such
+a copy at all, so it can be given to another person. **Private keys together with a copy to hand
+over are refused** — the panel says why, in words.
 
 ### Updating itself
 
-The panel asks for releases once a day, shows the release notes **in the panel's own language** and
-can “skip this version”. The answer — both what you have and what is out — lives **in the settings,
-in the “Update” section**: there is no separate update window. What the panel downloads is checked
-against SHA-256, unpacked with a version check, and the files are replaced by a separate script
-**that can roll back** to the previous version. The panel then tells you the outcome in words:
-updated, rolled back, or the panel folder was not the one it replaced.
+The panel asks for releases once a day, shows the release notes **in the panel's own language**
+and can “skip this version”. The answer — both what you have and what is out — lives **in the
+settings, in the “Update” section**: there is no separate update window. What the panel downloads
+is checked against SHA-256, unpacked with a version check, and the files are replaced by a separate
+script **that can roll back** to the previous version. The panel then tells you the outcome in
+words: updated, rolled back, or the panel folder was not the one it replaced.
+
+### First run
+
+The first-run window shows **once** and speaks to the point: what is missing (the DSH server, the
+model key) and what to do. It has “Check again” and a button “Open the Update section”; the panel
+is already working and living in the tray. No DSH server at all — the “Update” section installs it
+from a verified set.
 
 ### Three languages
 
@@ -230,48 +242,54 @@ Russian, English and Chinese. The language switch is in the settings.
 
 ### Reporting a problem
 
-The “About” settings section has a report button. The panel assembles a technical report and **shows you
-exactly the text that will leave**. Nothing is sent on its own: the report goes out only when you
-press a button — open a new issue in your browser, copy it, or save it to a file. The model key,
-the balance and the entry link never get into the report.
+The “About” settings section has a report button. The panel assembles a technical report and
+**shows you exactly the text that will leave**. Nothing is sent on its own: the report goes out
+only when you press a button — open a new issue in your browser, copy it, or save it to a file.
+The model key, the balance and the entry link never get into the report.
 
 ### Settings
 
 Start with Windows, theme (light, dark, or as in Windows), the port of the panel's own server, and
 the server working folder. The “Server” section carries an environment report: what the panel
-looked for, what it found, which versions of DSH, Node, npm and pnpm are installed and where exactly
-— with paths. The same section carries the table of skills: what the panel can do with this DSH
-server, each skill in words.
+looked for, what it found, which versions of DSH, Node, npm and pnpm are installed and where
+exactly — with paths. The same section carries the table of skills: what the panel can do with
+this DSH server, each skill in words.
 
 ## What is missing
 
 * **There are no attachments, tables or panel data on the phone.** A file cannot be sent from the
-  phone; a picture in the agent's answer is shown by its description, a table — as text; the balance,
-  prices and the server journal are not on the phone. Its traffic goes over your network
+  phone; a picture in the agent's answer is shown by its description, a table — as text; the
+  balance, prices and the server journal are not on the phone. Its traffic goes over your network
   **unencrypted** — the sign-in is protected by the six-digit code and the device pass — and it
   makes no external connections.
 * **There are no system notifications and no offline work.** While the phone is in your pocket the
   panel does not ring; without a network the list does not open.
-* **No engine and no Node come with the download.** The installer and the archive carry neither: the
-  panel installs DSH **from npm** by a verified set, so the network is needed. The system Node is
-  used when it fits; otherwise the panel downloads its own.
+* **No engine and no Node come with the download.** The installer and the archive carry neither:
+  the panel installs DSH **from npm** by a verified set, so the network is needed. The system Node
+  is used when it fits; otherwise the panel downloads its own.
 * **There is no code signing — SmartScreen will warn you.** On the first run it will say the
   publisher is unknown: no signing certificate was bought. That is expected; you can still run the
   installer through “More info” → “Run anyway”.
 * **The panel installs and updates only ITS OWN DSH server.** It never touches a foreign
   installation: it shows the version and what it can do with it. A fresh version from the registry
   is shown, and installed only when its own set exists — by a separate button with a confirmation.
-  “A set exists” does not mean “verified”: there are **two** verified versions now — `0.2.1-rc.2`
-  (the default) and the previous `0.1.5-rc.2`, which the rollback returns to.
+  “A set exists” does not mean “verified”. The panel can install three verified engine versions —
+  `0.1.5-rc.2`, `0.2.1-rc.2` and `0.3.0-rc.4`; which one the main button recommends is decided by
+  the version hints — they are updated separately from the panel.
+* **The panel does not update profile plugins by itself.** If your profile has plugins, update
+  them by hand before updating the engine — the procedure with the exact versions is in the 2.6.0
+  release notes.
 * **The default version is a pre-release (`rc`), and that is not a hedge for caution.** That is how
   upstream releases: DSH has no versions without a pre-release suffix, and it expresses “stability”
-  by moving a version to the `latest` tag. “Verified” means “the panel measured this version and this
-  set”, not “upstream will not change anything any more”; the set's sum is pinned in the build, so a
-  swapped set will not be installed.
-* **A rollback to `0.1.5-rc.2` after working under 0.2.1 costs one manual step.** The 0.2.x line's
-  session journal is v4: sessions opened under 0.2.1 are not seen by the old engine and it **does not
-  say so**. The panel names the number before a rollback, but does not do the step for you — the new
-  journal file (`session.v4…`) is removed from the session folder by a human.
+  by moving a version to the `latest` tag. “Verified” means “the panel measured this version and
+  this set”, not “upstream will not change anything any more”; the set's sum is pinned in the
+  build, so a swapped set will not be installed.
+* **A rollback to `0.1.5-rc.2` after working under 0.2.1 or 0.3.0 costs one manual step.** The
+  session journal of these versions is v4: sessions opened under them are not seen by the old
+  0.1.5 engine and it **does not say so**. The panel names the number before a rollback, but does
+  not do the step for you — the new journal file (`session.v4…`) is removed from the session folder
+  by a human. Between 0.2.1 and 0.3.0 sessions are visible in both directions; nothing is hidden
+  there.
 * **Subagent sessions do not open from the phone** — they need the parent's address. The phone does
   not show them, and the number of hidden ones goes to the panel's journal.
 * **The peak schedule is weekly.** The table runs by days of the week, the same as on the pricing

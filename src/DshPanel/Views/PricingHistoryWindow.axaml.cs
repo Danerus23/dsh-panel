@@ -1,3 +1,4 @@
+using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Markup.Xaml;
@@ -121,6 +122,10 @@ public partial class PricingHistoryWindow : Window
         {
             titles.Add(PricingHistoryText.EntryTitle(history, entry));
         }
+
+        // СЧЁТЧИК ЗАПИСЕЙ — ИЗ СЛОВАРЯ (макет: «Записи · 4»), а не «4 записи» на глаз.
+        ListHeadText.Text = string.Format(
+            CultureInfo.CurrentCulture, PanelStrings.PricingHistoryCountFormat, history.Entries);
 
         _rendering = true;
 

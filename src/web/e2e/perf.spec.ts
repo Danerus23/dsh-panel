@@ -10,13 +10,16 @@ test.beforeEach(async ({ request }) => {
   });
 });
 
-test("внешних запросов 0, своих — не больше 6", async ({ page }) => {
+test("внешних запросов 0, своих без heartbeat — не больше 6", async ({ page }) => {
   const urls: string[] = [];
   page.on("request", (request) => urls.push(request.url()));
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Сессии" })).toBeVisible();
 
-  const own = urls.filter((url) => url.startsWith(`${BASE_URL}/`));
+  // DEF-309: heartbeat `GET /health` — ОТДЕЛЬНЫЙ, ожидаемый и названный запрос; в «поводы чтения»
+  // данных не входит и стережётся своей строкой ниже.
+  const own = urls.filter((url) => url.startsWith(`${BASE_URL}/`) && !url.endsWith("/health"));
+  const heartbeats = urls.filter((url) => url.endsWith("/health")).length;
   const foreign = urls.filter((url) => !url.startsWith(`${BASE_URL}/`));
   expect(foreign, `чужие адреса: ${foreign.join(", ")}`).toEqual([]);
   expect(own.length).toBeGreaterThanOrEqual(3);
@@ -24,6 +27,7 @@ test("внешних запросов 0, своих — не больше 6", as
   // перечитывания (слово владельца 11.11.2026), а не лишний запрос. Было 5: документ, css, js,
   // вопрос и список. Связь одна и висит, а не опрашивает: число поводов не растёт.
   expect(own.length).toBeLessThanOrEqual(6);
+  expect(heartbeats, "heartbeat панели идёт (L2)").toBeGreaterThanOrEqual(1);
 });
 
 test("TTFB ≤ 100 мс и FCP ≤ 1 с по петле", async ({ page }) => {

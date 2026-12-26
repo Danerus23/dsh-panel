@@ -133,6 +133,13 @@ public static class PanelLook
     public const string BadClass = "tone-bad";
     public const string NeutralClass = "tone-neutral";
 
+    /// <summary>
+    /// Класс обычного текста значения — когда беды нет. Утверждённый макет T3 красит тон только
+    /// тому, о чём есть что сказать: «127.0.0.1:3080» и «2 480,00 ₽» там тёмные, а красное слово
+    /// появляется там, где ответ «не отвечает».
+    /// </summary>
+    public const string TextClass = "tone-text";
+
     /// <summary>Все классы тонов — по ним <see cref="Tone"/> снимает прежний тон перед новым.</summary>
     public static readonly string[] ToneClasses = { GoodClass, WarningClass, BadClass, NeutralClass };
 
@@ -270,6 +277,11 @@ public static class PanelLook
                 dark: true, accent: Accent(application, ThemeVariant.Dark));
 
         application.Resources.MergedDictionaries.Add(dictionary);
+
+        // ТОКЕНЫ ВИДА 2.0 — ТЕМ ЖЕ МЕСТОМ: у окна один источник значений (кисти по темам, кегли,
+        // меры, шрифты). Зовётся здесь, потому что Install — единственная дверь вида приложения:
+        // и живой запуск, и проверка без экрана получают один и тот же набор.
+        PanelTokens.Install(application);
     }
 
     /// <summary>
@@ -306,8 +318,30 @@ public static class PanelLook
         ArgumentNullException.ThrowIfNull(control);
 
         foreach (var name in ToneClasses) control.Classes.Remove(name);
+        control.Classes.Remove(TextClass);
 
         control.Classes.Add(ToneClass(tone));
+    }
+
+    /// <summary>
+    /// ПОКРАСИТЬ ЗНАЧЕНИЕ ПЛИТКИ: тон — только когда есть о чём сказать (вина, ход, отказ);
+    /// в порядке — обычный текст (`<see cref="TextClass"/>`, роль PanelTextBrush).
+    ///
+    /// ⚠️ Почему отдельной дверью, а не «просто не красить». У `TextBlock` по умолчанию цвет
+    /// каркаса (в светлой теме — чистый чёрный), а не роль вида; макет же говорит тёмным
+    /// `#0f172a`. Значит «без беды» — это тоже КЛАСС, только не тон.
+    ///
+    /// Прежний тон И прежний текст снимаются: у органа всегда ОДИН класс цвета, иначе вид
+    /// зависит от порядка объявления правил, а не от состояния.
+    /// </summary>
+    public static void ValueTone(Control control, TrayTone tone)
+    {
+        ArgumentNullException.ThrowIfNull(control);
+
+        foreach (var name in ToneClasses) control.Classes.Remove(name);
+        control.Classes.Remove(TextClass);
+
+        control.Classes.Add(tone is TrayTone.Good or TrayTone.Neutral ? TextClass : ToneClass(tone));
     }
 
     /// <summary>Один набор ресурсов темы: тень, кисти тонов, метки состояний, серый текст и кольцо фокуса.</summary>

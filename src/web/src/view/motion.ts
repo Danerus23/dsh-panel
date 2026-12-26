@@ -15,7 +15,7 @@
 
 import { flushSync } from "react-dom";
 
-/** Кривая Semi для появления слоя (`semi.css:15973`) — одна на весь мобильный слой. */
+/** Кривая набора для появления слоя (`.css:15973`) — одна на весь мобильный слой. */
 export const MOTION_EASE = "cubic-bezier(0.215, 0.61, 0.355, 1)";
 /** Смена экрана, мс. */
 export const SCREEN_MS = 200;
@@ -123,4 +123,115 @@ export function navigate(update: () => void, direction: NavDirection): void {
 
   flushSync(update);
   markEnteringScreen();
+}
+
+/** Длительность мягкой смены темы/языка, мс (волна 7). */
+export const SOFTEN_MS = 200;
+/** Длительность подсветки перехода, мс (волна 7). */
+export const FLASH_MS = 600;
+
+/**
+ * СМЯГЧИТЬ СМЕНУ ЦВЕТА/ЯЗЫКА: тот же View Transition, что у перехода экрана (200 мс, одна
+ * поверхность), но БЕЗ сдвига — только кроссфейд старых и новых кадров. `data-dp-soft` на
+ * `:root` переключает имена кадров на `dp-soften-in/out` (app.css). Путь reduce — первым:
+ * обновление сразу, API не зовём, класс `.dp-soften` не ставим.
+ *
+ * Запасной путь (API нет): само обновление + `.dp-soften` на `:root` — то же проявление
+ * прозрачности 200 мс (без движения). `finished` не ждём: тема/язык встают в том же кадре.
+ */
+export function soften(update: () => void): void {
+  if (prefersReducedMotion()) {
+    update();
+    return;
+  }
+
+  const root = document.documentElement;
+  const doc = document as DocumentWithTransitions;
+
+  if (typeof doc.startViewTransition === "function") {
+    let ran = false;
+    try {
+      root.dataset["dpSoft"] = "on";
+      const transition = doc.startViewTransition(() => {
+        ran = true;
+        flushSync(update);
+      });
+      const done = () => {
+        delete root.dataset["dpSoft"];
+      };
+      transition.finished.then(done).catch(done);
+      return;
+    } catch {
+      delete root.dataset["dpSoft"];
+      if (ran) return;
+    }
+  }
+
+  update();
+  root.classList.remove("dp-soften");
+  void root.offsetWidth;
+  root.classList.add("dp-soften");
+  root.addEventListener("animationend", () => root.classList.remove("dp-soften"), { once: true });
+}
+
+/**
+ * ПОДСВЕТИТЬ ЦЕЛЬ ПЕРЕХОДА: вспышка подложки 600 мс (только opacity псевдоэлемента, app.css
+ * `.dp-flash`) и плавная прокрутка к ней. Reduce — ни класса, ни плавной прокрутки: цель просто
+ * оказывается в кадре. Повторный вызов перезапускает вспышку (снятие + кадр + класс).
+ */
+export function flashTarget(element: HTMLElement, options: { scroll?: boolean } = {}): void {
+  const reduce = prefersReducedMotion();
+  if (options.scroll === true) {
+    element.scrollIntoView({ block: "center", behavior: reduce ? "auto" : "smooth" });
+  }
+  if (reduce) return;
+  element.classList.remove("dp-flash");
+  void element.offsetWidth;
+  element.classList.add("dp-flash");
+  element.addEventListener("animationend", () => element.classList.remove("dp-flash"), {
+    once: true,
+  });
+}
+
+// ── ШТОРКА: физика жеста (волна 8, трек A; PROPOSAL §4.1, Apple-fluid «motion.md») ──────────────
+// Чистые правила отдельно от DOM: их и проверяет юнит. Сама шторка (`Sheet.tsx`) только зовёт их.
+
+/** Порог свайпа вниз, px (прежний D11 §2.2 — 64; не ослаблен). */
+export const SHEET_DISMISS_PX = 64;
+/** Скорость, при которой лист закрывается, даже не дойдя до порога, px/мс (velocity handoff). */
+export const SHEET_DISMISS_VELOCITY = 0.5;
+/** Возврат листа после отпускания — spring 240 мс (в диапазоне 150–250). */
+export const SHEET_SETTLE_MS = 240;
+/**
+ * Spring-кривая возврата (`linear()`): затухающие колебания, лёгкий overshoot в конце — только у
+ * возврата после жеста (Apple-fluid: overshoot ТОЛЬКО если жест нёс моментум). 240 мс — отклик.
+ */
+export const SHEET_SPRING_EASE =
+  "linear(0, 0.197 14%, 0.66 28%, 0.93 42%, 1.05 56%, 1.04 72%, 1.01 86%, 1)";
+
+/**
+ * Rubber-band по формуле Apple-fluid: `(overshoot · dim · 0.55) / (dim + 0.55 · |overshoot|)`.
+ * Малое перетягивание идёт с коэффициентом ≈0.55, большое — упирается в `dim · 0.55` и не растёт
+ * бесконечно.
+ */
+export function rubberBand(overshoot: number, dimension: number): number {
+  const distance = Math.max(0, dimension);
+  const pull = Math.max(0, overshoot);
+  if (pull === 0 || distance === 0) return 0;
+  return (pull * distance * 0.55) / (distance + 0.55 * pull);
+}
+
+/**
+ * Смещение листа за пальцем: ВНИЗ — ровно 1:1 (лист идёт за пальцем), ВВЕРХ (за верхнюю границу
+ * покоя) — rubber-band, а не свободный уход вверх. `dy` — сдвиг пальца от точки захвата.
+ */
+export function sheetDragOffset(dy: number, dimension: number): number {
+  if (dy >= 0) return dy;
+  return -rubberBand(-dy, dimension);
+}
+
+/** Отпустил: закрыть по порогу ВНИЗ или по скорости вниз (жест короткий, но быстрый). */
+export function sheetDismiss(dy: number, velocity: number): boolean {
+  if (dy >= SHEET_DISMISS_PX) return true;
+  return velocity >= SHEET_DISMISS_VELOCITY && dy > 0;
 }

@@ -198,14 +198,29 @@ public sealed record EngineTreeLock(
     public const string PinnedSumOnKnown = "f40de5b2723be4167bc9937e910cafccdc3a41b84d5c5248f950802123c0ab83";
 
     /// <summary>
-    /// ВСЕ ЗАКРЕПЛЁННЫЕ СУММЫ: версия движка → сумма файла замка. Два замка — две строки; третий
-    /// (следующая линия) добавляется сюда же вместе со своим файлом и ресурсом.
+    /// СУММА ТРЕТЬЕГО ЗАМКА — ЛИНИИ 0.3.x (`0.3.0-rc.4`, волна 9): **737 записей**, снят своим
+    /// `upd-build\make-engine-lock.ps1` из СВОЕЙ изолированной установки (registry.npmjs.org,
+    /// Node 24.24.0, `npm install` — НЕ `--no-save`). Закреплена здесь по тому же правилу.
+    ///
+    /// ⚠️ **В этом замке `@earendil-works/pi-ai` ЗАКРЕПЛЁН НА 1.9.0** (решение капитана по
+    /// находке трека P): движок объявляет `^1.9.0`, но npm 25.12 ставит уже 1.12.0, а гайды
+    /// 0.3.0-rc.4 покрывают только до 1.9.0. Оверрайд `@earendil-works/pi-ai: 1.9.0` применён в
+    /// изолированной установке при снятии замка; в самом файле он не хранится — `npm ci` по
+    /// замку ставит ровно 1.9.0 (проверено вторым прогоном `npm ci` с корневым `package.json`
+    /// панели, без overrides: pi-ai 1.9.0, 663 пакета).
+    /// </summary>
+    public const string PinnedSumOnCurrent = "1e61d706e7765efc0840f2e2db1d6d0ac88a55822931d523bcff3dabaa42f23a";
+
+    /// <summary>
+    /// ВСЕ ЗАКРЕПЛЁННЫЕ СУММЫ: версия движка → сумма файла замка. Три замка — три строки;
+    /// следующий добавляется сюда же вместе со своим файлом и ресурсом.
     /// </summary>
     public static IReadOnlyDictionary<string, string> PinnedSums { get; } =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             [EngineRpcSurface.MeasuredOnVersion] = PinnedSum,
             [EngineRpcSurface.KnownOnVersion] = PinnedSumOnKnown,
+            [EngineRpcSurface.CurrentOnVersion] = PinnedSumOnCurrent,
         };
 
     /// <summary>Сумма, закреплённая за этой версией движка; пусто — версия незакреплённая.</summary>

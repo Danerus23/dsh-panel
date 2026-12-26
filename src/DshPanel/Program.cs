@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
@@ -15,6 +16,7 @@ using DshPanel.Headless;
 using DshPanel.Isolation;
 using DshPanel.Localization;
 using DshPanel.Pricing;
+using DshPanel.Restore;
 using DshPanel.Server;
 using DshPanel.Settings;
 using DshPanel.Shell;
@@ -220,6 +222,24 @@ internal static class Program
         // корнем прогона и проходит ЖИВОЕ рукопожатие мультиплексора (кадр `ready` с `clientId`).
         // Без изоляции отказывается сам (PhoneSelfTest): это и данные владельца, и его движок.
         // Порт 43127 не занимается — порт берётся свободным.
+        // ЖИВАЯ КАЛИТКА ДЛЯ ПРОВЕРКИ С ТЕЛЕФОНА: только изолированный корень, без GUI.
+        // Право владения калиткой даётся РОВНО этому режиму и только при своём корне.
+        if (rest.Length >= 1 && rest[0] == "--phone-gate")
+        {
+            if (!PhoneHeadless.Allows(RunContext.Current))
+            {
+                Console.WriteLine("КАЛИТКА ПРОВАЛ: --phone-gate требует --run-root <изолированный корень>.");
+                return 2;
+            }
+
+            var printPairing = rest.Any(arg => string.Equals(arg, "--print-pairing", StringComparison.OrdinalIgnoreCase));
+            var gateSeconds = 0;
+            var secondsAt = Array.FindIndex(rest, arg => string.Equals(arg, "--gate-seconds", StringComparison.OrdinalIgnoreCase));
+            if (secondsAt >= 0 && secondsAt + 1 < rest.Length && int.TryParse(rest[secondsAt + 1], out var parsedSeconds))
+                gateSeconds = Math.Clamp(parsedSeconds, 1, 3600);
+            return PhoneHeadless.Run(RunContext.Current.Paths, printPairing, gateSeconds > 0 ? TimeSpan.FromSeconds(gateSeconds) : null);
+        }
+
         if (rest.Length >= 1 && rest[0] == "--phone-selftest")
         {
             var seconds = (int)PhoneSelfTest.DefaultTimeout.TotalSeconds;
@@ -1007,6 +1027,10 @@ internal static class Program
         // СОСТОЯНИЕ ОРГАНА — ПОСЛЕ ПОКАЗА ОКНА И ДО СЪЁМКИ: псевдокласс ставится на ЖИВОЕ дерево,
         // а до `Show()` элементов ещё нет. Фокус и наведение — это то, что чек-лист вида требует
         // в кадрах, а снять их иначе нечем: у безголовой съёмки нет ни мыши, ни клавиатуры.
+        //
+        // ⚠️ У окна копий кадров ТРИ (`ShotBackupStates`), и `--state` ставится на первый из них
+        // («копии есть»): два других — другие состояния данных, и один псевдокласс на них
+        // не переносится. Отказ на незнакомый орган остаётся громким (код 2).
         if (state is not null)
         {
             var marked = ShotState(window, state.Value.State, state.Value.Control);
@@ -1035,6 +1059,33 @@ internal static class Program
             UiThread.RunJobs();
         }
 
+        // ОКНО КОПИЙ НА КАДРЕ — ТРИ СОСТОЯНИЯ (t7, design-itog §5). Имя окна одно
+        // (`--shot файл backup`), а состояний, которые владелец обязан увидеть, три: копии есть,
+        // пусто и отказ/поломка. Поэтому одна команда пишет три файла: `<файл>`, `<файл>-empty.png`,
+        // `<файл>-broken.png` — и каждый проверяется на «не пустой» тем же кодом.
+        //
+        // ⚠️ Съёмка здесь ОТДЕЛЬНАЯ: у трёх кадров разные ОБРАЗЦОВЫЕ ФАКТЫ (здоровье сервера,
+        // свободное место, список копий), и одна сборка окна их не даёт. Окно, собранное выше,
+        // в этом случае не снимается вовсе — иначе первый файл писался бы дважды.
+        if (kind == StartModes.ShotBackup) return ShotBackupStates(path, state);
+
+        // ЧЕТЫРЕ СОСТОЯНИЯ КОПИЙ ОТДЕЛЬНЫМИ ИМЕНАМИ (t39): у них та же сборка окна, но
+        // разные слова и панели, и одна команда `backup` их не пишет.
+        if (kind == StartModes.ShotBackupRunning) return ShotBackupOne(path, BackupShotState.Running);
+        if (kind == StartModes.ShotBackupSuccess) return ShotBackupOne(path, BackupShotState.Success);
+        if (kind == StartModes.ShotBackupError) return ShotBackupOne(path, BackupShotState.Error);
+        if (kind == StartModes.ShotBackupPartial) return ShotBackupOne(path, BackupShotState.Partial);
+
+        return SaveShotFrame(window, path);
+    }
+
+    /// <summary>
+    /// КАДР ОДНОГО ОКНА В PNG — ОДИН метод на все кадры (и на три состояния окна копий).
+    /// Возвращает код: 0 — кадр снят и он не пустой; 2 — снимать нечего (пустой размер окна);
+    /// 1 — кадр пустой.
+    /// </summary>
+    private static int SaveShotFrame(Window window, string path)
+    {
         var w = (int)Math.Ceiling(window.ClientSize.Width);
         var h = (int)Math.Ceiling(window.ClientSize.Height);
         if (w <= 0 || h <= 0)
@@ -1073,6 +1124,218 @@ internal static class Program
     }
 
     /// <summary>
+    /// ТРИ КАДРА ОКНА КОПИЙ: «копии есть», «пусто», «отказ/поломка» (t7).
+    ///
+    /// ⚠️ Почему ОДНА команда пишет три файла. Имя окна у съёмки одно (`backup`), а состояний,
+    /// которые владелец обязан увидеть по приёмке C, три; заводить три имени значило бы обещать
+    /// три ОКНА, которых нет. Файлы называются от того, что назвал человек: `<файл>.png`,
+    /// `<файл>-empty.png`, `<файл>-broken.png`.
+    ///
+    /// Данные — ОБРАЗЦОВЫЕ ДВЕРИ (`Shell\ShotDrawers.Backup`), здоровье сервера и свободное место —
+    /// образцовые ФАКТЫ окна (<see cref="BackupWindow.ReadinessOverride"/>): своих путей, копий
+    /// и диска владельца съёмка не читает (красные линии 4 и 7).
+    /// </summary>
+    private static int ShotBackupStates(string path, (string State, string Control)? organState = null)
+    {
+        var states = new[]
+        {
+            (State: BackupShotState.Copies, Suffix: string.Empty),
+            (State: BackupShotState.Empty, Suffix: "-empty"),
+            (State: BackupShotState.Broken, Suffix: "-broken"),
+            (State: BackupShotState.Running, Suffix: "-running"),
+            (State: BackupShotState.Success, Suffix: "-success"),
+            (State: BackupShotState.Error, Suffix: "-error"),
+            (State: BackupShotState.Partial, Suffix: "-partial"),
+        };
+
+        foreach (var (state, suffix) in states)
+        {
+            var window = BackupShotWindow(state);
+
+            window.Show();
+            UiThread.RunJobs();
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            UiThread.RunJobs();
+
+            // КАДР «КОПИИ ЕСТЬ» ПОКАЗЫВАЕТ САМ СПИСОК: без подводки таблица осталась бы
+            // за нижним краем (создание копии занимает больше половины окна), и кадр доказывал бы
+            // только верх карточки — то есть ничего из того, ради чего список переделан (t7).
+            if (state == BackupShotState.Copies)
+            {
+                window.FindControl<Border>("ListCard")?.BringIntoView();
+                UiThread.RunJobs();
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+                UiThread.RunJobs();
+
+                // `--state` — на кадр «копии есть»: он единственный, где орган виден.
+                if (organState is not null && !ShotState(window, organState.Value.State, organState.Value.Control))
+                {
+                    Console.WriteLine(
+                        $"SHOT ПРОВАЛ: в окне «{StartModes.ShotBackup}» нет органа «{organState.Value.Control}» — "
+                        + $"состояние {organState.Value.State} показать нечем.");
+                    return 2;
+                }
+
+                UiThread.RunJobs();
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+                UiThread.RunJobs();
+            }
+
+            ApplyBackupShotState(window, state);
+
+            UiThread.RunJobs();
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            UiThread.RunJobs();
+
+            var code = SaveShotFrame(window, ShotPath(path, suffix));
+
+            if (code != 0) return code;
+        }
+
+        return 0;
+    }
+
+    /// <summary>Имя файла кадра с окончанием состояния: расширение остаётся у файла.</summary>
+    private static string ShotPath(string path, string suffix) =>
+        suffix.Length == 0 ? path : System.IO.Path.ChangeExtension(path, null) + suffix + System.IO.Path.GetExtension(path);
+
+    /// <summary>
+    /// ИТОГ НЕПОЛНОГО НАКАТА ДЛЯ КАДРА (макет 08): числа и причина — словами домена. Накат на
+    /// кадре не делается; это литерал состояния, а не отчёт о живой машине.
+    /// </summary>
+    private static RestoreOutcome ShotPartialRestore()
+    {
+        var copy = ShotSamples.Backups()[0];
+        var error = string.Format(CultureInfo.CurrentCulture, PanelStrings.RestoreLockedFilesFailedFormat, 6);
+
+        var result = new RestoreRunResult(
+            Ok: false,
+            Error: error,
+            ArchivePath: copy.Path,
+            Files: copy.Files,
+            Bytes: copy.Bytes,
+            Took: TimeSpan.FromMinutes(2),
+            Restored: Array.Empty<string>(),
+            Skipped: Array.Empty<string>(),
+            Notes: Array.Empty<string>(),
+            Links: 0,
+            SafetyPath: null);
+
+        return new RestoreOutcome(false, error, result);
+    }
+
+    /// <summary>Один кадр состояния копий по своему имени: та же сборка окна, что у трёх общих.</summary>
+    private static int ShotBackupOne(string path, BackupShotState state)
+    {
+        var window = BackupShotWindow(state);
+
+        window.Show();
+        UiThread.RunJobs();
+        AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+        UiThread.RunJobs();
+
+        ApplyBackupShotState(window, state);
+
+        UiThread.RunJobs();
+        AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+        UiThread.RunJobs();
+
+        return SaveShotFrame(window, path);
+    }
+
+    /// <summary>Слова и панели состояния — ОДНО место на общий кадр и на кадр по имени.</summary>
+    private static void ApplyBackupShotState(BackupWindow window, BackupShotState state)
+    {
+        if (state == BackupShotState.Running)
+        {
+            window.ShotShowCopyState(PanelStrings.BackupRunning, busy: true);
+        }
+        else if (state == BackupShotState.Success)
+        {
+            // Кадр 05 — РОВНО тот же вид, что у живой копии: плашка «дата · размер · файлы ·
+            // права». Служебные пояснения — в подсказке плашки; на кадре их нет.
+            window.ShotShowCopyDone(ShotSamples.Backups()[0]);
+        }
+        else if (state == BackupShotState.Error)
+        {
+            window.ShotShowCopyState(
+                string.Format(CultureInfo.CurrentCulture, PanelStrings.BackupFailedFormat, PanelStrings.BackupNoVerifier),
+                busy: false);
+        }
+        else if (state == BackupShotState.Partial)
+        {
+            if (window.FindControl<TabControl>("Tabs") is { } restoreTabs) restoreTabs.SelectedIndex = 1;
+
+            window.ShotShowPartial(ShotPartialRestore());
+        }
+    }
+
+    /// <summary>Имя кадра копий → состояние окна: одно место на общий кадр и на кадр по имени.</summary>
+    private static BackupShotState BackupStateFor(string kind) => kind switch
+    {
+        StartModes.ShotBackupRunning => BackupShotState.Running,
+        StartModes.ShotBackupSuccess => BackupShotState.Success,
+        StartModes.ShotBackupError => BackupShotState.Error,
+        StartModes.ShotBackupPartial => BackupShotState.Partial,
+        _ => BackupShotState.Copies,
+    };
+
+    /// <summary>ОКНО КОПИЙ НА КАДРЕ В НАЗВАННОМ СОСТОЯНИИ: образцовая дверь копий + образцовые факты
+    /// строки готовности. «Отказ/поломка» — сервер DSH повреждён: на вкладке восстановления
+    /// видна строка отказа, числа сверки и дверь ремонта.
+    /// </summary>
+    private static BackupWindow BackupShotWindow(BackupShotState state)
+    {
+        var window = new BackupWindow();
+
+        var health = state == BackupShotState.Broken
+            ? new EngineHealthReport(
+                Checked: true,
+                Ok: false,
+                Version: ShotSamples.EngineVersion,
+                Missing: 3,
+                FirstMissing: "cordis",
+                Numbers: string.Empty)
+            {
+                Compared = 214,
+            }
+            : new EngineHealthReport(
+                Checked: true,
+                Ok: true,
+                Version: ShotSamples.EngineVersion,
+                Missing: 0,
+                FirstMissing: string.Empty,
+                Numbers: string.Empty)
+            {
+                Compared = 214,
+            };
+
+        window.ReadinessOverride = new BackupWindow.ReadinessFacts(health, 42L * 1024 * 1024 * 1024);
+
+        window.Attach(
+            ShotDrawers.Backup(state),
+            repairEngine: state == BackupShotState.Broken ? ShotDrawers.RepairEngine : null);
+
+        // «Отказ/поломка» — это вкладка восстановления: отказ виден там, где начинается накат.
+        if (state == BackupShotState.Broken && window.FindControl<TabControl>("Tabs") is { } tabs)
+            tabs.SelectedIndex = 1;
+
+        return window;
+    }
+
+
+    /// <summary>ВОПРОС ОБНОВЛЕНИЯ ДЛЯ КАДРОВ: те же слова, что задаёт человеку дверь (`PanelQuestion`).</summary>
+    private static PanelQuestion ShotEngineQuestion() => new(
+        PanelStrings.EngineUpdateAskTitle,
+        string.Format(
+            System.Globalization.CultureInfo.CurrentCulture,
+            PanelStrings.EngineUpdateAskFormat,
+            ShotSamples.EngineVersion),
+        PanelStrings.EngineUpdateAskYes,
+        PanelStrings.EngineUpdateAskNo,
+        PanelStrings.TipEngineUpdateAskYes,
+        PanelStrings.TipEngineUpdateAskNo);
+
     /// ПОСТРОИТЬ ОКНО КАДРА — ОДНИМ МЕСТОМ, И ЭТОТ ЖЕ ЧЛЕН ЗОВЁТ ПРОВЕРКА ОБВЯЗКИ.
     ///
     /// ⚠️ **Почему отдельный член, а не строки внутри `Shot`.** Мутации **AJ4** и **AJ9**
@@ -1215,16 +1478,16 @@ internal static class Program
                 preparedSection.PrepareNow();
             }
         }
-        else if (kind == StartModes.ShotBackup)
+        else if (kind is StartModes.ShotBackup or StartModes.ShotBackupRunning
+                 or StartModes.ShotBackupSuccess or StartModes.ShotBackupError or StartModes.ShotBackupPartial)
         {
             // Окно копий на кадре: список — ОБРАЗЦОВЫЙ (три копии с датами, размерами и числом
-            // файлов), папка владельца НЕ читается вовсе. Прежде список был пуст «как в прогоне
-            // проверки» — и кадр показывал окно без единой строки, то есть не показывал ничего.
+            // файлов), папка владельца НЕ читается вовсе.
             //
             // ⚠️ Ни копия, ни накат на кадре не делаются: у подставной двери нет ни путей
             // владельца, ни права, и она отвечает отказом СЛОВАМИ. Нажимать в кадре некому.
-            var backupWindow = new BackupWindow();
-            backupWindow.Attach(ShotDrawers.Backup());
+            var backupWindow = BackupShotWindow(BackupStateFor(kind));
+            ApplyBackupShotState(backupWindow, BackupStateFor(kind));
             doors.Add("backup");
             window = backupWindow;
         }
@@ -1256,13 +1519,28 @@ internal static class Program
 
             window = peaks;
         }
-        else if (kind == StartModes.ShotIssue)
+        else if (kind is StartModes.ShotIssue or StartModes.ShotIssueCopied or StartModes.ShotIssueClipboardError)
         {
             // ОКНО «СООБЩИТЬ О ПРОБЛЕМЕ» на кадре. Отчёт собирается из ПУСТЫХ фактов: съёмка —
             // прогон проверки, и ни журнала владельца, ни состояния его сервера она не читает.
             // Кадр показывает то, ради чего окно и делалось: человек видит РОВНО тот текст,
-            // который уйдёт, и рядом — строку о том, чего в нём нет.
-            window = new IssueWindow();
+            // который уйдёт, и рядом — строки о составе отчёта и о том, чего в нём нет.
+            var issue = new IssueWindow();
+
+            // ДВА СОСТОЯНИЯ ПЛАШКИ (t19, макеты `welcome/05-issue-copied.html` и
+            // `06-issue-clipboard-error.html`): без имён кадров эти состояния нельзя было снять
+            // вовсе — а владелец их видит в окне и ждёт на приёмке. Плашка та же, что от нажатия:
+            // текст берётся из словаря, не выдумывается для кадра.
+            if (kind == StartModes.ShotIssueCopied)
+            {
+                issue.ShowStatusForShot(PanelStrings.IssueCopied, ok: true);
+            }
+            else if (kind == StartModes.ShotIssueClipboardError)
+            {
+                issue.ShowStatusForShot(PanelStrings.IssueClipboardUnavailable, ok: false);
+            }
+
+            window = issue;
         }
         else if (kind == StartModes.ShotPricingHistory)
         {
@@ -1291,21 +1569,30 @@ internal static class Program
         }
         else if (kind == StartModes.ShotConfirmEngine)
         {
-            // ПОДТВЕРЖДЕНИЕ ОБНОВЛЕНИЯ ДВИЖКА: те же СЛОВА, что увидит человек, — их собирает
+            // ПОДТВЕРЖДЕНИЕ ОБНОВЛЕНИЯ СЕРВЕРА DSH: те же СЛОВА, что увидит человек, — их собирает
             // отдельная запись (`PanelQuestion`), а не эта ветвь. Поэтому кадр не может разойтись
             // с жизнью: он показывает ровно тот вопрос, какой задаётся.
             var confirmEngine = new ConfirmEngineWindow();
-            confirmEngine.Attach(new PanelQuestion(
-                PanelStrings.EngineUpdateAskTitle,
-                string.Format(
-                    System.Globalization.CultureInfo.CurrentCulture,
-                    PanelStrings.EngineUpdateAskFormat,
-                    ShotSamples.EngineVersion),
-                PanelStrings.EngineUpdateAskYes,
-                PanelStrings.EngineUpdateAskNo,
-                PanelStrings.TipEngineUpdateAskYes,
-                PanelStrings.TipEngineUpdateAskNo));
+            confirmEngine.Attach(ShotEngineQuestion());
             window = confirmEngine;
+        }
+        else if (kind == StartModes.ShotEngineCheck)
+        {
+            // ХОД ОПЕРАЦИИ (состояние 03 макета T7): кадр показывает ВИД, а не запускает работу —
+            // на кадре её некому вести. Живой путь включает те же состояния из `ConfirmAsync`
+            // по концу НАСТОЯЩЕЙ операции, а не по таймеру.
+            var engineChecking = new ConfirmEngineWindow();
+            engineChecking.Attach(ShotEngineQuestion());
+            engineChecking.BeginChecking();
+            window = engineChecking;
+        }
+        else if (kind == StartModes.ShotEngineFailure)
+        {
+            // ОШИБКА (состояние 04 макета T7): причина — слово домена о том, что сервер не погашен.
+            var engineFailure = new ConfirmEngineWindow();
+            engineFailure.Attach(ShotEngineQuestion());
+            engineFailure.ShowError(PanelStrings.EngineUpdateStopFailed);
+            window = engineFailure;
         }
         else if (kind == StartModes.ShotBackupStop)
         {
@@ -1342,30 +1629,116 @@ internal static class Program
             doors.Add("first-run");
             window = firstRun;
         }
+        else if (kind == StartModes.ShotWelcomePreparing)
+        {
+            // ХОД ПОДГОТОВКИ (макет 02): кадр показывает ВИД; операцию на кадре вести некому.
+            var preparing = new FirstRunWindow();
+            preparing.Attach(ShotDrawers.FirstRun());
+            preparing.ShowPreparing();
+            doors.Add("first-run");
+            window = preparing;
+        }
+        else if (kind == StartModes.ShotWelcomeError)
+        {
+            // «СЕРВЕР DSH НЕ ПОДНЯЛСЯ» (макет 03): причина — слово домена о занятом порте.
+            var failedFirstRun = new FirstRunWindow();
+            failedFirstRun.Attach(ShotDrawers.FirstRun());
+            failedFirstRun.ShowFailure(FirstRunReason.PortBusy);
+            doors.Add("first-run");
+            window = failedFirstRun;
+        }
+        else if (kind == StartModes.ShotMainTwoServers)
+        {
+            // КАДР «ДВА НАЙДЕННЫХ СЕРВЕРА» — настоящая модель с подставленной пробой процессов:
+            // там дело в пометках «наш движок (версия)» и «чужой», и образцовые данные его заменяют
+            // не делом, а помехой. Баланс — как прогон проверки: без права читать ключ.
+            var main = new MainWindow();
+            main.Attach(server);
+            main.AttachBalance(RealShotBalance());
+            window = main;
+        }
         else
         {
+            // ДЕВЯТЬ СОСТОЯНИЙ ГЛАВНОГО (t33): данные — ЛИТЕРАЛЫ из `ShotSamples`/`ShotDrawers`,
+            // и состояние выбирается ИМЕНЕМ КАДРА, а не настройкой машины.
             var main = new MainWindow();
 
-            // ОБРАЗЦОВЫЕ ДАННЫЕ вместо пустого прогона проверки. Для кадра «два найденных
-            // сервера» остаётся НАСТОЯЩАЯ модель с подставленной пробой процессов — там дело
-            // именно в пометках «наш движок (версия)» и «чужой», и образцовые двери его заменяют
-            // не делом, а помехой.
-            main.Attach(sample ? drawers.Server : server);
-            if (sample) doors.Add("server");
-
-            // Баланс на кадре: с образцовыми дверями — число и подробность; на кадре двух
-            // находок — прежнее «без права читать ключ» (там показывается не баланс, а находки).
-            main.AttachBalance(sample ? drawers.Balance : RealShotBalance());
-            if (sample) doors.Add("balance");
-
-            // Смена активного агента — тем же владельцем настроек, что и в жизни: без него список
-            // ЧЕСТНО недоступен, и кадр показывал бы серый список с подписью «настройки не читаются».
-            if (sample)
+            var shotServer = kind switch
             {
-                main.AttachAgentChoice(drawers.Settings);
-                doors.Add("settings");
+                StartModes.ShotMainEmpty => (IServerControl)new ShotServer(ServerState.Stopped(0)),
+                StartModes.ShotMainOwner => new ShotServer(owner: ServerOwner.Adopted, consent: true),
+                StartModes.ShotMainError => new ShotServer(
+                    // Кадр ошибки — ПОСЛЕДНИЙ СБОЙ (t78): в плитке «Адрес» короткая причина,
+                    // полный хвост остаётся подсказкой и журналом.
+                    state: ServerState.Stopped(
+                        0,
+                        string.Format(CultureInfo.CurrentCulture, PanelStrings.SrvEngineCrashFormat, 1)
+                            + " " + string.Format(
+                                CultureInfo.CurrentCulture,
+                                PanelStrings.SrvEngineCrashTailFormat,
+                                new string('x', 240)),
+                        new EngineCrashEvidence(4242, 1, false, DateTimeOffset.Now, string.Empty, false, 0, 0)),
+                    engineBroken: true, engineBrokenText: PanelStrings.SrvEngineUncheckableNote),
+                StartModes.ShotMainCrash => new ShotServer(
+                    // Кадр ПАДЕНИЯ (t85): сервер работал и ушёл сам. `engineBroken: false` — это
+                    // не поломка состава, а смерть процесса: вердикт «не запущен» и ОДНА короткая
+                    // причина, полный хвост остаётся подсказкой и журналом.
+                    state: ShotSamples.Crash()),
+                StartModes.ShotMainFoundList => new ShotServer(
+                    state: ServerState.Stopped(0),
+                    owner: ServerOwner.None,
+                    found: new[]
+                    {
+                        ShotSamples.Found(3099, 22222),
+                        ShotSamples.Found(3100, 22223),
+                    }),
+                _ => drawers.Server,
+            };
+
+            main.Attach(shotServer);
+
+            // КАДР «НЕ ЗАПУСКАЛСЯ» ОБЯЗАН БЫТЬ БЕЗ ЖУРНАЛА: его имя так и говорит — «ни сервера,
+            // ни баланса, ни журнала» (макет `main-empty`: приглушённая дверь с причиной).
+            // В прогоне съёмки журнал панели пишется всегда, поэтому кадру путь не подставляется —
+            // иначе на нём был бы журнал, которого по имени кадра нет.
+            if (kind == StartModes.ShotMainEmpty) main.JournalPathForTests = () => string.Empty;
+            doors.Add("server");
+
+            // БАЛАНС: «не запущен» его ещё не спрашивал — не привязываем вовсе; у «пика идёт» —
+            // состояние на фиксированный момент; у «проверки пиков» — ход разбора словами домена.
+            if (kind == StartModes.ShotMainInPeak)
+            {
+                main.AttachBalance(new ShotBalance(drawers.Settings, peak: ShotSamples.PeakInPeak()));
+                doors.Add("balance");
+            }
+            else if (kind == StartModes.ShotMainPeaksCheck)
+            {
+                main.AttachBalance(new ShotBalance(
+                    drawers.Settings, busy: true, peakText: string.Empty, nextText: PanelStrings.TipPeakRefreshBusy));
+                doors.Add("balance");
+            }
+            else if (kind == StartModes.ShotMainBusy)
+            {
+                // ЗАНЯТОСТЬ НА КАДРЕ — ОБРАЗЦОВАЯ (нажимать некому), тот же вход, что у живой
+                // операции: идёт ПЕРЕЗАПУСК (дуга у вердикта) и ОДНОВРЕМЕННО обновляется баланс
+                // (полоса в своей щели) — два движения, которые кадр обязан показать. Статичная
+                // фаза дуги/сегмента — норма: движение доказывают проверки кадров, а не снимок.
+                main.AttachBalance(new ShotBalance(drawers.Settings, busy: true));
+                doors.Add("balance");
+                main.BeginServerStart(PanelStrings.ServerRestarting, main.RestartServerButton);
+            }
+            else if (kind != StartModes.ShotMainEmpty)
+            {
+                main.AttachBalance(drawers.Balance);
+                doors.Add("balance");
             }
 
+            main.AttachAgentChoice(drawers.Settings);
+            doors.Add("settings");
+
+            // ПЕРВЫЙ ОСМОТР — СЕЙЧАС ЖЕ: без него карточка находки не построена (Scan в `Attach`
+            // не зовётся), и кадр «found-list» показывал бы пустое место вместо строк.
+            main.RefreshNow();
             window = main;
         }
 
@@ -1712,26 +2085,29 @@ internal static class Program
         /// на всех трёх языках панели.
         /// </summary>
         private const string Body =
-            "## RU\n\n### Что изменилось\n\n- Пульт на телефоне: список сессий, лента, вопросы агента, задачи и очередь\n" +
-            "- Живое состояние сессии обновляется само — кнопка «Обновить» больше не нужна\n" +
-            "- Экран подстраивается под планшет и складной телефон\n\n" +
-            "Обновиться можно здесь же: панель скачает архив, сверит контрольную сумму и снимет страховочную копию прежней панели.\n\n" +
-            "## EN\n\n### What changed\n\n- A remote on your phone: session list, feed, agent questions, tasks and queue\n" +
-            "- The live session state updates itself — the Refresh button is no longer needed\n" +
-            "- The screen adapts to tablets and foldables\n\n" +
-            "You can update right here: the panel downloads the archive, verifies the checksum and takes a safety copy of the current panel.\n\n" +
-            "## ZH\n\n### 变更内容\n\n- 手机上的遥控面板：会话列表、消息流、智能体提问、任务与队列\n" +
-            "- 会话状态实时自更新 — 不再需要“刷新”按钮\n" +
-            "- 界面自适应平板与折叠屏\n\n" +
-            "可以在这里直接更新：面板会下载压缩包、校验校验和，并为当前面板保存一份安全副本。\n";
+            "## RU\n\n### Что изменилось\n\n- Панель готова к новому движку DSH 0.3.0 — все умения проверены на нём живьём\n" +
+            "- Обновление движка — спокойное: копия до, живая проверка после, прежняя версия остаётся на диске\n" +
+            "- Сессии между 0.2.1 и 0.3.0 видны в обе стороны — переезд и возврат их не прячут\n" +
+            "- Телефонный пульт готов к новому движку\n\n" +
+            "Кнопка «Скачать и подготовить» скачает архив выпуска, сверит контрольную сумму и снимет страховочную копию прежней панели.\n\n" +
+            "## EN\n\n### What changed\n\n- The panel is ready for the new DSH 0.3.0 engine — every skill checked live on it\n" +
+            "- Engine updates are calm: a copy before, a live check after, the previous version stays on disk\n" +
+            "- Sessions stay visible in both directions between 0.2.1 and 0.3.0 — moving or rolling back hides nothing\n" +
+            "- The phone remote is ready for the new engine\n\n" +
+            "The “Download and prepare” button downloads the release archive, verifies the checksum and takes a safety copy of the current panel.\n\n" +
+            "## ZH\n\n### 变更内容\n\n- 面板已为新的 DSH 0.3.0 引擎做好准备——全部能力都在它上面实际验证过\n" +
+            "- 引擎更新很从容：先留副本，装好后当场验证，旧版本仍留在磁盘上\n" +
+            "- 会话在 0.2.1 和 0.3.0 之间双向可见——升级或回退都不会藏起它们\n" +
+            "- 手机遥控器为新引擎做好了准备\n\n" +
+            "“下载并准备”按钮会下载发布的压缩包、校验校验和，并为当前面板保存一份安全副本。\n";
 
         private ShotUpdateControl(string language, DateTimeOffset at)
         {
-            // УСТАНОВЛЕННАЯ ВЕРСИЯ НА КАДРЕ — 2.5.0, ТА ЖЕ, ЧТО ОБРАЗЦОВЫЙ ВЫПУСК (решение капитана
+            // УСТАНОВЛЕННАЯ ВЕРСИЯ НА КАДРЕ — 2.6.0, ТА ЖЕ, ЧТО ОБРАЗЦОВЫЙ ВЫПУСК (решение капитана
             // 14.11.2026): кадр «Обновление» и кадр «О программе» обязаны называть ОДИН номер,
             // иначе один витринный ряд противоречит сам себе. Прежде здесь стояла версия СТАРШЕ
             // выпуска — для витрин 2.3/2.4 это показывало «есть новее», а для 2.5.0 спорило
-            // с кадром «О программе». Значение — реально выпущенная версия (2.5.0, 14.11.2026).
+            // с кадром «О программе». Значение — версия выпуска этой волны (2.6.0; редакция 26.12.2026, t5).
             Current = ShotSamples.UpdateInstalled;
 
             Result = new UpdateRelease(

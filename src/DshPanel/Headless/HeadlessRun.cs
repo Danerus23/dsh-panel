@@ -30,7 +30,13 @@ public static class HeadlessRun
     /// <paramref name="probe"/> и <paramref name="clock"/> — швы для проверок без диска и без сети;
     /// у настоящего прогона они пусты, и берутся системные источники.
     /// </summary>
-    public static int Run(string[] rest, ServerProbe? probe = null, Func<DateTimeOffset>? clock = null)
+    /// <param name="context">
+    /// Контекст прогона. У настоящего запуска — <see cref="RunContext.Current"/>; шов существует
+    /// ТОЛЬКО для проверок: контекст в процессе ставится один раз и навсегда (`Install`), а
+    /// проверке нужен свой корень и несколько прогонов подряд.
+    /// </param>
+    public static int Run(
+        string[] rest, ServerProbe? probe = null, Func<DateTimeOffset>? clock = null, RunContext? context = null)
     {
         var request = HeadlessDecisions.Parse(rest);
 
@@ -46,8 +52,14 @@ public static class HeadlessRun
             return 2;
         }
 
+        // ОТЧЁТ БЕЗ ОКНА — СВОИМИ СЛОВАМИ, А НЕ ИМЕНАМИ КЛЮЧЕЙ (t26, находка прогона). Режимы без
+        // окна идут до построения интерфейса, и в этом прогоне словарь может остаться
+        // незагруженным (`Loc.KeyCount == 0`) — тогда план и итог печатали «RestoreGroupNotLaidOutFormat»
+        // вместо причины. Пустой словарь в отчёте хуже, чем повторная установка языка.
+        if (Localization.Loc.KeyCount == 0) Localization.Loc.Init();
+
         var mode = request.Mode;
-        var context = RunContext.Current;
+        context ??= RunContext.Current;
 
         // Право прогона — ДО всего остального, и до создания папок тоже: без корня этот режим
         // не имеет права сделать ни одной записи (красная линия 5).
@@ -86,8 +98,11 @@ public static class HeadlessRun
 
         var load = new SettingsStore(paths.SettingsFile).Load();
         var settings = load.Settings;
-        var engine = DshEngine.Locate();
-
+        // ДВИЖОК — ТОЙ ЖЕ ДВЕРЬЮ, ЧТО У ОКНА (t26, F5): OwnEngine.Locate(paths) сначала берёт СВОЙ
+        // поставленный движок из state\engine.json (он может лежать под корнем прогона), и только
+        // потом машинную установку. Прежде здесь стояла DshEngine.Locate() — машинная дверь, и
+        // изолированная копия не видела собственный движок под корнем.
+        var engine = LocateEngine(paths);
         // ПРАВО ВЗЯТЬ МАШИННУЮ УСТАНОВКУ ДВИЖКА (A4, находка C1 CH-08). Прогон без окна человеком
         // не запускается, поэтому ответ ожидаемо «нельзя» — но СПРАШИВАЕТСЯ, а не решается
         // литералом: одно место правды на всю панель (`RunRights`), и завтра это условие
@@ -101,6 +116,12 @@ public static class HeadlessRun
                   (load.Ok ? "прочитаны" : "НЕ разобраны, взяты умолчания"));
         if (load.Problem.Length > 0) Say(mode, "настройки: " + load.Problem);
 
+        // ОТКАЗ ПОЛИТИКИ — КОД 2 (t26, F4): «так нельзя по вызову» — это НЕ провал копии.
+        // Сочетание «ключи + копия для передачи» запрещено домeном, и остальные такие отказы
+        // отвечают 2; теперь и этот — тем же кодом, ДО создания папок.
+        var compositionRefusal = BackupPlanner.ShareableWithKeysRefusal(settings.BackupWithKeys, request.Shareable);
+        if (compositionRefusal.Length > 0) return Refuse(mode, compositionRefusal);
+
         foreach (var line in HeadlessDecisions.CompositionLines(
                      settings.BackupWithKeys, request.Shareable, settings.BackupKeyDirs.Count))
         {
@@ -112,9 +133,16 @@ public static class HeadlessRun
         Say(mode, EngineLine(paths, engine, mayTakeMachineEngine));
 
         // Сервер — ТОЛЬКО чтением. Гасить его этот режим не умеет и не станет: гасит человек.
-        var server = HeadlessServer.Read(probe, settings.ServerPort);
-        Say(mode, $"порт этого прогона: {settings.ServerPort} — на нём панель поднимает СВОЙ сервер " +
-                  "(проверяем только его: чужие серверы машины к данным прогона отношения не имеют)");
+        // ПОРТ — СВОЙ, А НЕ ВЛАДЕЛЬЦА (t29, F-b): в изоляции настройка по умолчанию (3080) не
+        // опрашивается — иначе чужой сервер владельца метил бы копию «снята на ходу» и запрещал
+        // накат. Спрашиваем свой порт из настроек, а если он порт владельца — свободный.
+        var port = ServerDecisions.ProbePort(settings.ServerPort, context.IsIsolated, () => FreePort.Find());
+        var server = HeadlessServer.Read(probe, port);
+        Say(mode, port == settings.ServerPort
+            ? $"порт этого прогона: {port} — на нём панель поднимает СВОЙ сервер " +
+              "(проверяем только его: чужие серверы машины к данным прогона отношения не имеют)"
+            : $"порт этого прогона: {port} — в изолированном прогоне порт владельца ({settings.ServerPort} из настроек) " +
+              "не опрашивается: сервер этого прогона на нём не поднимается");
         Say(mode, HeadlessDecisions.ServerLine(server.Answer, server.Port, mode));
 
         var created = !Directory.Exists(request.Path);
@@ -157,7 +185,8 @@ public static class HeadlessRun
 
         var load = new SettingsStore(paths.SettingsFile).Load();
         var settings = load.Settings;
-        var engine = DshEngine.Locate();
+        // Та же дверь, что у окна (t26, F5): сначала свой движок из записи, потом машинный.
+        var engine = LocateEngine(paths);
 
         Say(mode, "режим: накат без окна — сначала план, потом раскладка");
         Say(mode, $"изоляция: корень прогона {DisplayMask.Path(paths.Root)}");
@@ -167,9 +196,16 @@ public static class HeadlessRun
 
         Say(mode, $"архив: {DisplayMask.Path(request.Path)} — {BackupFormat.Size(new FileInfo(request.Path).Length)}");
 
-        var server = HeadlessServer.Read(probe, settings.ServerPort);
-        Say(mode, $"порт этого прогона: {settings.ServerPort} — на нём панель поднимает СВОЙ сервер " +
-                  "(проверяем только его: чужие серверы машины к данным прогона отношения не имеют)");
+        // ПОРТ — СВОЙ, А НЕ ВЛАДЕЛЬЦА (t29, F-b): в изоляции настройка по умолчанию (3080) не
+        // опрашивается — иначе чужой сервер владельца метил бы копию «снята на ходу» и запрещал
+        // накат. Спрашиваем свой порт из настроек, а если он порт владельца — свободный.
+        var port = ServerDecisions.ProbePort(settings.ServerPort, context.IsIsolated, () => FreePort.Find());
+        var server = HeadlessServer.Read(probe, port);
+        Say(mode, port == settings.ServerPort
+            ? $"порт этого прогона: {port} — на нём панель поднимает СВОЙ сервер " +
+              "(проверяем только его: чужие серверы машины к данным прогона отношения не имеют)"
+            : $"порт этого прогона: {port} — в изолированном прогоне порт владельца ({settings.ServerPort} из настроек) " +
+              "не опрашивается: сервер этого прогона на нём не поднимается");
         Say(mode, HeadlessDecisions.ServerLine(server.Answer, server.Port, mode));
 
         // Отказ — ДО чтения архива и до первой записи: причина здесь полная, а «сначала план»
@@ -285,6 +321,13 @@ public static class HeadlessRun
             ? $"движок найден: {DisplayMask.Path(engine.BinPath)} (версия {BackupEngine.InstalledVersion(engine)})"
             : PanelStrings.BackupEngineOutsideRunRoot;
     }
+
+    /// <summary>
+    /// ДВЕРЬ ДВИЖКА ДЛЯ РЕЖИМОВ БЕЗ ОКНА — та же, что у окна (t26, F5): сначала свой движок из
+    /// записи state\engine.json (он может лежать под корнем прогона), потом машинная установка.
+    /// Отдельным членом — чтобы проверка утверждала именно её, а не повторяла выбор в себе.
+    /// </summary>
+    internal static DshEngine? LocateEngine(AppPaths paths) => OwnEngine.Locate(paths);
 
     /// <summary>Версия движка, которой снята копия (поле описи <c>versions.dsh</c>). Пусто — не записана.</summary>
     private static string CopyEngineVersion(BackupManifest? manifest) =>

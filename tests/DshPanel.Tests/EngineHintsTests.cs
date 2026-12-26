@@ -467,11 +467,14 @@ public sealed class EngineHintsTests
     /// только этой проверкой до коммита.
     ///
     /// ⚠️ Проверяются ЧЕТЫРЕ свойства, и все — обещания владельцу: файл объявляет **версию схемы**
-    /// (`format`); называет **две проверенные** версии — текущую (`EngineRpcSurface.KnownOnVersion`,
-    /// по умолчанию) и прежнюю (`EngineRpcSurface.MeasuredOnVersion`, к ней возвращает откат);
-    /// **текущая стоит первой** (главная кнопка ставит первую проверенную запись — порядок строк и есть
-    /// «версия по умолчанию»); у КАЖДОЙ заметки есть ru, en и zh: заметка на одном языке читалась бы
-    /// двумя третями людей как пустое место.
+    /// (`format`); называет **три проверенные** версии — текущую (`EngineRpcSurface.CurrentOnVersion`),
+    /// прежнюю по линии 0.2.x (`EngineRpcSurface.KnownOnVersion`) и самую старую
+    /// (`EngineRpcSurface.MeasuredOnVersion`, к ней возвращает откат); **первой стоит 0.2.1** —
+    /// порядок B владельца (26.12.2026, выпуск 2.6.0): панель выходит первой, подсказка о 0.3.0
+    /// публикуется отдельным коммитом после распространения панели, и ТОТ коммит вернёт 0.3.0 первой
+    /// (главная кнопка ставит первую проверенную запись — порядок строк и есть «версия по умолчанию»);
+    /// у КАЖДОЙ заметки есть ru, en и zh: заметка на одном языке читалась бы двумя третями людей
+    /// как пустое место.
     /// </summary>
     [Fact]
     public void Наш_собственный_файл_подсказок_разбирается_и_трёхъязычен()
@@ -506,16 +509,21 @@ public sealed class EngineHintsTests
             }
         }
 
-        // ⚠️ ПРОВЕРЕННЫХ ВЕРСИЙ ТЕПЕРЬ ДВЕ (выпуск 2.3.0): текущая 0.2.1 — по умолчанию, прежняя
-        // 0.1.5 — к ней возвращает откат. Никакая другая версия проверенной быть не может: файл — не реклама.
+        // ⚠️ ПРОВЕРЕННЫХ ВЕРСИЙ ТРИ (волна 9): 0.3.0 (замок трека C), 0.2.1 (линия 0.2.x),
+        // 0.1.5 (к ней возвращает откат). Порядок B выпуска 2.6.0: первой — 0.2.1, 0.3.0 — второй;
+        // коммит переключения подсказок (фаза 5) вернёт 0.3.0 первой. Никакая другая версия
+        // проверенной быть не может: файл — не реклама.
         var verified = hints.Versions.Where(hint => hint.Verified).Select(hint => hint.Version).ToArray();
 
-        Assert.Equal(new[] { EngineRpcSurface.KnownOnVersion, EngineRpcSurface.MeasuredOnVersion }, verified);
+        Assert.Equal(
+            new[] { EngineRpcSurface.KnownOnVersion, EngineRpcSurface.CurrentOnVersion, EngineRpcSurface.MeasuredOnVersion },
+            verified);
 
         // ⚠️ И ПОРЯДОК — ЧАСТЬ ОТВЕТА, а не оформление: главная кнопка ставит ПЕРВУЮ проверенную
         // запись файла (`EngineUpdateDecisions.Recommended`). Разъедется порядок — карточка назовёт
         // рекомендуемой одну версию, а кнопка поставит другую; поэтому он проверяется здесь, а не
         // глазами того, кто правит файл.
+        // Порядок B (выпуск 2.6.0): первая — KnownOnVersion (0.2.1); переключение фазы 5 вернёт Current.
         Assert.Equal(EngineRpcSurface.KnownOnVersion, hints.Versions[0].Version);
         Assert.Equal(EngineRpcSurface.KnownOnVersion, EngineUpdateDecisions.Recommended(hints));
     }
@@ -546,43 +554,107 @@ public sealed class EngineHintsTests
         var troubles = string.Join("\n", EngineHints.TroublesFor(line, "ru"));
         var notes = string.Join("\n", EngineHints.NotesFor(line, "ru"));
 
-        Assert.Equal(EngineRpcSurface.Retired.Count, EngineRpcSurface.Retired.Count(name => troubles.Contains(name, StringComparison.Ordinal)));
-        Assert.Contains(EngineRpcSurface.RequiredTotal.ToString(System.Globalization.CultureInfo.InvariantCulture), notes, StringComparison.Ordinal);
-        Assert.Contains(EngineRpcSurface.KnownAddedCount.ToString(System.Globalization.CultureInfo.InvariantCulture), notes, StringComparison.Ordinal);
+        Assert.Equal(
+            EngineRpcSurface.RetiredOnKnown.Count,
+            EngineRpcSurface.RetiredOnKnown.Count(name => troubles.Contains(name, StringComparison.Ordinal)));
+        Assert.Contains(EngineRpcSurface.RequiredCountOnKnown.ToString(System.Globalization.CultureInfo.InvariantCulture), notes, StringComparison.Ordinal);
+        Assert.Contains(EngineRpcSurface.KnownAddedCountOnKnown.ToString(System.Globalization.CultureInfo.InvariantCulture), notes, StringComparison.Ordinal);
         Assert.Contains("v4", troubles, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// ЗАПИСЬ ПРО ЛИНИЮ 0.3.x НЕ РАСХОДИТСЯ С КАТАЛОГОМ ПОВЕРХНОСТИ. Файл правится руками
+    /// и без выпуска панели — здесь ловится расхождение до коммита:
+    ///   * запись про `0.3.0-rc.4` есть и выдаёт версию проверенной;
+    ///   * в её бедах названы ВСЕ ОДИННАДЦАТЬ имён из `EngineRpcSurface.Retired` (и семь прежних, и четыре новых);
+    ///   * в её бедах названы восемь исчезнувших знакомых новых и оба отпечатка сервера;
+    ///   * в заметках — числа замера: 73 нужных, 263 знакомых новых, 255 присутствуют, 196 новых, 44 семейства, 328 объявлено,
+    ///     а также проверенный вход 303 + cookie → 200.
+    ///
+    /// ⚠️ Мутация «вычеркнуть имя/число» или «убрать старый отпечаток» краснит именно эту проверку.
+    /// </summary>
+    [Fact]
+    public void Запись_про_линию_0_3_x_называет_потери_и_числа_замера()
+    {
+        var hints = RealHints();
+
+        var line = hints.Find(EngineRpcSurface.CurrentOnVersion);
+
+        Assert.True(line is not null, $"в файле нет записи про версию {EngineRpcSurface.CurrentOnVersion}");
+        Assert.True(line!.Verified, "запись про 0.3.x НЕ выдаёт её проверенной — а должна");
+
+        var troubles = string.Join("\n", EngineHints.TroublesFor(line, "ru"));
+        var notes = string.Join("\n", EngineHints.NotesFor(line, "ru"));
+
+        Assert.Equal(EngineRpcSurface.Retired.Count, EngineRpcSurface.Retired.Count(name => troubles.Contains(name, StringComparison.Ordinal)));
+        Assert.Equal(11, EngineRpcSurface.Retired.Count);
+        Assert.All(EngineRpcSurface.KnownAddedLostOnCurrent, name => Assert.Contains(name, troubles, StringComparison.Ordinal));
+        Assert.Contains("Connect to this Host", troubles, StringComparison.Ordinal);
+        Assert.Contains("dsh web authentication required", troubles, StringComparison.Ordinal);
+        Assert.Contains("v4", troubles, StringComparison.OrdinalIgnoreCase);
+
+        Assert.Contains("73", notes, StringComparison.Ordinal);
+        Assert.Contains("263", notes, StringComparison.Ordinal);
+        Assert.Contains("255", notes, StringComparison.Ordinal);
+        Assert.Contains("196", notes, StringComparison.Ordinal);
+        Assert.Contains("44", notes, StringComparison.Ordinal);
+        Assert.Contains("328", notes, StringComparison.Ordinal);
+        Assert.Contains("303", notes, StringComparison.Ordinal);
+        Assert.Contains("cookie", notes, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("200", notes, StringComparison.Ordinal);
     }
 
     /// <summary>
     /// ПОРЯДОК ЗАПИСЕЙ — ЭТО «ВЕРСИЯ ПО УМОЛЧАНИЮ»: главная кнопка ставит ПЕРВУЮ проверенную запись
     /// файла. Проверка связывает четыре места, которые обязаны сходиться, иначе карточка обещает одно,
-    /// а кнопка ставит другое: файл подсказок (рекомендует 0.2.1) · набор замков (замок для 0.2.1
-    /// в сборке есть) · план обновления (называет 0.2.1) · развилка дорог (0.2.1 идёт СВОЕЙ дорогой,
+    /// а кнопка ставит другое: файл подсказок · набор замков (у версии, которую ставит кнопка, замок
+    /// в сборке есть) · план обновления (называет её же) · развилка дорог (она идёт СВОЕЙ дорогой,
     /// а не главной, где стоит 0.1.5).
     ///
-    /// ⚠️ Роняют её: мутация «вернуть 0.2.1 verified:false», мутация «поставить 0.1.5 первой»
-    /// и мутация развилки «выбирать дорогу по отметке в подсказках».
+    /// ⚠️ **Порядок B владельца (26.12.2026, выпуск 2.6.0):** замок 0.3.0 в сборке есть (волна 9),
+    /// но первой verified стоит 0.2.1 — панель выходит первой, подсказка о 0.3.0 публикуется
+    /// отдельным коммитом после распространения панели (иначе старые панели получают ложное
+    /// «Обновить»). Коммит переключения (фаза 5) обязан сделать 0.3.0 первой И вернуть здесь
+    /// условное ожидание «есть замок 0.3.0 — главная она»; до тех пор главная — 0.2.1, и это
+    /// проверяется здесь. Инвариант «проверенная с замком достижима главной кнопкой» на окно B
+    /// осознанно приостановлен решением владельца, а не забыт.
+    ///
+    /// ⚠️ Роняют её: мутация «вернуть 0.2.1 verified:false», мутация «поставить 0.1.5 первой»,
+    /// мутация «сделать 0.3.0 первой раньше коммита переключения» и мутация развилки «выбирать дорогу
+    /// по отметке в подсказках».
     /// </summary>
     [Fact]
-    public void Главная_кнопка_ставит_0_2_1_по_его_собственному_замку()
+    public void Главная_кнопка_ставит_первую_проверенную_у_которой_есть_замок()
     {
         var hints = RealHints();
         var locks = EngineTreeLocks.Load();
 
-        Assert.Equal(EngineRpcSurface.KnownOnVersion, EngineUpdateDecisions.Recommended(hints));
+        Assert.True(
+            hints.Find(EngineRpcSurface.CurrentOnVersion)?.Verified == true,
+            "запись 0.3.0-rc.4 не отмечена проверенной");
+
+        // ПОРЯДОК B (выпуск 2.6.0): главная — 0.2.1 (первая verified), хотя замок 0.3.0 есть;
+        // 0.3.0 до коммита переключения ставится свежей дверью со своим замком, не главной.
+        var expected = EngineRpcSurface.KnownOnVersion;
+
+        Assert.Equal(expected, EngineUpdateDecisions.Recommended(hints));
 
         var plan = EngineUpdateFlow.Plan(hints, freshVersion: null, freshWanted: false, ownPort: 3081);
 
         Assert.True(plan.Any, plan.RefusalKey);
-        Assert.Equal(EngineRpcSurface.KnownOnVersion, plan.Version);
+        Assert.Equal(expected, plan.Version);
 
         var requested = EngineInstallDecisions.RequestedFor(locks.Primary, plan.Version);
 
-        Assert.Equal(plan.Version, requested);
+        if (EngineInstallDecisions.HasLockFor(locks.Primary, plan.Version))
+            Assert.Null(requested); // версия плана и есть версия главного замка — дорога главная
+        else
+            Assert.Equal(plan.Version, requested); // своя дорога со своим замком
 
-        var own = EngineInstallDecisions.DecideFor(locks, requested, @"C:\Проба\панель\engine");
+        var own = EngineInstallDecisions.DecideFor(locks, plan.Version, @"C:\Проба\панель\engine");
 
         Assert.True(own.Any, own.RefusalKey);
-        Assert.Equal(EngineRpcSurface.KnownOnVersion, own.Version);
+        Assert.Equal(expected, own.Version);
     }
 
     /// <summary>

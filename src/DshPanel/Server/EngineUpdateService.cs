@@ -53,6 +53,20 @@ public sealed record EngineUpdateSectionDoors(
     /// </summary>
     public Func<bool> ReadPresent { get; init; } = () => true;
 
+    /// <summary>
+    /// СЕРВЕР DSH НЕЗДОРОВ (BAD-DAY A, S15): файлы своего сервера не сошлись с проверенным набором.
+    /// Умолчание «здоров» выбрано намеренно: у прогонов проверки и кадров здоровья нет, и гасить их
+    /// обновление из-за чужого статического ответа нельзя (на этом уже попались — 8 проверок).
+    /// Обычный запуск ставит сюда <see cref="EngineHealth.IsUnhealthy"/>.
+    /// </summary>
+    public Func<bool> ReadUnhealthy { get; init; } = () => false;
+
+    /// <summary>
+    /// РЕМОНТ ТОЙ ЖЕ ВЕРСИИ (A-9/A-10): ставит версию из записи заново по проверенному набору.
+    /// <c>null</c> — чинить нечем (нет записи/замка): окно говорит «сверять не с чем».
+    /// </summary>
+    public Func<EngineInstallResult?> RepairEngine { get; init; } = () => null;
+
     /// <summary>Двери отката: погасить свой движок, проверить прежнюю версию живьём, переписать запись.</summary>
     public EngineRollbackDoors RollbackDoors { get; init; } = EngineRollbackDoors.None;
 
@@ -104,6 +118,9 @@ public sealed class EngineUpdateService : IEngineUpdateSection
     private string _installed = string.Empty;
     private bool _present = true;
 
+    /// <summary>Последняя операция не сделана — для окна вопроса (см. `IEngineUpdateSection.LastRunFailed`).</summary>
+    private bool _lastRunFailed;
+
     /// <summary>О какой нечитаемой версии уже сказали — чтобы строка в журнале была одна, а не в перерисовку.</summary>
     private string _unreadableLogged = string.Empty;
 
@@ -117,6 +134,9 @@ public sealed class EngineUpdateService : IEngineUpdateSection
 
     /// <summary>Есть чем обновлять: двери даны, подсказки прочитаны, проверенная версия известна.</summary>
     public bool Available => _doors.Ready && _recommended.Length > 0;
+
+    /// <summary>Последняя операция не сделана — окно вопроса покажет ошибку, а не «готово».</summary>
+    public bool LastRunFailed => _lastRunFailed;
 
     /// <summary>Почему нельзя — ключом словаря; пусто, когда можно.</summary>
     public string RefusalKey => Available
@@ -154,7 +174,20 @@ public sealed class EngineUpdateService : IEngineUpdateSection
     public string Run(bool freshWanted)
     {
         if (!_doors.Ready)
+        {
+            _lastRunFailed = true;
             return EngineInstallPhrases.UpdateRefusal(EngineInstallRefusals.UpdateUnavailable);
+        }
+
+        // A-5 (S15): НА НЕЗДОРОВОМ СЕРВЕРЕ ОБНОВЛЕНИЕ НЕ НАЧИНАЕТСЯ. Новая версия проверяется
+        // живой пробой, а проверять нечего; причина называется, а не глотается.
+        if (_doors.ReadUnhealthy())
+        {
+            _lastRunFailed = true;
+            var refusal = DshPanel.Localization.Loc.T("EngineUpdateUnhealthyNote");
+            _log?.Invoke(refusal);
+            return refusal;
+        }
 
         // СНАЧАЛА ПЛАН («можно ли вообще»), ПОТОМ ЗАМОК («можно ли ИМЕННО ЭТУ версию»):
         // «свежая не новее» — ответ более точный, чем «замка нет», и человеку нужен он.
@@ -163,9 +196,14 @@ public sealed class EngineUpdateService : IEngineUpdateSection
         // НЕПРОВЕРЕННАЯ ВЕРСИЯ БЕЗ ЗАМКА НЕ СТАВИТСЯ — и об этом говорится ДО всякой работы:
         // иначе панель поставила бы по замку другую версию, а сказала бы про эту.
         if (plan.Any && freshWanted && !FreshInstallable)
+        {
+            _lastRunFailed = true;
             return EngineInstallPhrases.NoLockForVersion(plan.Version);
+        }
 
         var result = EngineUpdateRun.Run(plan, _doors.Run, _log);
+
+        _lastRunFailed = !result.Ok;
 
         // Список поставленного мог измениться (и подсказки могли обновиться) — перечитываем:
         // окно после работы обязано показывать то же, что покажет следующий запуск панели.
@@ -173,6 +211,41 @@ public sealed class EngineUpdateService : IEngineUpdateSection
 
         return result.Lines.Count > 0 ? result.Lines[^1] : string.Empty;
     }
+
+    /// <summary>
+    /// ПОСТАВИТЬ ТУ ЖЕ ВЕРСИЮ ЗАНОВО (S01): дверь ремонта. Версия берётся из записи, а не «новее»;
+    /// данные и настройки не трогаются. Отвечает строкой о том, что сделано, — как <see cref="Run"/>.
+    /// </summary>
+    public string Repair()
+    {
+        var result = _doors.RepairEngine();
+
+        if (result is null)
+        {
+            _lastRunFailed = true;
+            return DshPanel.Localization.Loc.T("SrvEngineUncheckableNote");
+        }
+
+        _lastRunFailed = !result.Ok;
+
+        Refresh();
+
+        if (result.Ok)
+            return string.Format(
+                System.Globalization.CultureInfo.CurrentCulture,
+                DshPanel.Localization.Loc.T("SrvEngineRepairDoneFormat"),
+                result.Version);
+
+        return result.Detail.Length > 0
+            ? result.Detail
+            : EngineInstallPhrases.UpdateRefusal(result.RefusalKey);
+    }
+
+    /// <summary>Повреждён ли свой сервер DSH по последней сверке (S01).</summary>
+    public bool Unhealthy => _doors.ReadUnhealthy();
+
+    /// <summary>Слова о повреждении для карточки (число пакетов и первый недостающий).</summary>
+    public string HealthText => DshPanel.Server.EngineHealthReport.Last.BrokenText;
 
     /// <summary>
     /// ВЕРНУТЬСЯ К ПРЕЖНЕЙ ВЕРСИИ (этап E3.3): можно ли и на какую. Пустая цель — возвращаться
@@ -278,7 +351,10 @@ public sealed class EngineUpdateService : IEngineUpdateSection
         var plan = RollbackPlan();
 
         if (!plan.Any)
+        {
+            _lastRunFailed = true;
             return EngineInstallPhrases.UpdateRefusal(plan.RefusalKey);
+        }
 
         // ЧИСЛА — ОДНИ И ТЕ ЖЕ ДО И ПОСЛЕ: откат ничего не меняет на диске (файлы журнала остаются
         // как были), поэтому состояние снимается один раз, а фраз до/после — две.
@@ -286,6 +362,8 @@ public sealed class EngineUpdateService : IEngineUpdateSection
         var hidden = EngineJournalFuse.ForRollback(journal, plan.Target);
 
         var result = EngineRollbackRun.Run(plan, _doors.OwnPort(), _doors.RollbackDoors, _log);
+
+        _lastRunFailed = !result.Ok;
 
         Refresh();
 

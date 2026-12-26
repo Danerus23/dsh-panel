@@ -43,6 +43,8 @@ public sealed class PanelShell : IDisposable
     private readonly Func<Window>? _createBackups;
     private readonly Func<Window>? _createPeaks;
 
+    /// <summary>КОГДА ПАНЕЛЬ ПОДНЯЛАСЬ (t8) — из этого числа считается `uptime` в строке выхода.</summary>
+    private readonly DateTimeOffset _startedAt = DateTimeOffset.Now;
     /// <summary>
     /// Построитель окна «Сообщить о проблеме». Пусто — окна нет: движок может его не иметь
     /// (кадровая съёмка), и тогда панель говорит об этом строкой в журнал,
@@ -598,6 +600,25 @@ public sealed class PanelShell : IDisposable
     ///
     /// ⚠️ Сама ссылка наружу не выходит ни одним из этих путей: она уезжает только в браузер.
     /// </summary>
+    /// <summary>
+    /// ОТКРЫТЬ ПАНЕЛЬ DSH В БРАУЗЕРЕ (t74): тот же адрес, что у сервера на этом порту.
+    /// Ссылка строится здесь, а не в окне, и открывается только право этого прогона.
+    /// </summary>
+    public void OpenAddress(int port)
+    {
+        if (_disposed) return;
+
+        var url = "http://127.0.0.1:" + port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        OpenAndTell(
+            url,
+            _mayOpenBrowser,
+            AgentBrowser.OpenWithShell,
+            _log,
+            _notify,
+            PanelStrings.MainOpenAddressFailedTitle);
+    }
+
     public void OpenEntryLink()
     {
         if (_disposed) return;
@@ -633,7 +654,8 @@ public sealed class PanelShell : IDisposable
         bool mayOpenBrowser,
         Func<string, string> opener,
         Action<string> log,
-        Action<NoticeKind, string, string> notify)
+        Action<NoticeKind, string, string> notify,
+        string? failedTitle = null)
     {
         ArgumentNullException.ThrowIfNull(notify);
 
@@ -641,7 +663,7 @@ public sealed class PanelShell : IDisposable
 
         // Не открылось — и об этом узнаёт ЧЕЛОВЕК, а не только журнал: он нажал кнопку и ждёт
         // ответа. Текст отказа приходит от двери открытия и ссылки не содержит.
-        notify(NoticeKind.Error, PanelStrings.OpenAgentFailedTitle, error);
+        notify(NoticeKind.Error, failedTitle ?? PanelStrings.OpenAgentFailedTitle, error);
         return false;
     }
 
@@ -675,7 +697,12 @@ public sealed class PanelShell : IDisposable
         _pricingHistory.Close();
 
         _window.CloseForExit();
-        _log(PanelStrings.PanelLogExit);
+        // ВЫХОД — ФАКТАМИ (t8): сколько прожила панель и по чьей воле. Без этого «панель закрылась
+        // сама» и «её закрыл человек» в журнале не отличить.
+        _log(LogEvent.Info(LogCode.PanelExit, "выход")
+            .With("uptime", DateTimeOffset.Now - _startedAt)
+            .With("reason", "user")
+            .Format(DateTimeOffset.Now));
         _lifetime.Shutdown();
     }
 

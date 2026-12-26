@@ -1,3 +1,4 @@
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Markup.Xaml;
 using DshPanel.Shell;
@@ -56,7 +57,17 @@ public partial class UnsavedChangesWindow : Window
         // Подписи ставим сразу, а не только по просьбе: окно, построенное без наполнения,
         // не должно выглядеть пустым — так его видят проверки и так его мог бы увидеть человек.
         Title = PanelStrings.SettingsUnsavedTitle;
+        HeadingText.Text = Title;
         QuestionText.Text = PanelStrings.SettingsUnsavedQuestion;
+
+        // МЕТКА ТОНА — ДЕКОРАТИВНАЯ (макет: `aria-hidden`): читалке она не нужна, смысл несут
+        // заголовок и вопрос. Но она и НЕ единственный носитель смысла — рядом стоят слова.
+        AutomationProperties.SetAccessibilityView(ToneMark, AccessibilityView.Raw);
+
+        // ОСНОВНОЕ ДЕЙСТВИЕ — ЗАЛИВКОЙ ГЛАВНЫМ (утверждённый макет T7 `07-unsaved.html`:
+        // «Сохранить» — `.btn--primary`, а «Отмена» и «Закрыть без сохранения» — вторичные).
+        // Роль `panelDialogPrimary` (14/34) стоит в разметке, как у главного действия прочих диалогов.
+
         CancelButton.Content = PanelStrings.SettingsUnsavedCancel;
         DiscardButton.Content = PanelStrings.SettingsUnsavedDiscard;
 

@@ -262,13 +262,20 @@ public static class PhoneDecisions
 
         public bool Allowed => Refusal == AttemptRefusal.None;
 
-        /// <summary>Слова отказа. Пускаем — пустая строка (как у вердикта гейта умений).</summary>
-        public string Text() => Refusal switch
+        /// <summary>Слова отказа на языке панели. Пускаем — пустая строка (как у вердикта гейта умений).</summary>
+        public string Text() => Text(Loc.Language);
+
+        /// <summary>
+        /// Слова отказа НА ЯЗЫКЕ ТЕЛЕФОНА (DEF-262, семья DEF-256): калитка говорит с телефоном
+        /// на его языке (`Accept-Language`), а не на языке панели. Пускаем — пустая строка.
+        /// </summary>
+        public string Text(string language) => Refusal switch
         {
-            AttemptRefusal.AddressLimit => Loc.T(PanelStrings.PhoneTooManyFromAddress),
-            AttemptRefusal.TotalLimit => Loc.T(PanelStrings.PhoneTooManyTotal),
-            AttemptRefusal.Paused => Loc.T(
-                PanelStrings.PhoneTryLaterFormat,
+            AttemptRefusal.AddressLimit => Loc.TIn(language, nameof(PanelStrings.PhoneTooManyFromAddress)),
+            AttemptRefusal.TotalLimit => Loc.TIn(language, nameof(PanelStrings.PhoneTooManyTotal)),
+            AttemptRefusal.Paused => Loc.TIn(
+                language,
+                nameof(PanelStrings.PhoneTryLaterFormat),
                 Math.Max(1, (int)Math.Ceiling(Wait.TotalMinutes))),
             _ => string.Empty,
         };
@@ -454,6 +461,66 @@ public static class PhoneDecisions
     }
 
     /// <summary>
+    /// DEF-271: DISPLAY-ONLY строка (модель/браузер/описание) — обрезка и безопасный charset.
+    /// Длина ≤64; остаются буквы/цифры/пробел и <c>. _ - ( ) · + /</c>; прочее вырезается.
+    /// Пусто/мусор → пусто (честное «не назвал», а не выдуманная строка). НЕ влияет на доступ.
+    /// </summary>
+    public static string SanitizeDisplay(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return string.Empty;
+        var cleaned = System.Text.RegularExpressions.Regex.Replace(value.Trim(), @"[^\p{L}\p{N} .()·+/_-]", string.Empty);
+        cleaned = cleaned.Trim();
+        if (cleaned.Length == 0) return string.Empty;
+        return cleaned.Length <= 64 ? cleaned : cleaned[..64].Trim();
+    }
+
+    /// <summary>DEF-271: «Android 15» из User-Agent, иначе пусто (не выдумываем версию).</summary>
+    public static string AndroidVersionOf(string? userAgent)
+    {
+        if (string.IsNullOrWhiteSpace(userAgent)) return string.Empty;
+        var match = System.Text.RegularExpressions.Regex.Match(userAgent, @"Android\s+([0-9]+(?:\.[0-9]+)*)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        return match.Success ? "Android " + match.Groups[1].Value : string.Empty;
+    }
+
+    /// <summary>DEF-271: производитель КОНСЕРВАТИВНО (код модели SM- → Samsung, Pixel → Google), иначе пусто.</summary>
+    public static string ManufacturerOf(string? model)
+    {
+        if (string.IsNullOrWhiteSpace(model)) return string.Empty;
+        var m = model!.Trim();
+        if (m.StartsWith("SM-", StringComparison.OrdinalIgnoreCase)) return "Samsung";
+        if (m.Contains("Pixel", StringComparison.OrdinalIgnoreCase)) return "Google";
+        return string.Empty;
+    }
+
+    /// <summary>
+    /// DEF-271: описание-подзаголовок карточки телефона «Samsung · Android 15 · SM-F926B».
+    /// Собирается ТОЛЬКО из того, что известно (производитель/версия/модель); неизвестное опускается.
+    /// Display-only; обрезается <see cref="SanitizeDisplay"/>.
+    /// </summary>
+    public static string DescribePhone(string? model, string? userAgent)
+    {
+        var resolvedModel = ModelForPass(model, userAgent);
+        var parts = new[] { ManufacturerOf(resolvedModel), AndroidVersionOf(userAgent), resolvedModel };
+        var joined = string.Join(" · ", parts.Where(p => p.Length > 0));
+        return SanitizeDisplay(joined);
+    }
+
+    /// <summary>
+    /// DEF-282: МОДЕЛЬ ДЛЯ ЗАПИСИ ПРОПУСКА — display-only, из client hint, а если клиент его не прислал
+    /// (Яндекс in-app не умеет `userAgentData.getHighEntropyValues`) — из `User-Agent`.
+    ///
+    /// **Зачем.** Без этого старый/встроенный браузер писал пустую Model, и панель показывала ДВЕ
+    /// карточки одного телефона (пустая модель + модель Chrome). Новых дверей и полей нет; поле
+    /// по-прежнему НЕ входит в auth/HMAC/cookie/лимиты/подпись устройства.
+    /// </summary>
+    public static string ModelForPass(string? clientModel, string? userAgent)
+    {
+        var model = SanitizeDisplay(clientModel);
+
+        return model.Length > 0 ? model : AndroidModel(userAgent ?? string.Empty);
+    }
+
+    /// <summary>
     /// ИМЯ УСТРОЙСТВА ДЛЯ ЧЕЛОВЕКА: короткое имя, а если его нет — честное «телефон»
     /// (решение владельца 12.10.2026). Внутренний <c>phone-N</c> здесь **не показывается**:
     /// он остаётся в записи панели и в cookie, а человеку названо то, что он узнаёт.
@@ -521,6 +588,18 @@ public static class PhoneDecisions
     public const string SessionListEndpoint = "session/list";
 
     /// <summary>
+    /// КАТАЛОГ МОДЕЛЕЙ — имя, которым телефону открыт выбор модели. До 0.3.0 это было
+    /// `session/modelCatalog`; движок 0.3.0-rc.4 его снял (живьём 404), а вместо него объявил
+    /// `models/catalog` с сигнатурой <c>() =&gt; ModelCatalog</c>. ⚠️ Доводов у имени НЕТ ВОВСЕ:
+    /// в белом списке у `session/modelCatalog` стоял ключ `request`, у `models/catalog` объект args
+    /// и есть весь вызов — <c>{}</c>, без `request` и без `_request` (замер изолированного 0.3.0).
+    /// Поэтому ключа-обёртки у него нет (<see cref="ArgumentKeyFor"/> возвращает пусто), а звать
+    /// его нужно телом <c>{"args":{}}</c>. Имя стоит здесь ОДНИМ местом: им пользуются белый
+    /// список и — когда селектор моделей телефона позовёт каталог — страница телефона.
+    /// </summary>
+    public const string ModelsCatalogEndpoint = "models/catalog";
+
+    /// <summary>
     /// ДОГОН ЛЕНТЫ ВВЕРХ — одиночный вызов белого списка (следующий шаг собирает по нему
     /// телефонный ответ). Имя стоит здесь ОДНИМ местом по той же причине, что у списка и отмены.
     /// </summary>
@@ -541,17 +620,22 @@ public static class PhoneDecisions
     public const string SessionControlEndpoint = "session/control";
 
     /// <summary>
-    /// АРХИВ РАБОЧИХ ПРОСТРАНСТВ — ПОТОК, и это 14-е имя белого списка (слово владельца
-    /// 11.11.2026, `<c>_team\s3e\owner-slovo-14-2026-11-11.md</c>`).
+    /// РАБОЧИЕ ПРОСТРАНСТВА — ПОТОК, четырнадцатое по счёту добавленное имя (слово владельца
+    /// 11.11.2026, `<c>_team\s3e\owner-slovo-14-2026-11-11.md</c>`). ⚠️ В списке сейчас **13 имён**:
+    /// `directoryPicker/list` убран 16.11.2026 (находка F-03 безопасности S6), и «14-е имя» — это
+    /// ИМЯ, а не номер строки в <see cref="Allowed"/>.
     ///
     /// **Зачем.** Движок не отдаёт архив унарно: `workspace/follow` — единственный его источник
     /// (замер R1 §1.1, §6.1). Калитка берёт из первого кадра <c>baseline</c> РОВНО
-    /// <c>archivedSessionIds</c> и вычитает их из списка сессий на телефоне; `items[].path`,
-    /// `title`, `sessionIds` и `pinnedSessionIds` наружу не выходят НИКОГДА (R1 §1.2).
+    /// <c>archivedSessionIds</c> (фильтр архива) и, с S6 (16.11.2026), ещё
+    /// <c>items[].{workspaceId, title, sessionIds, createdAt}</c> — заголовки групп и членство,
+    /// из которого телефону уходит ОДИН <c>workspaceId</c> строки. **`items[].path`,
+    /// `items[].updatedAt` и `pinnedSessionIds` не читаются ни одной строкой** (R1 §1.2, A4) —
+    /// поэтому не могут уехать ни телефону, ни в журнал.
     ///
     /// ⚠️ **Имя открыто ТОЛЬКО НА ЧТЕНИЕ и только калитке.** Двери записи нет: телефон это имя
     /// сырым POST не зовёт (поток одиночным POST не зовётся — отказ словами), а кадры потока
-    /// телефону не пересылаются вовсе — наружу уходит лишь результат фильтра.
+    /// телефону не пересылаются вовсе — наружу уходит лишь результат разбора.
     /// </summary>
     public const string WorkspaceFollowEndpoint = "workspace/follow";
 
@@ -563,6 +647,69 @@ public static class PhoneDecisions
 
     /// <summary>ОЧЕРЕДЬ СЕССИИ — вызов двери D5 (<c>action.kind=remove</c>), контракт S3 §6.2.</summary>
     public const string SessionQueueEndpoint = "session/updateQueue";
+
+    /// <summary>
+    /// ЧТЕНИЕ ВЛОЖЕНИЯ СЕССИИ — <c>session/attachment</c> (S3b-UI, контракт t2 §1).
+    ///
+    /// ⚠️ **ИМЯ ОТКРЫТО, НО В <see cref="Allowed"/> ЕГО НЕТ, и это решение, а не забывчивость**
+    /// (находка F-03 безопасности t3, решение капитана §7). Общая ветка <c>/api/&lt;имя&gt;</c> уводит
+    /// имя в движок напрямую — то есть ОБОШЛА БЫ ровно то, ради чего дверь заведена: свой кэш,
+    /// свой предел полного кадра, миниатюру и журнал без значений. Поэтому у имени свой адрес
+    /// (<see cref="PhoneAttachment.Path"/>) и свой путь вызова (<see cref="PhoneGateDoors.Engine"/>),
+    /// а список остаётся 13 имён — и это проверяется тестом калитки и живым самотестом.
+    ///
+    /// **Почему имя всё-таки стоит здесь.** У имён движка ОДНО место (иначе однажды разойдутся
+    /// дверь и список) — здесь оно и есть, просто без строки в <see cref="Allowed"/>. С S6 такие
+    /// имена собраны ещё и списком <see cref="DoorsOnly"/>: он отвечает на вопрос «что открыто
+    /// дверями и НЕ пущено общей веткой» одним взглядом, а не чтением комментариев.
+    /// </summary>
+    public const string SessionAttachmentEndpoint = "session/attachment";
+
+    /// <summary>
+    /// ПЕРЕИМЕНОВАТЬ СЕССИЮ — <c>session/rename</c> (S6, двери переименований).
+    ///
+    /// ⚠️ **ИМЯ ОТКРЫТО ДВЕРЬЮ И В <see cref="Allowed"/> НЕ ВХОДИТ** — то же правило F-03, что
+    /// у вложения: общая ветка <c>/api/&lt;имя&gt;</c> увела бы имя в движок ДОВОДАМИ ТЕЛЕФОНА —
+    /// без проверки формы, без слов вместо кодов движка, без журнала без значений и без сброса
+    /// знания пространств. Свой адрес — <see cref="PhoneGate.SessionRenamePath"/>.
+    /// </summary>
+    public const string SessionRenameEndpoint = "session/rename";
+
+    /// <summary>
+    /// ПЕРЕИМЕНОВАТЬ РАБОЧЕЕ ПРОСТРАНСТВО — <c>workspace/rename</c> (S6); в <see cref="Allowed"/>
+    /// НЕ входит по той же причине, что <see cref="SessionRenameEndpoint"/> (F-03): иначе сброс
+    /// знания пространств обошёлся бы, и телефон до 30 с видел бы старое имя. Свой адрес —
+    /// <see cref="PhoneGate.WorkspaceRenamePath"/>.
+    /// </summary>
+    public const string WorkspaceRenameEndpoint = "workspace/rename";
+
+    /// <summary>
+    /// АРХИВ СЕССИИ — <c>workspace/archiveSession</c> (волна 8, 6.1). В <see cref="Allowed"/> НЕ входит
+    /// (то же правило F-03, что у переименований): общая ветка увела бы имя в движок доводами телефона,
+    /// без слов вместо кодов, без журнала без значений и без сброса знания пространств (иначе телефон
+    /// до 30 с показывал бы архивную строку). Свой адрес — <see cref="PhoneGate.SessionArchivePath"/>.
+    /// </summary>
+    public const string SessionArchiveEndpoint = "workspace/archiveSession";
+
+    /// <summary>ВОЗВРАТ ИЗ АРХИВА — <c>workspace/unarchiveSession</c> (undo тоста «Вернуть»).</summary>
+    public const string SessionUnarchiveEndpoint = "workspace/unarchiveSession";
+
+    /// <summary>
+    /// ИМЕНА, ОТКРЫТЫЕ ТОЛЬКО ДВЕРЯМИ КАЛИТКИ, и НЕ пущенные общей веткой <c>/api/&lt;имя&gt;</c>.
+    ///
+    /// **Зачем отдельный список.** «Закрыто в <see cref="Allowed"/>» и «открыто дверью» — разные
+    /// вещи, и однажды их смешали бы: имя в списке пустило бы телефон сырым POST мимо двери (K3).
+    /// Список — одно место, где видно всё, что открыто дверями, и тест падает, если оно пересечётся
+    /// с <see cref="Allowed"/> или если дверь позовёт имя, которого здесь нет.
+    /// </summary>
+    public static IReadOnlyList<string> DoorsOnly { get; } = new[]
+    {
+        SessionAttachmentEndpoint,
+        SessionRenameEndpoint,
+        WorkspaceRenameEndpoint,
+        SessionArchiveEndpoint,
+        SessionUnarchiveEndpoint,
+    };
 
     /// <summary>
     /// ЧТО ТЕЛЕФОНУ МОЖНО — ЗАКРЕПЛЁННЫЙ СПИСОК, ОДНО МЕСТО НА ВСЮ ПАНЕЛЬ.
@@ -578,10 +725,21 @@ public static class PhoneDecisions
     ///   * **всё, что трогает настройки, ключи и профиль движка** (`settings/*`, `credentials/*`,
     ///     `directoryPicker/createDirectory|pick`, `goals/*`, `subagents/*`) — телефон
     ///     не имеет дела ни с ключом модели, ни с профилем (решение владельца: ключ ему не нужен);
+    ///   * **`directoryPicker/list` — УБРАН 16.11.2026** (находка F-03 безопасности S6, решение
+    ///     капитана). Он стоял здесь с S1 и отдавал не «имена папок», а ОБЗОР: общая ветка уводила
+    ///     доводы телефона в движок как есть, движок требует лишь «полностью квалифицированный
+    ///     путь» — значит с телефона был виден ЛЮБОЙ каталог машины, с полными путями, до 1000
+    ///     записей за ответ, а потребителя у имени не было ни одного. Сужение поверхности — это не
+    ///     расширение, слова владельца оно не требует; шаг выбора папки (S6b) заведёт СВОЮ дверь
+    ///     с маской крошки и сюда не вернётся;
     ///     ⚠️ **единственное имя семейства `workspace/` открыто — `workspace/follow`, и только
-    ///     на чтение** (слово владельца 11.11.2026): из него берётся один `archivedSessionIds`
-    ///     для фильтра архива в калитке, а `workspace/create|rename|delete|pick` и прочие
-    ///     мутации остаются закрытыми. Открытое имя стоит в списке ниже и проверяется тестом;
+    ///     на чтение** (слово владельца 11.11.2026): из него берётся `archivedSessionIds`
+    ///     для фильтра архива и, с S6, названия и членство пространств; а `workspace/create|rename|delete|pick`
+    ///     и прочие мутации остаются закрытыми — переименование открыто ДВЕРЬЮ
+    ///     (<see cref="DoorsOnly"/>), а не строкой в списке. Открытое имя стоит в списке ниже
+    ///     и проверяется тестом;
+    ///   * **`session/rename` — ТОЖЕ УБРАН ИЗ ОБЩЕЙ ВЕТКИ, но по-другому**: имя открыто ДВЕРЬЮ
+    ///     (<see cref="SessionRenameEndpoint"/>), а в <see cref="Allowed"/> его нет (правило F-03);
     ///   * **`fileUploads/upload` и `session/attachment`** — вложение с телефона это отдельное
     ///     решение и отдельный шаг, а не побочный эффект белого списка;
     ///   * **`llm/discoverModels`** — он ходит в сеть;
@@ -602,12 +760,20 @@ public static class PhoneDecisions
         new PhoneCall(SessionCancelEndpoint, EngineRpcMode.Unary, ArgumentRequest),
         new PhoneCall(SessionQueueEndpoint, EngineRpcMode.Unary, ArgumentRequest),
         new PhoneCall(SessionControlEndpoint, EngineRpcMode.Stream, ArgumentRequest),
-        // 14-е имя — только чтение архива рабочих пространств (слово владельца 11.11.2026).
-        // Доводов у потока нет вовсе: калитка передаёт пустые (`{}`) — это замер R1 §1.1.
+        // Имя, добавленное четырнадцатым: только чтение архива и пространств (слово владельца
+        // 11.11.2026). Доводов у потока нет вовсе: калитка передаёт пустые (`{}`) — замер R1 §1.1.
         new PhoneCall(WorkspaceFollowEndpoint, EngineRpcMode.Stream, string.Empty),
-        new PhoneCall("session/modelCatalog", EngineRpcMode.Unary, ArgumentRequest),
-        new PhoneCall("directoryPicker/list", EngineRpcMode.Unary, ArgumentRequest),
-        new PhoneCall("agentPresets/list", EngineRpcMode.Unary, ArgumentRequest),
+        // КАТАЛОГ МОДЕЛЕЙ: у 0.3.0-rc.4 `session/modelCatalog` снят (живьём 404); вместо него
+        // `models/catalog` с сигнатурой `() => ModelCatalog` — доводов НЕТ ВОВСЕ, поэтому ключа-обёртки
+        // нет: объект args (`{}`) и есть весь вызов, ни `request`, ни `_request`.
+        new PhoneCall(ModelsCatalogEndpoint, EngineRpcMode.Unary, string.Empty),
+        // `directoryPicker/list` УБРАН отсюда 16.11.2026 (F-03): он отдавал телефону любой каталог
+        // машины с полными путями, а потребителя не было. Вернуть — значит расширить поверхность
+        // телефона, то есть отдельное слово владельца, а не правка кода.
+        // `agentPresets/list` объявлен как `() => AgentPresetRoster` И В 0.2.1, И В 0.3.0: доводов
+        // у имени нет вовсе. С обёрткой `request` движок отвечает gateway/arguments-invalid — замер
+        // на обоих движках 25.12.2026; поэтому ключа-обёртки нет и звать его надо телом `{"args":{}}`.
+        new PhoneCall("agentPresets/list", EngineRpcMode.Unary, string.Empty),
         new PhoneCall(EventsEndpoint, EngineRpcMode.Stream, string.Empty),
         new PhoneCall(EventsResultEndpoint, EngineRpcMode.Unary, string.Empty),
     };
@@ -812,7 +978,7 @@ public static class PhoneDecisions
 
         if (text.Length == 0 || port is <= 0 or > 65535) return string.Empty;
 
-        return "http://" + text + ":" + port.ToString(CultureInfo.InvariantCulture);
+        return "https://" + text + ":" + port.ToString(CultureInfo.InvariantCulture);
     }
 
     /// <summary>
@@ -899,10 +1065,14 @@ public static class PhoneDecisions
     /// ЧТО ИМЕННО ПОКАЗЫВАЕТ СТРОКА: «подключён» или «ждёт». Спрашивается ТОЛЬКО у той строки,
     /// которая есть (<see cref="TrayLineShown"/>); «не разрешён» здесь не выражается вовсе —
     /// если строки нет, то и состояния у неё нет.
+    ///
+    /// ⚠️ ДОВОД — ЭТО «КАЛИТКА СЛУШАЕТ», А НЕ «УСТРОЙСТВО ВИДЕЛИ» (DEF-163). Прежний признак
+    /// (`PhoneGate.Connected` — файл пропуска) говорил «подключён» и при закрытой двери: ровно то,
+    /// на что жаловался владелец 14.11.2026. Строка меню обязана спрашивать то же, чем живёт
+    /// раздел: <see cref="PhoneGate.Listening"/> — проверку сокета.
     /// </summary>
-    public static PhoneTrayState TrayState(bool connected) =>
-        connected ? PhoneTrayState.Connected : PhoneTrayState.Waiting;
-
+    public static PhoneTrayState TrayState(bool listening) =>
+        listening ? PhoneTrayState.Connected : PhoneTrayState.Waiting;
     /// <summary>
     /// ЧТО ИМЕННО НАПИСАНО В СТРОКЕ. Пусто — строки нет вовсе (см. <see cref="TrayLineShown"/>).
     /// Слова берутся из словаря, а не пишутся здесь: панель говорит на трёх языках.
@@ -921,15 +1091,16 @@ public static class PhoneDecisions
     ///
     /// ⚠️ **Оба довода — ФАКТЫ, а не решения, и ни один из них не выводится здесь.** «Разрешён»
     /// приходит от настроек (<see cref="Settings.PanelSettings.PhoneEnabled"/>), «подключён» —
-    /// от калитки, которая единственная знает, кто сопряжён и кого видели (движок об этом
-    /// не говорит вовсе: замер <c>docs\PHONE-F0.md</c> §5.4). Строка лишь переводит их на язык
-    /// меню, и второго места, где состояние телефона решается, быть не должно.
+    /// от калитки, и это её ПРОВЕРКА СОКЕТА (<see cref="PhoneGate.Listening"/>): устройство в файле
+    /// пропуска значит «телефон сопряжён», а не «дверь открыта», и прежний признак врал (DEF-163).
+    /// Строка лишь переводит их на язык меню, и второго места, где состояние телефона решается,
+    /// быть не должно.
     ///
     /// Тон — всегда <see cref="TrayTone.Neutral"/>: телефон не «хорошо» и не «плохо», он либо
     /// ждёт, либо подключён, и красить это значило бы пугать человека цветом на ровном месте.
     /// </summary>
-    public static TrayStatusLine TrayLine(bool allowed, bool connected) =>
-        new(allowed ? TrayText(TrayState(connected)) : string.Empty, TrayTone.Neutral);
+    public static TrayStatusLine TrayLine(bool allowed, bool listening) =>
+        new(allowed ? TrayText(TrayState(listening)) : string.Empty, TrayTone.Neutral);
 
     // ---- слова, которые нужны и там, и тут --------------------------------------------------
 

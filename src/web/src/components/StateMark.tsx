@@ -7,29 +7,63 @@
 // Значок — ЧАСТЬ меты, а не отдельный орган: он `aria-hidden` (слово и так читается), размеров
 // ряда не меняет (`10-foundations.md` §1.11), цели нажатия не создаёт.
 //
-// ВРАЩЕНИЕ (D3 §3, слово владельца 11.11.2026: «кругляшок когда „работает“ не крутится… хотелось
-// бы анимацию»): только у тона `accent` и только когда экран передал `spin`. Механику даёт сам
-// Semi (`spin` → `semi-icon-spinning`: 600 мс linear infinite 0→360°), своего `@keyframes` нет.
-// Вращается `transform`, значок — квадрат 1em: раскладка не двигается. `prefers-reduced-motion`
-// гасит общий сторож `app.css`; в списке `spin` НЕ передаётся — там состояние не живое (D3 §4).
+// ⚠️ КРУЖОК РАБОТЫ — НАШ, И ОН ОДИН НА ВЕСЬ ПУЛЬТ (слово владельца 16.11.2026 по опросу r1, пункт C:
+// «вращающийся кружок в сессии другой… мне кружок нравится твой, тогда надо будет в сессии тоже
+// исправить»). Поэтому тон `accent` рисуется НЕ значком набора, а кольцом из макета вида S6
+// (`_team\s6\design\index.html`: `circle r=9` + дуга `M21 12a9 9 0 0 0-9-9`) — то есть одинаково
+// в строке списка, в сводке группы и в шапке открытой сессии. Вращение — 600 мс linear infinite,
+// повторяет принятое число набора, но теперь оно наше: `app.css` → `.dp-ring-spin`.
+//
+// `prefers-reduced-motion` гасит вращение общим сторожем `app.css` (`* { animation: none }`),
+// и это проверено в `w6-motion.spec.ts`.
 
-import { IconAlertCircle, IconLoading, IconRadio, IconTickCircle } from "@douyinfe/semi-icons";
+import { IconAlert, IconRadio, IconTick } from "./icons";
 import type { StateTone } from "../model/list";
 
 const ICONS = {
-  good: IconTickCircle,
-  warn: IconAlertCircle,
-  accent: IconLoading,
+  good: IconTick,
+  warn: IconAlert,
   neutral: IconRadio,
 } as const;
 
+/** Кружок работы: кольцо с просветом — ровно как в макете вида S6 (16.11.2026). */
+function Ring({ spin }: { spin: boolean }) {
+  return (
+    <svg
+      className={spin ? "dp-ring dp-ring-spin" : "dp-ring"}
+      viewBox="0 0 24 24"
+      width="1em"
+      height="1em"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <circle
+        cx="12"
+        cy="12"
+        r="9"
+        fill="none"
+        stroke="currentColor"
+        strokeOpacity="0.28"
+        strokeWidth="3"
+      />
+      <path
+        d="M21 12a9 9 0 0 0-9-9"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="3"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
 /** `spin` — «сейчас правда идёт работа»: принимается только тоном `accent` (остальные стоят). */
 export function StateMark({ tone, spin = false }: { tone: StateTone; spin?: boolean }) {
-  const Icon = ICONS[tone];
+  const Icon = ICONS[tone === "accent" ? "neutral" : tone];
 
   return (
     <span className={`dp-state-mark dp-state-${tone}`} aria-hidden="true">
-      <Icon size="small" spin={tone === "accent" && spin} />
+      {tone === "accent" ? <Ring spin={spin} /> : <Icon size="small" />}
     </span>
   );
 }

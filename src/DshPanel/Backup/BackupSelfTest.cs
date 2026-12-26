@@ -95,7 +95,6 @@ public static class BackupSelfTest
         var probeEngine = ProbeEngine(subject.Root);
         var archive = Path.Combine(area, "copy.zip");
 
-        ServerController? controller = null;
 
         try
         {
@@ -141,11 +140,18 @@ public static class BackupSelfTest
             Check("в копии названы все пять групп", Groups(secondCopy) == 5);
             Check("копия проверена сторонним валидатором или 7-Zip отсутствует", secondCopy.Verified != false);
 
+            // ПРЕЖНЕЕ СОСТОЯНИЕ — СНИМОК ДО ПОРЧИ (S15/§5 п. 7): после наката сравниваем
+            // SHA-256 тех же файлов. «Вернулось» доказывается совпадением байт, а не словами.
+            var settingsFile = Path.Combine(subject.Root, "settings.json");
+            var engineFile = Path.Combine(
+                subject.Root, "engine", "npm", "node_modules", "@deepseek-ai", "dsh", "package.json");
+            var before = Sha(source.Session, source.Project, source.GitLog, settingsFile, engineFile);
             // Портим всё, что человек заметит: сессию, проект, историю git, ссылку, настройки.
             File.Delete(source.Session);
             File.Delete(source.Project);
             File.Delete(source.GitLog);
-            File.Delete(Path.Combine(subject.Root, "settings.json"));
+            File.Delete(settingsFile);
+            File.Delete(engineFile);
             RemoveLink(source.Link);
 
             Check("порча сделана: сессии нет", !File.Exists(source.Session));
@@ -158,7 +164,10 @@ public static class BackupSelfTest
             Check("сессия вернулась", File.Exists(source.Session) && File.ReadAllText(source.Session) == source.SessionText);
             Check("файл проекта вернулся", File.Exists(source.Project));
             Check("`.git` вернулся целиком (вместе с logs)", File.Exists(source.GitLog));
-            Check("настройки панели вернулись", File.Exists(Path.Combine(subject.Root, "settings.json")));
+            Check("настройки панели вернулись", File.Exists(settingsFile));
+            Check("сервер DSH вернулся в свою папку", File.Exists(engineFile));
+            Check("прежнее состояние вернулось байт в байт (SHA-256)",
+                before == Sha(source.Session, source.Project, source.GitLog, settingsFile, engineFile));
             Check("ссылка создана заново", IsLink(source.Link) && restore.Links == 1);
             Check("предохранительная копия снята перед накатом",
                 restore.SafetyPath is not null && File.Exists(restore.SafetyPath));
@@ -181,46 +190,22 @@ public static class BackupSelfTest
                            + "настоящую сессию проба создать не может (движок читает байты, zstd в .NET нет)");
             }
 
-            controller = new ServerController(
-                subject.DshHome,
-                () => work,
-                log.Add,
-                // Права занять порт владельца у прогона проверки нет — порт берётся свободный.
-                mayOccupyOwnerPort: false,
-                locateEngine: () => engine,
-                requestedPort: () =>
-                {
-                    // Свободный порт: проба не отбирает порт ни у человека, ни у соседнего прогона.
-                    var free = FreePort.Find();
-                    return free == 0 ? ServerDecisions.DefaultServerPort : free;
-                },
+            // ЖИВОЙ ПОДЪЁМ — ТОЙ САМОЙ ДВЕРЬЮ, ЧТО У ПРОДУКТА (S15): `RestoreLive.Check`.
+            // Проба больше не собирает свой контроллер: проверяется то, что делает панель,
+            // а не «похожий» код, который однажды разойдётся с ней молча.
+            var live = RestoreLive.Check(subject, work, engine, timeout);
+            report.Add(
+                "сервер на восстановленном профиле: "
+                + (live.Attempted ? (live.Answered ? $"порт {live.Port}" : "не поднялся") : "проба не выполнялась")
+                + $", {live.Detail}");
 
-                // Право «поднимать рядом» просится ОТКРЫТЫМ ТЕКСТОМ: прогон изолированный (свой
-                // корень, свои данные), а на машине при этом работает сервер владельца — иначе
-                // замок от второго движка не дал бы проверить, что движок поднимается на
-                // ВОССТАНОВЛЕННОМ профиле.
-                allowParallelStart: true);
+            Check("живой подъём после наката: проба выполнялась", live.Attempted);
+            Check("сервер поднялся на ВОССТАНОВЛЕННОМ профиле", live.Answered);
 
-            var started = controller.Start(timeout);
-            report.Add($"сервер на восстановленном профиле: порт {started.Port}, {started.Detail}");
-
-            Check("сервер поднялся на ВОССТАНОВЛЕННОМ профиле", started.IsRunning);
-            Check($"порт не порт владельца ({ServerDecisions.OwnerPort})",
-                ServerDecisions.IsAllowedPort(started.Port, mayOccupyOwnerPort: false));
-
-            if (started.IsRunning)
+            if (live.Answered)
             {
-                foreach (var line in controller.EngineTail().TakeLast(10)) report.Add("движок| " + line);
-
-                var stopped = controller.Stop(confirmed: false);
-                Check("сервер погашен, порт свободен",
-                    stopped.Presence == ServerPresence.Stopped);
-            }
-            else
-            {
-                // Не поднялся — это главный провал пробы: значит накат вернул не всё, что нужно
-                // для работы. Показываем хвост движка, иначе разбираться будет нечем.
-                foreach (var line in controller.EngineTail().TakeLast(20)) report.Add("движок| " + line);
+                Check($"порт не порт владельца ({ServerDecisions.OwnerPort})",
+                    ServerDecisions.IsAllowedPort(live.Port, mayOccupyOwnerPort: false));
             }
         }
         catch (Exception error)
@@ -232,8 +217,6 @@ public static class BackupSelfTest
         {
             // Самоуборка: гасим свой сервер и убираем площадку целиком. Ссылки снимаются
             // звеньями — рекурсивное удаление сквозь них снесло бы не то, что собирались.
-            try { controller?.Stop(confirmed: false); } catch { }
-            controller?.Dispose();
             RemoveTree(area);
         }
 
@@ -412,6 +395,26 @@ public static class BackupSelfTest
     /// на панель, в <c>Files\TreeDeletion.cs</c>, вместе с проверкой, что дерева не осталось.
     /// </summary>
     private static void RemoveTree(string root) => TreeDeletion.Remove(root);
+
+    /// <summary>
+    /// Отпечаток выборки файлов: SHA-256 каждого, «нет» вместо отсутствующего. Один отпечаток на
+    /// весь набор — чтобы сравнение было одним равенством, а не пятью условиями.
+    /// </summary>
+    private static string Sha(params string[] paths)
+    {
+        using var sha = System.Security.Cryptography.SHA256.Create();
+        var text = new System.Text.StringBuilder();
+
+        foreach (var path in paths)
+        {
+            text.Append(File.Exists(path)
+                ? Convert.ToHexString(sha.ComputeHash(File.ReadAllBytes(path)))
+                : "нет");
+            text.Append(' ');
+        }
+
+        return text.ToString();
+    }
 
     private static void Print(List<string> report, List<string> log)
     {

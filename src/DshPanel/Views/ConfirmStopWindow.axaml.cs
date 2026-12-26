@@ -1,4 +1,5 @@
 using System.Globalization;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Markup.Xaml;
 using DshPanel.Shell;
@@ -28,6 +29,12 @@ public partial class ConfirmStopWindow : Window
         // Подписи ставим сразу, а не только в Attach: окно, построенное без наполнения,
         // не должно выглядеть пустым — так его видят тесты и так его мог бы увидеть человек.
         Title = PanelStrings.ConfirmStopTitle;
+        HeadingText.Text = Title;
+
+        // МЕТКА ТОНА — ДЕКОРАТИВНАЯ (макет: `aria-hidden`): читалке она не нужна, смысл несут
+        // слово заголовка и текст вопроса. В то же время она НЕ единственный носитель смысла:
+        // рядом стоят слова.
+        AutomationProperties.SetAccessibilityView(ToneMark, AccessibilityView.Raw);
         CancelButton.Content = PanelStrings.ConfirmStopNo;
         ConfirmButton.Content = PanelStrings.ConfirmStopYes;
 
@@ -47,6 +54,7 @@ public partial class ConfirmStopWindow : Window
     public void Attach(int port, int pid, string processName)
     {
         Title = PanelStrings.ConfirmStopTitle;
+        HeadingText.Text = Title;
         QuestionText.Text = string.Format(
             CultureInfo.CurrentCulture, PanelStrings.ConfirmStopFormat, port, pid, processName);
 
@@ -70,6 +78,7 @@ public partial class ConfirmStopWindow : Window
         ArgumentException.ThrowIfNullOrWhiteSpace(question);
 
         Title = title;
+        HeadingText.Text = title;
         QuestionText.Text = question;
 
         CancelButton.Content = PanelStrings.ConfirmStopNo;

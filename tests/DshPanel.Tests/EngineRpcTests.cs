@@ -216,10 +216,11 @@ public sealed class EngineRpcTests
     }
 
     /// <summary>
-    /// ВТОРОЙ СНИМОК ПОВЕРХНОСТИ (линия 0.2.x) НАЗВАН ЧИСЛАМИ И НЕ РАСХОДИТСЯ САМ С СОБОЙ.
+    /// ВТОРОЙ И ТРЕТИЙ СНИМКИ ПОВЕРХНОСТИ НАЗВАНЫ ЧИСЛАМИ И НЕ РАСХОДЯТСЯ САМИ С СОБОЙ.
     ///
-    /// Замер 18.10.2026 (задача t3 плана 2.2.0, свой разбор 29 файлов объявлений): у `0.2.1-rc.2`
-    /// объявлено 144 имени — 77 наших живы, 7 пропали, 67 новых в 16 семействах. Здесь стерегутся
+    /// Замеры: 0.2.1-rc.2 (18.10.2026, задача t3 плана 2.2.0) — 144 = 77 нужных + 67 знакомых новых
+    /// в 16 семействах; 0.3.0-rc.4 (19.12.2026, волна 9) — 328 = 73 нужных + 255 знакомых новых,
+    /// а KnownAdded обеих линий 263 = 67 + 196 в 44 семействах; Retired 11 = 7 + 4. Здесь стерегутся
     /// именно эти числа и устройство списков: снятые не пересекаются с нужными, нужные — подмножество
     /// каталога, новые не пересекаются с каталогом вовсе, и все имена одной формы.
     /// </summary>
@@ -228,28 +229,55 @@ public sealed class EngineRpcTests
     {
         var catalog = EngineRpcSurface.Methods.Select(m => m.Endpoint).ToList();
 
-        // Каталог 0.1.5 цел: 84 = 77 нужных + 7 снятых с надобности.
+        // Каталог 0.1.5 цел: 84 = 73 нужных + 11 снятых с надобности (7 прежних + 4 новых).
         Assert.Equal(EngineRpcSurface.MeasuredCount, catalog.Count);
-        Assert.Equal(EngineRpcSurface.RequiredCountOnKnown, EngineRpcSurface.RequiredTotal);
-        Assert.Equal(77, EngineRpcSurface.RequiredTotal);
-        Assert.Equal(7, EngineRpcSurface.Retired.Count);
+        Assert.Equal(84, catalog.Count);
+        Assert.Equal(EngineRpcSurface.CurrentRequiredCount, EngineRpcSurface.RequiredTotal);
+        Assert.Equal(73, EngineRpcSurface.RequiredTotal);
+        Assert.Equal(11, EngineRpcSurface.Retired.Count);
         Assert.Equal(catalog.Count, EngineRpcSurface.RequiredTotal + EngineRpcSurface.Retired.Count);
+        Assert.Equal(7, EngineRpcSurface.RetiredOnKnown.Count);
+        Assert.Equal(4, EngineRpcSurface.RetiredOnCurrent.Count);
+        Assert.Equal(
+            EngineRpcSurface.RequiredCountOnKnown,
+            catalog.Count(name => !EngineRpcSurface.RetiredOnKnown.Contains(name, StringComparer.Ordinal)));
 
         // У 0.2.1: 67 новых в 16 семействах, и всего объявлено 144 = 77 + 67.
-        Assert.Equal(EngineRpcSurface.KnownAddedCount, EngineRpcSurface.KnownAdded.Count);
-        Assert.Equal(67, EngineRpcSurface.KnownAdded.Count);
-        Assert.Equal(EngineRpcSurface.KnownAddedFamilies, EngineRpcSurface.KnownAddedNamespaces.Count);
-        Assert.Equal(16, EngineRpcSurface.KnownAddedNamespaces.Count);
+        Assert.Equal(EngineRpcSurface.KnownAddedCountOnKnown, EngineRpcSurface.KnownAddedOnKnown.Count);
+        Assert.Equal(67, EngineRpcSurface.KnownAddedOnKnown.Count);
+        Assert.Equal(EngineRpcSurface.KnownAddedFamiliesOnKnown, EngineRpcSurface.KnownAddedOnKnown.Select(n => n.Split('/')[0]).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(16, EngineRpcSurface.KnownAddedFamiliesOnKnown);
         Assert.Equal(
             EngineRpcSurface.KnownOnDeclaredCount,
-            EngineRpcSurface.RequiredTotal + EngineRpcSurface.KnownAdded.Count);
+            EngineRpcSurface.RequiredCountOnKnown + EngineRpcSurface.KnownAddedCountOnKnown);
         Assert.Equal(144, EngineRpcSurface.KnownOnDeclaredCount);
+
+        // У 0.3.0: 196 новых имён; KnownAdded 263 = 67 + 196 в 44 семействах; 328 = 73 + 255.
+        Assert.Equal(EngineRpcSurface.CurrentAddedCount, EngineRpcSurface.KnownAddedOnCurrent.Count);
+        Assert.Equal(196, EngineRpcSurface.KnownAddedOnCurrent.Count);
+        Assert.Equal(EngineRpcSurface.KnownAddedCount, EngineRpcSurface.KnownAddedOnKnown.Count + EngineRpcSurface.KnownAddedOnCurrent.Count);
+        Assert.Equal(263, EngineRpcSurface.KnownAddedCount);
+        Assert.Equal(44, EngineRpcSurface.KnownAddedFamilies);
+        Assert.Equal(EngineRpcSurface.KnownAddedCount, EngineRpcSurface.KnownAdded.Count);
+        Assert.Equal(EngineRpcSurface.KnownAddedFamilies, EngineRpcSurface.KnownAddedNamespaces.Count);
+        Assert.Equal(
+            EngineRpcSurface.CurrentOnDeclaredCount,
+            EngineRpcSurface.CurrentRequiredCount + EngineRpcSurface.CurrentKnownAddedPresent);
+        Assert.Equal(328, EngineRpcSurface.CurrentOnDeclaredCount);
+        Assert.Equal(255, EngineRpcSurface.CurrentKnownAddedPresent);
+        Assert.Equal(8, EngineRpcSurface.KnownAddedLostOnCurrent.Count);
+        Assert.Equal(
+            EngineRpcSurface.CurrentKnownAddedPresent,
+            EngineRpcSurface.KnownAddedCount - EngineRpcSurface.KnownAddedLostOnCurrent.Count);
 
         // Снятые — из каталога, нужные — каталог без них, новые — не из каталога вовсе.
         Assert.All(EngineRpcSurface.Retired, name => Assert.Contains(name, catalog));
+        Assert.Equal(EngineRpcSurface.Retired.Count, EngineRpcSurface.Retired.Distinct(StringComparer.Ordinal).Count());
         Assert.DoesNotContain(EngineRpcSurface.Retired, name => EngineRpcSurface.Required.Any(m => m.Endpoint == name));
         Assert.DoesNotContain(EngineRpcSurface.KnownAdded, name => catalog.Contains(name));
         Assert.Equal(EngineRpcSurface.KnownAdded.Count, EngineRpcSurface.KnownAdded.Distinct(StringComparer.Ordinal).Count());
+        Assert.Empty(EngineRpcSurface.KnownAddedOnKnown.Intersect(EngineRpcSurface.KnownAddedOnCurrent, StringComparer.Ordinal));
+        Assert.All(EngineRpcSurface.KnownAddedLostOnCurrent, name => Assert.Contains(name, EngineRpcSurface.KnownAddedOnKnown));
 
         // Форма имён у новых — та же, что у каталога: семейство/метод, без точек и повторов.
         Assert.All(EngineRpcSurface.KnownAdded, name =>
@@ -260,9 +288,12 @@ public sealed class EngineRpcTests
             Assert.False(name.Contains('.', StringComparison.Ordinal), $"новое имя «{name}» с точкой");
         });
 
-        // Версия и дата второго замера названы — иначе «второй снимок» неотличим от выдумки.
+        // Версия и дата каждого замера названы — иначе «снимок» неотличим от выдумки.
         Assert.False(string.IsNullOrWhiteSpace(EngineRpcSurface.KnownOnVersion));
         Assert.False(string.IsNullOrWhiteSpace(EngineRpcSurface.KnownOn));
+        Assert.False(string.IsNullOrWhiteSpace(EngineRpcSurface.CurrentOnVersion));
+        Assert.False(string.IsNullOrWhiteSpace(EngineRpcSurface.CurrentOn));
+        Assert.Equal("0.3.0-rc.4", EngineRpcSurface.CurrentOnVersion);
     }
 
     /// <summary>
@@ -287,15 +318,44 @@ public sealed class EngineRpcTests
     [Fact]
     public void Движок_линии_0_2_1_проходит_по_нужным_именам()
     {
-        var declared = EngineRpcSurface.Required.Select(m => m.Endpoint)
-            .Concat(EngineRpcSurface.KnownAdded)
+        var declared = EngineRpcSurface.Methods
+            .Select(m => m.Endpoint)
+            .Where(name => !EngineRpcSurface.RetiredOnKnown.Contains(name, StringComparer.Ordinal))
+            .Concat(EngineRpcSurface.KnownAddedOnKnown)
             .ToList();
 
         Assert.Equal(EngineRpcSurface.KnownOnDeclaredCount, declared.Count);
+        Assert.Equal(144, declared.Count);
+        Assert.Empty(EngineRpcSurface.MissingRequired(declared));
+        Assert.Equal(EngineRpcSurface.RetiredOnKnown.Count, EngineRpcSurface.LostKnown(declared).Count);
+        Assert.Equal(7, EngineRpcSurface.LostKnown(declared).Count);
+        Assert.Empty(EngineRpcSurface.UnknownAdded(declared));
+        Assert.Equal(EngineRpcSurface.KnownAddedCountOnKnown, EngineRpcSurface.KnownAddedPresent(declared));
+    }
+
+    /// <summary>
+    /// ЛИНИЯ 0.3.0 ПРОХОДИТ ПО НУЖНЫМ ИМЕНАМ: 73 нужных из 73, 11 снятых отсутствуют (законно),
+    /// знакомых новых 255 из 263, незнакомых ноль. 328 = 73 + 255; 263 = 67 + 196; 8 старых знакомых
+    /// новых у 0.3.0 не объявляются — и это НЕ потеря нужного имени.
+    /// </summary>
+    [Fact]
+    public void Движок_линии_0_3_0_проходит_по_нужным_именам()
+    {
+        var declared = EngineRpcSurface.Required.Select(m => m.Endpoint)
+            .Concat(EngineRpcSurface.KnownAddedOnCurrent)
+            .Concat(EngineRpcSurface.KnownAddedOnKnown.Where(name =>
+                !EngineRpcSurface.KnownAddedLostOnCurrent.Contains(name, StringComparer.Ordinal)))
+            .ToList();
+
+        Assert.Equal(EngineRpcSurface.CurrentOnDeclaredCount, declared.Count);
+        Assert.Equal(328, declared.Count);
         Assert.Empty(EngineRpcSurface.MissingRequired(declared));
         Assert.Equal(EngineRpcSurface.Retired.Count, EngineRpcSurface.LostKnown(declared).Count);
+        Assert.Equal(11, EngineRpcSurface.LostKnown(declared).Count);
         Assert.Empty(EngineRpcSurface.UnknownAdded(declared));
-        Assert.Equal(EngineRpcSurface.KnownAddedCount, EngineRpcSurface.KnownAddedPresent(declared));
+        Assert.Equal(EngineRpcSurface.CurrentKnownAddedPresent, EngineRpcSurface.KnownAddedPresent(declared));
+        Assert.Equal(EngineRpcSurface.KnownAddedLostOnCurrent.Count, EngineRpcSurface.LostKnownAdded(declared).Count);
+        Assert.Equal(8, EngineRpcSurface.LostKnownAdded(declared).Count);
     }
 
     /// <summary>
@@ -307,13 +367,18 @@ public sealed class EngineRpcTests
     [Fact]
     public void Движок_линии_0_2_0_называет_три_чужих_имени()
     {
-        var declared = EngineRpcSurface.Required.Select(m => m.Endpoint)
-            .Concat(EngineRpcSurface.KnownAdded)
+        // База — ровно 0.2.1 (144 имени): семь её имён у 0.2.0 отсутствуют, зато три есть только у неё.
+        var declared = EngineRpcSurface.Methods
+            .Select(m => m.Endpoint)
+            .Where(name => !EngineRpcSurface.RetiredOnKnown.Contains(name, StringComparer.Ordinal))
+            .Concat(EngineRpcSurface.KnownAddedOnKnown)
             .Where(name => name is not ("terminal/attach" or "cotTranslation/limits"
                 or "cotTranslation/translate" or "pluginMarket/listIndexes" or "pluginMarket/search"
                 or "pluginMarket/setIndexes" or "remoteAccess/follow"))
             .Append("terminal/follow").Append("terminal/resize").Append("terminal/write")
             .ToList();
+
+        Assert.Equal(140, declared.Count);
 
         Assert.Empty(EngineRpcSurface.MissingRequired(declared));
 

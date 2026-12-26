@@ -35,3 +35,7 @@ src/web/node_modules/
 src/web/test-results/
 src/web/playwright-report/
 src/web/.vite/
+
+# Зеркала логов/кадров проверок внутри дерева (основные логи — в КОРНЕ рабочей области _gate-runs):
+# не исходники и не личные данные владельца; в репозиторий не идут (housekeeping 14.12).
+_gate-runs/

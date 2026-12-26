@@ -31,23 +31,30 @@ public static class EngineNode
     public const int MinimumMajor = 20;
 
     /// <summary>
-    /// ВЕРСИЯ СВОЕГО NODE — точная (ветка LTS 22), а не «последняя»: по движущемуся адресу
+    /// ВЕРСИЯ СВОЕГО NODE — точная (ветка LTS 24), а не «последняя»: по движущемуся адресу
     /// завтра окажется другой файл, и проверенная сумма перестанет что-либо значить.
     ///
     /// ⚠️ **Версия обязана годиться ЗАМКУ, и это проверяется** (`Самый_строгий_порог_замка`
     /// и `Свой_Node_годится_для_замка`): живой прогон в ВМ 10.10.2026 показал, что пакет из замка
     /// (`undici@8.11.2`) требует `node >= 22.19.0`, а стоявшая здесь `22.11.0` была старше —
-    /// установка шла с извещениями `EBADENGINE`. Поэтому версия перезакреплена на `22.23.3`
-    /// (официальный выпуск, сумма сверена), а проверка теперь ловит такое расхождение сама.
+    /// установка шла с извещениями `EBADENGINE`.
+    ///
+    /// ⚠️ **Волна 9: `24.24.0` (решение владельца 19.12.2026).** `0.3.0-rc.4` объявляет
+    /// `engines.node = "^24.22.3 || >=26.13.1"`, и системный Node 26.9.0 этой машины в диапазон
+    /// НЕ попадает (26.9.0 < 26.13.1), а ветка 25.x не допускается вовсе. Свой Node — `24.24.0`
+    /// (официальный выпуск LTS Krypton, сумма архива сверена с `SHASUMS256.txt`): он годится и
+    /// замку 0.3.0, и прежним замкам 0.2.1/0.1.5, поэтому откат движка не упирается в Node.
+    /// Системный Node 26.9.0 панель не трогает — он не её.
     /// </summary>
-    public const string Release = "22.23.3";
+    public const string Release = "24.24.0";
 
     /// <summary>
     /// СУММА АРХИВА, ЗАКРЕПЛЁННАЯ В СБОРКЕ. Взята из официального `SHASUMS256.txt` выпуска
-    /// (замер 10.10.2026) и **сверяется дважды**: с самим скачанным файлом и с тем, что говорит
-    /// официальный файл сумм. Обновляется только вместе с <see cref="Release"/>.
+    /// (`node-v24.24.0-win-x64.zip`, замер 19.12.2026: `97cde0e6…e46561fc`) и **сверяется дважды**:
+    /// с самим скачанным файлом и с тем, что говорит официальный файл сумм. Обновляется только
+    /// вместе с <see cref="Release"/>.
     /// </summary>
-    public const string ArchiveSum = "2b0ff57b049cda1bbcea2240eec20467018713c1efe1f7360c2681859b90ed71";
+    public const string ArchiveSum = "97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc";
 
     /// <summary>Имя нашего архива в выпуске (Windows, 64 бита).</summary>
     public static string ArchiveName(string? release = null) => $"node-v{(release ?? Release).Trim()}-win-x64.zip";
@@ -103,9 +110,13 @@ public static class EngineNode
     public static bool Suits(string? versionText) => Major(versionText) >= MinimumMajor;
 
     /// <summary>
-    /// ПОРОГ NODE ИЗ ДАННЫХ ЗАМКА, а не из головы (решение владельца 10.10.2026, коммит `7265d9d`):
-    /// самый строгий `engines.node` среди записей замка; **20 остаётся нижней границей**, когда замок
-    /// молчит (его нет, он пуст или ни одна запись порога не объявила).
+    /// ТРЕБОВАНИЕ К NODE ИЗ ДАННЫХ ЗАМКА, а не из головы (решение владельца 10.10.2026, коммит `7265d9d`):
+    /// **диапазон** из `engines.node` записей замка — пересечение всех условий, которые действуют на
+    /// этой машине; **20 остаётся нижней границей**, когда замок молчит (его нет, он пуст или ни
+    /// одна запись порога не объявила).
+    ///
+    /// ⚠️ Именно диапазон, а не одна нижняя граница: у `0.3.0-rc.4` объявлено
+    /// `^24.22.3 || >=26.13.1`, и Node 25.x не годится, хотя и новее 24.22.3.
     ///
     /// ⚠️ Живой прогон 10.10.2026: свой Node был `22.11.0`, а замок объявляет `>= 22.19.0`
     /// (`undici@8.11.2`, `@earendil-works/pi-ai`) — установка шла с извещениями `EBADENGINE`.
@@ -115,7 +126,7 @@ public static class EngineNode
     {
         var declared = StrictestFrom(engineLock);
 
-        return declared.Length > 0 ? declared : MinimumMajor + ".0.0";
+        return declared.Length > 0 ? declared : ">=" + MinimumMajor + ".0.0";
     }
 
     /// <summary>
@@ -127,10 +138,22 @@ public static class EngineNode
         Satisfies(versionText, RequiredFrom(engineLock));
 
     /// <summary>
-    /// САМЫЙ СТРОГИЙ ПОРОГ NODE, КОТОРЫЙ ОБЪЯВЛЯЕТ САМ ЗАМОК. У 220 записей замка есть поле
-    /// `engines.node` — от «*» до «>=22.19.0». Панель берёт из них **нижние границы** (`>=`, `>`,
-    /// `^`, `~` и просто версию), отбрасывает «*» и составные условия с `||` и оставляет самую
-    /// высокую: свой Node обязан быть не старше неё.
+    /// ТРЕБОВАНИЕ К NODE, КОТОРОЕ ОБЪЯВЛЯЕТ САМ ЗАМОК, — **весь диапазон**, а не его нижняя граница.
+    /// У записей замка есть поле `engines.node` — от «*» до `>=22.19.0` и `^24.22.3 || >=26.13.1`.
+    /// Панель пересекает объявления ВСЕХ записей, которые реально ставятся на эту машину
+    /// (<see cref="EngineTreeLockEntry.NeededHere"/>), и возвращает диапазон его текстом.
+    ///
+    /// ⚠️ **Почему не «нижняя граница».** `||` — это объединение наборов, а не «или новее»:
+    /// у `0.3.0-rc.4` `^24.22.3 || >=26.13.1` НЕ пускает ни 25.x, ни системный 26.9.0. Прежний
+    /// разбор отбрасывал такие условия, и панель сочла бы годным и 25.x, и 26.9.0.
+    ///
+    /// ⚠️ **Почему только действующие на этой машине.** У `@img/sharp-win32-ia32` (необязательный,
+    /// cpu=ia32) объявлено `^20.9.0`; на x64 он не ставится, и учитывать его значило бы запретить
+    /// Node 24 там, где этот пакет и не нужен (замер на замке 0.2.1: без этого пересечение было бы
+    /// пустым).
+    ///
+    /// **Незнакомая форма объявления — «не годится ничего»:** возвращается сам текст, и
+    /// <see cref="Satisfies"/> на нём отвечает «нет». Пустая строка — замок о пороге молчит.
     ///
     /// ⚠️ **Зачем это, а не «поставим LTS поновее».** Живой прогон в ВМ 10.10.2026: свой Node был
     /// `22.11.0`, а `undici@8.11.2` из ЭТОГО ЖЕ замка требует `>= 22.19.0` — установка шла с
@@ -141,17 +164,23 @@ public static class EngineNode
     {
         if (engineLock is null || !engineLock.Any) return string.Empty;
 
-        var strictest = string.Empty;
+        NodeRange? need = null;
 
         foreach (var entry in engineLock.Entries)
         {
-            var lower = LowerBound(entry.EnginesNode);
-            if (lower.Length == 0) continue;
+            if (!entry.NeededHere(EnginePlatform.Os, EnginePlatform.Cpu, EnginePlatform.Libc)) continue;
 
-            if (strictest.Length == 0 || Compare(lower, strictest) > 0) strictest = lower;
+            var text = (entry.EnginesNode ?? string.Empty).Trim();
+            if (text.Length == 0 || text == "*") continue;
+
+            var parsed = NodeRange.TryParse(text);
+            if (parsed is null) return text;
+
+            need = need is null ? parsed : NodeRange.Intersect(need, parsed);
+            if (need.None) return need.ToString();
         }
 
-        return strictest;
+        return need is null ? string.Empty : need.ToString();
     }
 
     /// <summary>
@@ -166,17 +195,21 @@ public static class EngineNode
     {
         if (locks is null || !locks.Any) return string.Empty;
 
-        var strictest = string.Empty;
+        NodeRange? need = null;
 
         foreach (var engineLock in locks.All)
         {
-            var lower = StrictestFrom(engineLock);
-            if (lower.Length == 0) continue;
+            var declared = StrictestFrom(engineLock);
+            if (declared.Length == 0) continue;
 
-            if (strictest.Length == 0 || Compare(lower, strictest) > 0) strictest = lower;
+            var parsed = NodeRange.TryParse(declared);
+            if (parsed is null) return declared;
+
+            need = need is null ? parsed : NodeRange.Intersect(need, parsed);
+            if (need.None) return need.ToString();
         }
 
-        return strictest;
+        return need is null ? string.Empty : need.ToString();
     }
 
     /// <summary>
@@ -190,74 +223,52 @@ public static class EngineNode
 
         var best = locks.Primary.Any ? locks.Primary : locks.All[0];
         var bestNeed = StrictestFrom(best);
+        var bestFloor = FloorOf(bestNeed);
 
         foreach (var engineLock in locks.All)
         {
             var need = StrictestFrom(engineLock);
             if (need.Length == 0) continue;
 
-            if (bestNeed.Length == 0 || Compare(need, bestNeed) > 0)
+            var floor = FloorOf(need);
+
+            // Сравниваем по САМОЙ МЛАДШЕЙ допустимой версии: замок, который начинает пускать позже,
+            // и есть строгий. Полную проверку всё равно делает Fits — по всему диапазону.
+            if (bestNeed.Length == 0 || (floor.Length > 0 && (bestFloor.Length == 0 || Compare(floor, bestFloor) > 0)))
             {
                 best = engineLock;
                 bestNeed = need;
+                bestFloor = floor;
             }
         }
 
         return best;
     }
 
-    /// <summary>Не старше ли эта версия объявленного порога. Порог пуст — «требовать нечего».</summary>
-    public static bool Satisfies(string? version, string? minimum)
+    /// <summary>Самая младшая допустимая версия диапазона; пусто — диапазон не разобрался или пуст.</summary>
+    private static string FloorOf(string range)
     {
-        var need = Normalize(minimum);
-        if (need.Length == 0) return true;
+        var parsed = NodeRange.TryParse(range);
+        if (parsed is null || parsed.None) return string.Empty;
 
-        var have = Normalize(version);
-        if (have.Length == 0) return false;
-
-        return Compare(have, need) >= 0;
+        return parsed.Intervals[0].Low.ToString();
     }
 
     /// <summary>
-    /// НИЖНЯЯ ГРАНИЦА из условия: `>=22.19.0` · `>22` · `^22.11.0` · `~22.11.0` · `22.11.0` → `22.19.0`
-    /// (или `22.0.0`, `22.11.0`). «*», пустое и условия с `||` нижней границы не дают: панель
-    /// не выдумывает требование там, где его не объявили.
+    /// ГОДИТСЯ ЛИ ЭТА ВЕРСИЯ ПО ДИАПАЗОНУ. Диапазон пуст — «требовать нечего»; незнакомая форма —
+    /// «не годится» (а не «годится»); голое `24.24.0` понимается как нижняя граница `&gt;= 24.24.0`.
     /// </summary>
-    public static string LowerBound(string? engines)
+    public static bool Satisfies(string? version, string? range)
     {
-        if (string.IsNullOrWhiteSpace(engines)) return string.Empty;
+        if (string.IsNullOrWhiteSpace(range)) return true;
 
-        var text = engines.Trim();
-        if (text == "*" || text.Contains("||", StringComparison.Ordinal)) return string.Empty;
+        if (!NodeVersion.TryParse(version, out var have)) return false;
 
-        var strictest = string.Empty;
+        var parsed = NodeRange.TryParse(range);
 
-        foreach (var raw in text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
-        {
-            var part = raw.Trim();
-            if (part.Length == 0) continue;
-
-            var op = string.Empty;
-
-            foreach (var candidate in new[] { ">=", "<=", ">", "<", "=", "^", "~" })
-            {
-                if (!part.StartsWith(candidate, StringComparison.Ordinal)) continue;
-                op = candidate;
-                part = part[candidate.Length..].Trim();
-                break;
-            }
-
-            // Верхние границы (`<`, `<=`) и «примерно равно» вниз не тянут — берём только нижние.
-            if (op is "<" or "<=") continue;
-
-            var version = Normalize(part);
-            if (version.Length == 0) continue;
-
-            if (strictest.Length == 0 || Compare(version, strictest) > 0) strictest = version;
-        }
-
-        return strictest;
+        return parsed is not null && parsed.Contains(have);
     }
+
 
     /// <summary>Версия в вид `X.Y.Z`: `22` → `22.0.0`, `v22.19` → `22.19.0`, мусор → пусто.</summary>
     public static string Normalize(string? versionText)

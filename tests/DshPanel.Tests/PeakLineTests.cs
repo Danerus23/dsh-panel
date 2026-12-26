@@ -5,6 +5,7 @@ using System.Text;
 using System.Threading;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.VisualTree;
 using Avalonia.Controls.Primitives;
 using Avalonia.Headless.XUnit;
 using Avalonia.Interactivity;
@@ -389,7 +390,7 @@ public class PeakLineTests
     /// а минимальная ширина окна — 640: жёсткий ряд однажды перестал бы вмещаться (дефект Д2).
     /// </summary>
     [AvaloniaFact]
-    public void Кнопки_карточки_баланса_в_переносимом_ряду()
+    public void Кнопки_плиток_стоят_в_своих_плитках()
     {
         var window = new MainWindow();
 
@@ -399,10 +400,17 @@ public class PeakLineTests
         Assert.NotNull(refresh);
         Assert.NotNull(peaks);
 
-        var row = refresh!.Parent as WrapPanel;
-        Assert.NotNull(row);
-        Assert.Equal(Orientation.Horizontal, row!.Orientation);
-        Assert.Same(row, peaks!.Parent);
+        // Макет T3: «Обновить» — дверь ПЛИТКИ БАЛАНСА, «Пики и тарифы…» — дверь ПЛИТКИ ПИКОВ.
+        // Каждая ведёт свою вещь и стоит там, где о ней говорят, а не в общем ряду кнопок.
+        var balanceTile = window.FindControl<Border>("BalanceTile");
+        var peaksTile = window.FindControl<Border>("PeaksTile");
+
+        Assert.NotNull(balanceTile);
+        Assert.NotNull(peaksTile);
+
+        Assert.Contains(refresh!, balanceTile!.GetVisualDescendants());
+        Assert.Contains(peaks!, peaksTile!.GetVisualDescendants());
+        Assert.DoesNotContain(peaks!, balanceTile.GetVisualDescendants());
 
         window.Close();
     }

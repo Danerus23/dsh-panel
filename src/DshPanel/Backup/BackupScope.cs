@@ -151,4 +151,4 @@ public static class BackupScopeDecisions
 /// чужого дерева может и не пережить отказ доступа. Ложь вместо честного «не знаю» здесь
 /// недопустима: по этой цифре человек решает, снимать ли полную копию.
 /// </summary>
-public sealed record BackupEstimate(bool Known, long Bytes);
+public sealed record BackupEstimate(bool Known, long Bytes, long? Free = null);

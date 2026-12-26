@@ -412,4 +412,65 @@ public sealed class SkillReportTests
             }
         }
     }
+
+    /// <summary>
+    /// МЕТКА «ПОСТАНОВКА ЗАДАЧИ» ГОВОРИТ НОВЫМ СЛОВОМ — И В СЛОВАРЕ, И В ЖИВОМ ОТЧЁТЕ.
+    ///
+    /// **От какого случая (слово владельца 14.11.2026, п. 2; D2 §1.2).** Было «не поддерживается
+    /// сервером» — читается как «продукт этого не умеет», хотя задача с телефона и из листа ввода
+    /// работает. Верное слово — «нет у сервера»: причина названа, продукт не обвинён.
+    ///
+    /// ⚠️ **ТОН НЕ МЕНЯЕТСЯ** (решение капитана): краснота метки — вид, общий с живым окном,
+    /// и кадр обязан совпадать с живым. Здесь стерегутся СЛОВА, а не цвет.
+    ///
+    /// Мутация, которая обязана упасть здесь: вернуть в словарь «не поддерживается сервером»
+    /// (или “not supported by the server” / 「服务器不支持」 ).
+    /// </summary>
+    [Fact]
+    public void Метка_постановки_задачи_говорит_новым_словом()
+    {
+        var expected = new Dictionary<string, string>
+        {
+            ["ru"] = "нет у сервера",
+            ["en"] = "not offered by the server",
+            ["zh"] = "服务器未提供",
+        };
+
+        var stale = new[] { "не поддерживается", "not supported", "不支持" };
+
+        foreach (var (language, word) in expected)
+        {
+            var value = Loc.TIn(language, nameof(PanelStrings.EnvSkillNotDeclared));
+
+            Assert.Equal(word, value);
+
+            foreach (var old in stale)
+            {
+                Assert.DoesNotContain(old, value, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        // ЖИВОЙ ОТЧЁТ БЕРЁТ ТО ЖЕ СЛОВО — тем же ключом, что и словарь: второго слова об одном нет.
+        var declared = SkillVerdict.No(
+            EngineSkill.TaskPrompt,
+            SkillKeys.Reason(EngineSkill.TaskPrompt),
+            SkillKeys.HowDeclared);
+
+        Assert.Equal(PanelStrings.EnvSkillNotDeclared, SkillPhrases.Word(declared));
+        Assert.Equal("нет у сервера", SkillPhrases.Word(declared));
+        Assert.NotEqual(PanelStrings.EnvSkillTrouble, SkillPhrases.Word(declared));
+
+        // И ОБРАЗЕЦ КАДРА ГОВОРИТ ИМ ЖЕ: строка постановки задачи в образцовом отчёте — с этой меткой.
+        var sample = ShotSamples.Environment();
+        var skills = sample.Groups.First(group => group.Title == PanelStrings.EnvSkillsTitle);
+
+        var row = skills.Lines.First(line => line.What == PanelStrings.EnvSkillTaskPrompt);
+
+        Assert.Equal(PanelStrings.EnvSkillNotDeclared, row.Word);
+
+        foreach (var old in stale)
+        {
+            Assert.DoesNotContain(old, row.Word, StringComparison.OrdinalIgnoreCase);
+        }
+    }
 }

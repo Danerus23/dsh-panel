@@ -8,6 +8,14 @@ public enum FirewallAction
 
     /// <summary>Убрать своё правило.</summary>
     Remove,
+
+    /// <summary>
+    /// ПОЧИНИТЬ: убрать правила с нашим именем и поставить одно на текущий путь и порт (DEF-163).
+    ///
+    /// ⚠️ Отдельным действием, а не «Remove + Add» снаружи: это ОДНО нажатие человека и ОДНО
+    /// повышение Windows (D1 П-3), а порядок «сначала убрать» держится в двери.
+    /// </summary>
+    Repair,
 }
 
 /// <summary>
@@ -39,21 +47,30 @@ public static class FirewallWork
     {
         ArgumentNullException.ThrowIfNull(door);
 
-        var change = action == FirewallAction.Add ? door.Add(port) : door.Remove();
+        var change = action switch
+        {
+            FirewallAction.Add => door.Add(port),
+            FirewallAction.Repair => door.Repair(port),
+            _ => door.Remove(),
+        };
 
         if (!change.Done) return change;
 
         var state = door.Read(port);
 
-        if (action == FirewallAction.Add)
+        // УБОРКА отвечает своими словами: у неё нет второго вопроса («а дверь?»).
+        if (action == FirewallAction.Remove)
         {
-            return state.Presence == FirewallPresence.Ready
-                ? FirewallChange.Yes(FirewallDecisions.DoneAdd(port))
-                : FirewallChange.No(FirewallDecisions.Failed(state.Words));
+            return state.Presence == FirewallPresence.Absent
+                ? FirewallChange.Yes(FirewallDecisions.DoneRemove())
+                : FirewallChange.No(FirewallDecisions.NotRemoved());
         }
 
-        return state.Presence == FirewallPresence.Absent
-            ? FirewallChange.Yes(FirewallDecisions.DoneRemove())
-            : FirewallChange.No(FirewallDecisions.NotRemoved());
+        // А ПОСТАНОВКА И ПОЧИНКА — только «правило наше и верное». Слова ПОСЛЕ говорят про дверь,
+        // а не про команду, и решает их тот, кто знает «калитка слушает» — окно раздела. Здесь
+        // пустой текст — это НЕ молчание, а «подтверждено чтением, слово за окном».
+        return state.Presence == FirewallPresence.Ready
+            ? FirewallChange.Yes(string.Empty)
+            : FirewallChange.No(FirewallDecisions.Failed(state.Words));
     }
 }

@@ -56,10 +56,17 @@ public sealed record ZipReadResult(
     IReadOnlyList<ZipEntry> Unsafe,
     ManifestState State,
     BackupManifest? Manifest,
-    string Note)
+    string Note,
+
+    /// <summary>
+    /// Файл кончился раньше данных: архив ОБОРВАН, а не «чужой файл» (S07).
+    /// Отличается от «не читается» по первым байтам: у zip в начале «PK», у всего
+    /// остального — нет. Нужен, чтобы сказать «копия оборвана», а не техническую причину.
+    /// </summary>
+    bool Truncated = false)
 {
-    public static ZipReadResult Fail(string error) =>
-        new(false, error, Array.Empty<ZipEntry>(), Array.Empty<ZipEntry>(), ManifestState.Missing, null, string.Empty);
+    public static ZipReadResult Fail(string error, bool truncated = false) =>
+        new(false, error, Array.Empty<ZipEntry>(), Array.Empty<ZipEntry>(), ManifestState.Missing, null, string.Empty, truncated);
 
     public int Files => Entries.Count;
 
@@ -136,6 +143,36 @@ public static class ZipReader
             if (segment == "..") return false;
 
         return true;
+    }
+
+    /// <summary>
+    /// ЧЕЛОВЕЧЕСКИЕ СЛОВА ДЛЯ НЕ-ZIP (t26, F2): «InvalidDataException: End of Central Directory…»
+    /// человеку ничего не говорит. Берём ГОТОВУЮ строку про копию без списка содержимого — она
+    /// и есть правда о таком файле, и второй формулировки на панели не заводим.
+    /// </summary>
+    public static string NotArchiveNote(string? path) => string.Format(
+        CultureInfo.CurrentCulture, PanelStrings.RestoreManifestMissingFormat, DisplayMask.Path(path));
+
+    /// <summary>
+    /// Начинается ли файл как zip («PK»). Нужно ровно для одного различия: оборванная
+    /// копия против чужого файла с именем копии. Первые байты читаются с диска, а не
+    /// угадываются по имени: имя говорит только о том, кто его так назвал.
+    /// </summary>
+    public static bool LooksLikeZip(string? path)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return false;
+
+            using var stream = File.OpenRead(path);
+            var head = new byte[2];
+            return stream.Read(head, 0, 2) == 2 && head[0] == (byte)'P' && head[1] == (byte)'K';
+        }
+        catch
+        {
+            // Не прочитали — не утверждаем ничего: «оборвана» будет догадкой, а не фактом.
+            return false;
+        }
     }
 
     /// <summary>Первая часть пути — имя группы. У записи без черты это она сама.</summary>
@@ -264,7 +301,13 @@ public static class ZipReader
         }
         catch (Exception exception)
         {
-            return ZipReadResult.Fail($"{exception.GetType().Name}: {exception.Message}");
+            // НЕ-ZIP НАЗЫВАЕТСЯ СЛОВАМИ (t26, F2): «InvalidDataException: End of Central Directory…»
+            // человеку ничего не говорит. Класс «это не копия панели» у нас уже есть; техническая
+            // причина остаётся только для файла, который НАЧИНАЕТСЯ как zip (там виноват не формат).
+            var zipLike = LooksLikeZip(full);
+            return ZipReadResult.Fail(
+                zipLike ? $"{exception.GetType().Name}: {exception.Message}" : NotArchiveNote(full),
+                zipLike);
         }
     }
 
@@ -290,7 +333,10 @@ public static class ZipReader
         }
         catch (Exception exception)
         {
-            return (ManifestState.Unreadable, null, $"{exception.GetType().Name}: {exception.Message}");
+            // То же слово для списка копий: не-zip — это не «не читается», а «это не копия панели».
+            return (ManifestState.Unreadable, null, LooksLikeZip(full)
+                ? $"{exception.GetType().Name}: {exception.Message}"
+                : NotArchiveNote(full));
         }
     }
 

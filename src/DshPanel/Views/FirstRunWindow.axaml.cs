@@ -1,11 +1,28 @@
 using System.Globalization;
+using System.Threading.Tasks;
+using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Markup.Xaml;
+using Avalonia.Media;
 using DshPanel.Server;
 using DshPanel.Shell;
 
 namespace DshPanel.Views;
+
+/// <summary>Три состояния окна первого запуска (макет T8, страницы 01–03).</summary>
+public enum FirstRunState
+{
+    /// <summary>Чего не хватает — как было: 560×424.</summary>
+    Needs,
+
+    /// <summary>Идёт настоящая подготовка/старт сервера: 560×360, кнопки недоступны.</summary>
+    Preparing,
+
+    /// <summary>Сервер не поднялся: 560×400, причина и «Проверить снова» — главное.</summary>
+    Failed,
+}
+
 
 /// <summary>
 /// ОКНО ПЕРВОГО ЗАПУСКА — «чего нет и что делать», один раз на профиль (A5, вариант «а»).
@@ -43,6 +60,12 @@ public partial class FirstRunWindow : Window
     /// </summary>
     private IServerControl? _server;
 
+    /// <summary>Последний прочитанный снимок фактов — нужен возврату из хода в состояние нехваток.</summary>
+    private FirstRunFacts? _lastFacts;
+
+    /// <summary>Идёт НАСТОЯЩАЯ операция — только тогда окно показывает ход и не закрывается.</summary>
+    private bool _operationRunning;
+
     public FirstRunWindow()
     {
         InitializeComponent();
@@ -52,13 +75,24 @@ public partial class FirstRunWindow : Window
         // Подписи ставим СРАЗУ, а не только по просьбе: окно, построенное без наполнения,
         // не должно выглядеть пустым — так его видят проверки и так его мог бы увидеть человек.
         Title = PanelStrings.FirstRunTitle;
+        // ЗАГОЛОВОК ПОВТОРЁН СТРОКОЙ В ТЕЛЕ — так велит шаблон диалога (метка тона, заголовок 20,
+        // вступление): слово то же, нового нет.
+        TitleText.Text = PanelStrings.FirstRunHeading;
         IntroText.Text = PanelStrings.FirstRunIntro;
         RecheckButton.Content = PanelStrings.FirstRunRecheckButton;
         CloseButton.Content = PanelStrings.FirstRunCloseButton;
+
+        // РОЛИ КНОПОК — ТОТ ЖЕ ШОВ, ЧТО У ДИАЛОГОВ (t37): вторичные контурные 14/34,
+        // главное действие — заливкой. У ошибки главным станет «Проверить снова» (ShowFailure).
+        CloseButton.Classes.Add("panelSecondary");
+        RecheckButton.Classes.Add("panelSecondary");
+        DoorButton.Classes.Add("panelDialogPrimary");
         NeedsNote.Text = PanelStrings.FirstRunNeedsNote;
 
         PanelToolTip.Set(RecheckButton, PanelStrings.TipFirstRunRecheck);
         PanelToolTip.Set(CloseButton, PanelStrings.TipFirstRunClose);
+
+        AutomationProperties.SetName(PreparingBar, PanelStrings.AriaOperationRunning);
 
         RecheckButton.Click += (_, _) => Recheck();
         CloseButton.Click += (_, _) => Close();
@@ -70,8 +104,8 @@ public partial class FirstRunWindow : Window
         AutomationProperties.SetAutomationId(RowTwoPanel, "first-run-row-two");
 
         // До первой сверки окно не обещает строк, которых в нём нет.
-        RowOnePanel.IsVisible = false;
-        RowTwoPanel.IsVisible = false;
+        RowOneCard.IsVisible = false;
+        RowTwoCard.IsVisible = false;
         DoorButton.IsVisible = false;
     }
 
@@ -87,6 +121,9 @@ public partial class FirstRunWindow : Window
 
     /// <summary>Строки, которые окно показывает сейчас (для журнала и проверок).</summary>
     public IReadOnlyList<FirstRunRowKind> Rows { get; private set; } = Array.Empty<FirstRunRowKind>();
+
+    /// <summary>Что окно показывает сейчас: нехватки, ход подготовки или «не поднялся».</summary>
+    public FirstRunState State { get; private set; } = FirstRunState.Needs;
 
     /// <summary>
     /// СТРОКА ЖУРНАЛА: окно показано и С ЧЕМ — названиями строк, словами словаря. Ни путей, ни
@@ -141,7 +178,19 @@ public partial class FirstRunWindow : Window
         // окно, которое так и не показали, не оставляет мёртвого подписчика.
         Subscribe();
 
-        if (Rows.Count > 0) return true;
+        // ПУСТОЙ СПИСОК — ГОВОРИТЬ НЕЧЕГО, кроме одного: идёт настоящая попытка. Тогда окно
+        // показывает ХОД (макет 02), а не молчит: старт запустил вызывающий, и он "виден".
+        if (Rows.Count > 0)
+        {
+            ApplyState();
+            return true;
+        }
+
+        if (_server?.Starting == true)
+        {
+            ShowPreparing();
+            return true;
+        }
 
         Unsubscribe();
         return false;
@@ -172,6 +221,7 @@ public partial class FirstRunWindow : Window
     /// <summary>Показать готовый снимок фактов — строки считает чистое решение, окно только рисует.</summary>
     private void RenderFacts(FirstRunFacts facts)
     {
+        _lastFacts = facts;
         Rows = FirstRunDecisions.Rows(facts);
         Render(Rows, facts);
     }
@@ -198,7 +248,20 @@ public partial class FirstRunWindow : Window
         // Событие могло прийти уже после закрытия: перерисовывать нечего, и закрывать нечего.
         if (!IsVisible) return;
 
-        if (Refresh().Count == 0) Close();
+        // ИДЁТ НАСТОЯЩАЯ ПОПЫТКА — показываем ход, а не «не поднялся» (DEF-064).
+        if (_server?.Starting == true)
+        {
+            ShowPreparing();
+            return;
+        }
+
+        if (Refresh().Count == 0)
+        {
+            Close();
+            return;
+        }
+
+        ApplyState();
     }
 
     /// <summary>
@@ -212,9 +275,20 @@ public partial class FirstRunWindow : Window
     /// </summary>
     internal void Recheck()
     {
-        var before = Rows;
+        if (State == FirstRunState.Preparing) return;
 
+        // «СЕРВЕР НЕ ПОДНЯЛСЯ» — ЭТО ПОВТОР НАСТОЯЩЕЙ ОПЕРАЦИИ, а не перечитывание слов:
+        // человек нажал «Проверить снова» после неудачи запуска и вправе ждать попытку.
+        if (State == FirstRunState.Failed && _server is not null)
+        {
+            _ = RetryStartAsync();
+            return;
+        }
+
+        var before = Rows;
         var after = Refresh();
+
+        ApplyState();
 
         RecheckLine.Text = after.Count == 0
             ? PanelStrings.FirstRunRecheckOkLine
@@ -222,6 +296,201 @@ public partial class FirstRunWindow : Window
                 ? PanelStrings.FirstRunRecheckSameLine
                 : string.Empty;
     }
+
+    /// <summary>
+    /// ПОВТОРИТЬ ЗАПУСК СЕРВЕРА: настоящая операция в фоне, пока она идёт — состояние хода.
+    /// СТОРОЖ — срок самого запуска (<c>MainWindow.StartTimeout</c>): окно своего таймера не заводит
+    /// (CODE-RULES §1: таймер живёт только как часы живой операции, а не как её замена).
+    /// </summary>
+    private async Task RetryStartAsync()
+    {
+        if (_server is null || _operationRunning) return;
+
+        ShowPreparing();
+        _operationRunning = true;
+
+        try
+        {
+            await Task.Run(() => _server.Start(MainWindow.StartTimeout));
+        }
+        catch (Exception)
+        {
+            // Путь запуска исключений не бросает; но окно не имеет права замолчать — причину
+            // ниже дадут факты, а не текст исключения (в нём могли быть пути машины).
+        }
+        finally
+        {
+            _operationRunning = false;
+        }
+
+        if (Refresh().Count == 0)
+        {
+            Close();
+            return;
+        }
+
+        ApplyState();
+    }
+
+    /// <summary>СОСТОЯНИЕ «ЧЕГО НЕ ХВАТАЕТ» (макет 01): 560×424, метка «внимание», двери видны.</summary>
+    public void ShowNeeds()
+    {
+        State = FirstRunState.Needs;
+        Height = 424;
+
+        TitleText.Text = PanelStrings.FirstRunHeading;
+        IntroText.Text = PanelStrings.FirstRunIntro;
+        IntroText.IsVisible = true;
+        PreparingPanel.IsVisible = false;
+        RecheckLine.IsVisible = true;
+        NeedsNote.IsVisible = true;
+
+        SetTone(PanelTokens.WarnBgKey, PanelTokens.WarnKey, ToneTriangle);
+        SetBrush(RowOneDot, PanelTokens.WarnDotKey);
+
+        // КАРТОЧКА ОШИБКИ — ВЕРНУТЬ ОБЫЧНЫЕ ПОЛЯ: в состоянии отказа они плотнее (t57),
+        // иначе следующее «нужно для работы» унаследовало бы отступ ошибки.
+        RowOneCard.Margin = new Thickness(0);
+        RowOneCard.Padding = new Thickness(12);
+        SetBrush(RowOneDot, PanelTokens.WarnDotKey);
+
+        CloseButton.IsEnabled = true;
+        RecheckButton.IsEnabled = true;
+        RecheckButton.Classes.Remove("panelDialogPrimary");
+        if (!RecheckButton.Classes.Contains("panelSecondary")) RecheckButton.Classes.Add("panelSecondary");
+        PanelToolTip.Set(RecheckButton, PanelStrings.TipFirstRunRecheck);
+
+        if (_lastFacts is { } facts) Render(Rows, facts);
+    }
+
+    /// <summary>СОСТОЯНИЕ ХОДА (макет 02): 560×360, полоса, обе кнопки недоступны с причиной.</summary>
+    public void ShowPreparing()
+    {
+        State = FirstRunState.Preparing;
+        Height = 360;
+
+        TitleText.Text = PanelStrings.FirstRunHeading;
+        IntroText.IsVisible = false;
+        PreparingText.Text = PanelStrings.ServerStartingFirstRun;
+        PreparingPanel.IsVisible = true;
+
+        RowOneCard.IsVisible = false;
+        RowTwoCard.IsVisible = false;
+        RecheckLine.Text = string.Empty;
+        RecheckLine.IsVisible = false;
+        NeedsNote.IsVisible = true;
+
+        SetTone(PanelTokens.Surface2Key, PanelTokens.MutedKey, ToneInfo);
+
+        CloseButton.IsEnabled = false;
+        RecheckButton.IsEnabled = false;
+        RecheckButton.Classes.Remove("panelDialogPrimary");
+        if (!RecheckButton.Classes.Contains("panelSecondary")) RecheckButton.Classes.Add("panelSecondary");
+        DoorButton.IsVisible = false;
+
+        PanelToolTip.Set(CloseButton, PanelStrings.ServerStartingFirstRun);
+        PanelToolTip.Set(RecheckButton, PanelStrings.ServerStartingFirstRun);
+    }
+
+    /// <summary>СОСТОЯНИЕ «НЕ ПОДНЯЛСЯ» (макет 03): 560×400, красная метка, причина, главное — повтор.</summary>
+    public void ShowFailure(FirstRunReason? reason)
+    {
+        State = FirstRunState.Failed;
+        Height = 400;
+
+        TitleText.Text = PanelStrings.FirstRunServerNotStartedTitle;
+        IntroText.Text = PanelStrings.FirstRunIntro;
+        IntroText.IsVisible = true;
+        PreparingPanel.IsVisible = false;
+        RecheckLine.Text = string.Empty;
+        RecheckLine.IsVisible = false;
+        NeedsNote.IsVisible = false;
+
+        SetTone(PanelTokens.BadBgKey, PanelTokens.BadKey, ToneAlert);
+        SetBrush(RowOneDot, PanelTokens.BadDotKey);
+
+        var cause = FirstRunDecisions.ReasonText(reason ?? FirstRunReason.Unknown);
+
+        // КАРТОЧКА ПРИЧИНЫ — ПО МАКЕТУ 03: на 16 px ниже (после короткого вступления) и
+        // плотнее по вертикали (46 px против 55), как pcard макета.
+        RowOneCard.Margin = new Thickness(0, 16, 0, 0);
+        RowOneCard.Padding = new Thickness(14, 8);
+        RowOneCard.IsVisible = true;
+        RowOneTitle.Text = Capitalize(cause);
+        RowOneBody.Text = PanelStrings.FirstRunReasonUnknown;
+        RowOneBody.IsVisible = true;
+        RowOneHint.Text = string.Empty;
+        RowOneHint.IsVisible = false;
+        RowTwoCard.IsVisible = false;
+
+        CloseButton.IsEnabled = true;
+        RecheckButton.IsEnabled = true;
+        RecheckButton.Classes.Remove("panelSecondary");
+        if (!RecheckButton.Classes.Contains("panelDialogPrimary")) RecheckButton.Classes.Add("panelDialogPrimary");
+        PanelToolTip.Set(RecheckButton, PanelStrings.TipFirstRunRecheck);
+        DoorButton.IsVisible = false;
+    }
+
+    /// <summary>Показать состояние по фактам: идёт попытка — ход; не поднялся — ошибка; иначе нехватки.</summary>
+    private void ApplyState()
+    {
+        if (_server?.Starting == true)
+        {
+            ShowPreparing();
+            return;
+        }
+
+        if (Rows.Contains(FirstRunRowKind.ServerNotStarted))
+        {
+            ShowFailure(_lastFacts?.ServerProblem);
+            return;
+        }
+
+        ShowNeeds();
+    }
+
+    /// <summary>Краска метки и знак: роли токенов, форма — по состоянию (треугольник/круг).</summary>
+    private void SetTone(string backgroundKey, string strokeKey, Geometry glyph)
+    {
+        ToneGlyph.Data = glyph;
+
+        if (Application.Current is null) return;
+
+        if (Application.Current.TryFindResource(backgroundKey, ActualThemeVariant, out var background)
+            && background is IBrush backgroundBrush)
+        {
+            ToneMark.Background = backgroundBrush;
+        }
+
+        if (Application.Current.TryFindResource(strokeKey, ActualThemeVariant, out var stroke)
+            && stroke is IBrush strokeBrush)
+        {
+            ToneGlyph.Stroke = strokeBrush;
+        }
+    }
+
+    /// <summary>Кисть роли на орган: точка строки — тон состояния (внимание/плохо).</summary>
+    private void SetBrush(Control target, string key)
+    {
+        if (Application.Current is null) return;
+
+        if (Application.Current.TryFindResource(key, ActualThemeVariant, out var value) && value is IBrush brush)
+        {
+            target.SetValue(Border.BackgroundProperty, brush);
+        }
+    }
+
+    private static string Capitalize(string text) =>
+        text.Length == 0 ? text : char.ToUpper(text[0], CultureInfo.CurrentCulture) + text[1..];
+
+    private static readonly Geometry ToneTriangle =
+        Geometry.Parse("M10,2.6 L17.4,15.8 H2.6 Z M10,7.6 V11 M10,13.6 H10.01");
+
+    private static readonly Geometry ToneInfo =
+        Geometry.Parse("M10,2.4 A7.6,7.6 0 1 1 9.99,2.4 M10,9 V13.4 M10,6.4 H10.01");
+
+    private static readonly Geometry ToneAlert =
+        Geometry.Parse("M10,2.4 A7.6,7.6 0 1 1 9.99,2.4 M10,6.4 V10.6 M10,13.6 H10.01");
 
     private static bool Same(IReadOnlyList<FirstRunRowKind> left, IReadOnlyList<FirstRunRowKind> right) =>
         left.Count == right.Count && left.Zip(right).All(pair => pair.First == pair.Second);
@@ -242,8 +511,10 @@ public partial class FirstRunWindow : Window
                 keyRow = row;
         }
 
-        RowOnePanel.IsVisible = serverRow is not null;
-        RowTwoPanel.IsVisible = keyRow is not null;
+        // КАРТОЧКА, а не голая строка: у нехватки своя подложка, и прятать надо её целиком
+        // (скрытая плашка внутри видимой карточки оставила бы пустую рамку с полем).
+        RowOneCard.IsVisible = serverRow is not null;
+        RowTwoCard.IsVisible = keyRow is not null;
 
         Fill(RowOneTitle, RowOneBody, RowOneHint, serverRow, facts);
         Fill(RowTwoTitle, RowTwoBody, RowTwoHint, keyRow, facts);

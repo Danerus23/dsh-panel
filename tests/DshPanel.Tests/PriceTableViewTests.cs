@@ -138,11 +138,35 @@ public class PriceTableViewTests
         for (var index = 0; index < Sample.Length; index++)
         {
             Assert.Equal(
-                new[] { Sample[index].Item, Sample[index].OffPeak, Sample[index].Peak },
+                new[] { PriceTableView.Label(Sample[index]), Sample[index].OffPeak, Sample[index].Peak },
                 cells[index + 1]);
         }
 
         Assert.All(cells.Skip(1), line => Assert.All(line, value => Assert.False(string.IsNullOrWhiteSpace(value))));
+    }
+    /// <summary>
+    /// ПОДПИСИ СТРОК — УТВЕРЖДЁННЫМИ СЛОВАМИ (t50): «Токенов входа, 1 млн», «Токенов выхода, 1 млн».
+    /// Пометка кэша остаётся СЛОВАМИ СТРАНИЦЫ в скобках: без неё две строки входа с разными ценами
+    /// стали бы одинаковыми. Незнакомая единица не переводится — остаётся как пришла.
+    /// </summary>
+    [AvaloniaFact]
+    public void Подписи_строк_из_утверждённых_слов_а_кэш_остаётся_словами_страницы()
+    {
+        Assert.Equal(
+            "Токенов входа, 1 млн (CACHE HIT)",
+            PriceTableView.Label(new PriceRow("1M INPUT TOKENS (CACHE HIT)", "$0.003", "$0.006")));
+        Assert.Equal(
+            "Токенов входа, 1 млн (CACHE MISS)",
+            PriceTableView.Label(new PriceRow("1M INPUT TOKENS (CACHE MISS)", "$0.15", "$0.3")));
+        Assert.Equal(
+            "Токенов выхода, 1 млн",
+            PriceTableView.Label(new PriceRow("1M OUTPUT TOKENS", "$0.6", "$1.2")));
+
+        // Незнакомое — не выдумываем: единица, количество или язык страницы остаются собой.
+        Assert.Equal("ONLY", PriceTableView.Label(new PriceRow("ONLY", "$1", "$2")));
+        Assert.Equal(
+            "2M INPUT TOKENS",
+            PriceTableView.Label(new PriceRow("2M INPUT TOKENS", "$1", "$2")));
     }
 
     /// <summary>

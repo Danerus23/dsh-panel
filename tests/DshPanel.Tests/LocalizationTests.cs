@@ -7,6 +7,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using DshPanel.Localization;
 using DshPanel.Settings;
+using DshPanel.Server;
 using DshPanel.Shell;
 using Xunit;
 
@@ -360,10 +361,25 @@ public class LocalizationTests
         Assert.True(members.Count > 200, $"членов PanelStrings: {members.Count}");
 
         var withoutEntry = members.Where(name => !russian.ContainsKey(name)).ToList();
-        var withoutMember = russian.Keys.Where(key => !members.Contains(key)).OrderBy(key => key, StringComparer.Ordinal).ToList();
+        // Слова веб-пульта живут в PhoneWeb.Keys, а не в PanelStrings: сервер отдаёт их калитке
+        // строкой. Для них проверяем не член PanelStrings, а запись во всех трёх словарях.
+        var webOnly = PhoneWeb.Keys.Where(key => !members.Contains(key)).ToHashSet(StringComparer.Ordinal);
+        var withoutMember = russian.Keys
+            .Where(key => !members.Contains(key) && !webOnly.Contains(key))
+            .OrderBy(key => key, StringComparer.Ordinal)
+            .ToList();
 
         Assert.Empty(withoutEntry);
         Assert.Empty(withoutMember);
+        foreach (var key in webOnly)
+        {
+            foreach (var language in new[] { "ru", "en", "zh" })
+            {
+                Assert.True(
+                    Loc.Dictionary(language).TryGetValue(key, out var text) && text.Length > 0,
+                    $"{language}.{key} отсутствует или пуст");
+            }
+        }
     }
 
     [Fact]
@@ -693,6 +709,62 @@ public class LanguageStateTests
         finally
         {
             Restore(variable);
+        }
+    }
+
+    /// <summary>
+    /// ПЕРЕВОД НАЗВАН ОДНОЙ ФОРМУЛИРОВКОЙ С README (витрина 2.5.0, слово владельца 14.11.2026).
+    ///
+    /// **От какого случая.** В разделе «О программе» стояло «переводы сделаны машинно: возможны
+    /// неточности» — СВОЯ формулировка, отличная от README дерева выпуска, который читает тот же
+    /// человек. Один продукт говорил о переводе двумя словами.
+    ///
+    /// ⚠️ СВЕРКА ИДЁТ С ФАЙЛОМ README, а не с копией строки в проверке: копия разошлась бы
+    /// с README молча. Снимается только разметка `**` — она принадлежит странице, а не фразе;
+    /// переносы строк абзаца склеиваются в один пробел.
+    ///
+    /// Мутация, которая обязана упасть здесь: вернуть в словарь любую прежнюю формулировку
+    /// («сделаны машинно» / “translated by machine” / 「机器翻译」).
+    /// </summary>
+    [Theory]
+    [InlineData("ru", "README.ru.md")]
+    [InlineData("en", "README.md")]
+    [InlineData("zh", "README.zh.md")]
+    public void AboutTranslationNote_одной_формулировкой_с_README(string language, string file)
+    {
+        var root = SourceStringsTests.FindRepositoryRoot(AppContext.BaseDirectory);
+        Assert.False(string.IsNullOrEmpty(root), "не нашёл корень репозитория");
+
+        var readme = File.ReadAllLines(Path.Combine(root!, "release", "tree", file));
+
+        // Ищем абзац по ЕГО ПЕРВЫМ СЛОВАМ, а не по номеру строки: номер уедет от любой правки выше.
+        var first = language switch
+        {
+            "zh" => "俄语是原文",
+            _ => language == "en" ? "Russian is the original" : "Русский — язык оригинала",
+        };
+
+        var at = Array.FindIndex(readme, line => line.Contains(first, StringComparison.Ordinal));
+        Assert.True(at >= 0, $"в {file} не нашёлся абзац про язык оригинала");
+
+        var paragraph = new List<string>();
+
+        for (var index = at; index < readme.Length && readme[index].Trim().Length > 0; index++)
+        {
+            paragraph.Add(readme[index].Trim());
+        }
+
+        var fromReadme = string.Join(" ", paragraph).Replace("**", string.Empty, StringComparison.Ordinal);
+
+        Assert.Equal(fromReadme, Loc.TIn(language, nameof(PanelStrings.AboutTranslationNote)));
+
+        // И СТАРОГО СЛОВА НЕТ: «сделаны машинно» — ровно то, что ушло из интерфейса.
+        foreach (var stale in new[] { "машинно", "by machine", "机器翻译" })
+        {
+            Assert.DoesNotContain(
+                stale,
+                Loc.TIn(language, nameof(PanelStrings.AboutTranslationNote)),
+                StringComparison.OrdinalIgnoreCase);
         }
     }
 }

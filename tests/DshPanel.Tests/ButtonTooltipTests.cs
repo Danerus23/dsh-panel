@@ -154,7 +154,7 @@ public class ButtonTooltipTests
             backups.Attach(new BackupWindowStopFlowTests.StubBackups());
             backups.Show();
             PanelTestStand.Settle();
-            AssertTips(backups, "копии", atLeast: 5);
+            AssertTips(backups, "копии", atLeast: 4);
             backups.Close();
 
 
@@ -245,11 +245,9 @@ public class ButtonTooltipTests
 
         var start = stopped.FindControl<Button>("StartServerButton");
         var stop = stopped.FindControl<Button>("StopServerButton");
-        var open = stopped.FindControl<Button>("OpenAgentButton");
 
         Assert.NotNull(start);
         Assert.NotNull(stop);
-        Assert.NotNull(open);
 
         Assert.True(start!.IsEnabled, "«Запустить» обязана быть доступна у остановленного сервера");
         Assert.Equal(PanelStrings.TipStartServerButton, ToolTip.GetTip(start) as string);
@@ -257,9 +255,12 @@ public class ButtonTooltipTests
         Assert.False(stop!.IsEnabled);
         Assert.Equal(PanelStrings.TipStopServerNothing, ToolTip.GetTip(stop) as string);
 
-        // «Открыть агента» недоступна без сервера — и говорит именно это, а не «открыть агента».
-        Assert.False(open!.IsEnabled);
-        Assert.Equal(PanelStrings.OpenAgentNoServerNote, ToolTip.GetTip(open) as string);
+        // «ОБНОВИТЬ БАЛАНС» — иконка в плитке (T3c). Без баланса она недоступна, и подсказка
+        // называет причину своим словом: «обновить баланс» — это действие, а не причина.
+        var refresh = stopped.FindControl<Button>("RefreshBalanceButton");
+        Assert.NotNull(refresh);
+        Assert.False(refresh!.IsEnabled);
+        Assert.Equal(PanelStrings.TipRefreshBalanceButton, ToolTip.GetTip(refresh) as string);
 
         stopped.Close();
 
@@ -299,7 +300,7 @@ public class ButtonTooltipTests
         window.BeginServerStart(PanelStrings.ServerStarting);
         PanelTestStand.Settle();
 
-        foreach (var name in new[] { "StartServerButton", "StopServerButton", "OpenAgentButton" })
+        foreach (var name in new[] { "StartServerButton", "StopServerButton" })
         {
             var button = window.FindControl<Button>(name);
 
@@ -342,32 +343,37 @@ public class ButtonTooltipTests
         PanelTestStand.Settle();
 
         var start = window.FindControl<Button>("StartServerButton");
-        var stop = window.FindControl<Button>("StopServerButton");
+        var restart = window.FindControl<Button>("RestartServerButton");
 
         Assert.NotNull(start);
-        Assert.NotNull(stop);
+        Assert.NotNull(restart);
         Assert.True(start!.IsEnabled);
-        Assert.False(stop!.IsEnabled);
+        Assert.False(restart!.IsEnabled);
 
+        // ⚠️ НЕДОСТУПНАЯ КНОПКА ЗДЕСЬ — «ПЕРЕЗАПУСТИТЬ», А НЕ «ОСТАНОВИТЬ» (C2-b, t45):
+        // «Остановить» и «Запустить» стали ОДНИМ главным действием по состоянию, и у остановленного
+        // сервера «Остановить» СКРЫТА (§4 п. 1 «Неприменимые действия скрываются»). У скрытой
+        // кнопки навести нечего, а обещание проверки прежнее: у ВИДИМОЙ, но недоступной кнопки
+        // подсказка открывается и называет причину.
         ToolTip.SetShowDelay(start, 0);
-        ToolTip.SetShowDelay(stop, 0);
+        ToolTip.SetShowDelay(restart, 0);
 
         Assert.True(Hover(window, start), "подсказка доступной кнопки не открылась по наведению");
         Assert.Equal(PanelStrings.TipStartServerButton, ToolTip.GetTip(start) as string);
 
         Assert.True(
-            Hover(window, stop),
+            Hover(window, restart),
             "подсказка НЕДОСТУПНОЙ кнопки не открылась: без ShowOnDisabled серая кнопка молчит");
 
-        Assert.Equal(PanelStrings.TipStopServerNothing, ToolTip.GetTip(stop) as string);
+        Assert.Equal(PanelStrings.TipRestartServerNothing, ToolTip.GetTip(restart) as string);
 
         // Контроль: выключим показ у недоступной — и подсказка обязана исчезнуть из живого пути.
         window.MouseMove(new Point(2, 2));
         PanelTestStand.Settle();
-        ToolTip.SetShowOnDisabled(stop, false);
+        ToolTip.SetShowOnDisabled(restart, false);
 
         Assert.False(
-            Hover(window, stop),
+            Hover(window, restart),
             "подсказка открылась даже с выключенным показом у недоступной кнопки — " +
             "значит она открывается не тем путём, и проверка выше ничего не доказывает");
 

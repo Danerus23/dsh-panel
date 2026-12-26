@@ -921,8 +921,10 @@ public class UpdateInstallTests
         var header = File.ReadAllText(preparation.LogPath);
 
         Assert.Contains(preparation.Version, header, StringComparison.Ordinal);
-        Assert.Contains(stand.Target, header, StringComparison.Ordinal);
-        Assert.Contains(preparation.StagedFolder, header, StringComparison.Ordinal);
+        // ПУТИ В ЖУРНАЛЕ — МАСКОЙ (t9, DEF-247): файл лежит на диске, имя пользователя в нём лишнее.
+        // Панель по-прежнему пишет пути САМА (а не сценарий) — меняется только их вид.
+        Assert.Contains(LogMask.PathIn(stand.Target), header, StringComparison.Ordinal);
+        Assert.Contains(LogMask.PathIn(preparation.StagedFolder), header, StringComparison.Ordinal);
 
         // Журнал начинается шапкой, а итог дописывает сценарий: до прогона итога в нём нет.
         Assert.Equal(UpdateResultKind.None, UpdateOutcomes.KindOf(UpdateOutcomes.ReadMarker(header)));

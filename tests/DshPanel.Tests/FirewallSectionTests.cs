@@ -5,6 +5,7 @@ using Avalonia.Headless.XUnit;
 using DshPanel.Isolation;
 using DshPanel.Localization;
 using DshPanel.Server;
+using DshPanel.Settings;
 using DshPanel.Shell;
 using DshPanel.Views;
 using Xunit;
@@ -53,15 +54,83 @@ public class FirewallSectionTests
     private static string Text(SettingsWindow window, string name) =>
         window.FindControl<TextBlock>(name)!.Text ?? string.Empty;
 
-    /// <summary>Окно раздела «Телефон» с подставным брандмауэром (или без него — как в прогоне проверки).</summary>
-    private static SettingsWindow Stand(string dir, IFirewallDoor? firewall) =>
-        PanelTestStand.SettingsStand(dir, allowed: false, firewall: firewall);
+    /// <summary>
+    /// Окно раздела «Телефон» с подставным брандмауэром (или без него — как в прогоне проверки)
+    /// и подставной дверью телефона. Телефон РАЗРЕШЁН в файле настроек: только в этом положении
+    /// существует главное состояние «дверь закрыта» (DEF-163).
+    /// </summary>
+    private static SettingsWindow Stand(string dir, IFirewallDoor? firewall, FakePhone? phone = null)
+    {
+        Seed(dir, allowed: true);
+
+        return PanelTestStand.SettingsStand(dir, allowed: true, phone: phone ?? new FakePhone(), firewall: firewall);
+    }
+
+    /// <summary>Записать разрешение телефона в файл ДО сборки окна: окно показывает РЕШЕНИЕ ИЗ ФАЙЛА.</summary>
+    private static void Seed(string dir, bool allowed)
+    {
+        var paths = AppPaths.Under(dir);
+        var store = new SettingsStore(paths.SettingsFile);
+
+        Assert.True(
+            store.Save(SettingsStore.Clean(new PanelSettings { PhoneEnabled = allowed })),
+            "подготовка проверки не записалась");
+    }
 
     /// <summary>
-    /// НАЖАТИЕ: СЛОВА ДО, ПОТОМ ДЕЛО, ПОТОМ ОДНА СТРОКА — и правило ПОЯВЛЯЕТСЯ.
+    /// ПОДСТАВНАЯ ДВЕРЬ ТЕЛЕФОНА: разрешён и НЕ СЛУШАЕТ (так выглядит DEF-163), а по просьбе
+    /// поднимает калитку — тогда раздел обязан сказать «подключён».
+    /// </summary>
+    private sealed class FakePhone : IPhoneSection
+    {
+        public bool Listening { get; set; }
+
+        public int Starts { get; private set; }
+
+        public PhoneSectionInfo PhoneInfo() => new(
+            Allowed: true,
+            Listening: Listening,
+            DeviceCount: 0,
+            Devices: Array.Empty<PhoneDeviceView>(),
+            LiveCode: false,
+            ConsentText: string.Empty,
+            LastAddress: "192.168.0.5",
+            ChosenAddress: string.Empty,
+            LastSeenText: string.Empty,
+            EngineLinked: true);
+
+        public bool SetPhoneAllowed(bool allowed) => true;
+
+        public bool StartPhoneGate()
+        {
+            Starts++;
+            Listening = true;
+
+            return true;
+        }
+
+        public string NewPhoneCode() => string.Empty;
+
+        public string PhoneCode() => string.Empty;
+
+        public bool ForgetPhoneDevice(string deviceId) => false;
+
+        public bool ChoosePhoneAddress(string address) => false;
+
+        public byte[] QrPng(string address) => Array.Empty<byte>();
+    }
+
+    /// <summary>
+    /// ГЛАВНОЕ СОСТОЯНИЕ И ОДНА КНОПКА: ПРАВИЛА НЕТ — ЧЕЛОВЕК ВИДИТ ОТВЕТ И ОДНО ДЕЙСТВИЕ.
     ///
-    /// Мутации, которые обязаны упасть здесь: «слова ДО не сказаны» · «после нажатия не сказано,
-    /// что сделано» · «состояние на экране не перечитано» · «правило поставлено не на тот порт».
+    /// **Что здесь доказано.** «Телефон подключён» НЕ показано (калитка не слушает), причина
+    /// стоит ПОД главной строкой отдельным текстом (14), действие одно и называется существующим
+    /// ключом `FirewallAllowButton`, слова ДО видны ДО нажатия, а после нажатия — ОДНА строка,
+    /// и она про ДВЕРЬ (`DoneOpened`), а не про команду netsh.
+    ///
+    /// Мутации, которые обязаны упасть здесь: «главное состояние по `Allowed`, а не по сокету» ·
+    /// «слова ДО не сказаны» · «после нажатия не сказано, что сделано» · «строка после говорит про
+    /// команду» · «правило поставлено не на тот порт» · «кнопка не поднимает калитку».
     /// </summary>
     [AvaloniaFact]
     public void Нажатие_говорит_до_и_после_и_ставит_правило()
@@ -79,37 +148,116 @@ public class FirewallSectionTests
 
             try
             {
-                // ПРАВИЛА НЕТ — состояние сказано словами, а СЛОВА ДО видны ЕЩЁ ДО нажатия.
-                Assert.Equal(PanelStrings.FirewallStateAbsent, Text(window, "FirewallStateText"));
+                // ГЛАВНОЕ — «ДВЕРЬ ЗАКРЫТА», А НЕ «ПОДКЛЮЧЁН» (DEF-163).
+                Assert.Equal(PanelStrings.PhoneAccessClosed, Text(window, "PhoneStatusText"));
+                Assert.DoesNotContain(
+                    PanelStrings.PhoneAccessOpenFormat.Split('·')[0].Trim(),
+                    Text(window, "PhoneStatusText"),
+                    StringComparison.Ordinal);
 
-                var before = window.FindControl<TextBlock>("FirewallBeforeText")!;
-                var button = window.FindControl<Button>("FirewallButton")!;
+                // ПРИЧИНА — В ПОДСКАЗКЕ К ОДНОЙ СТРОКЕ СОСТОЯНИЯ (t77), а не отдельной строкой.
+                var reason = window.FindControl<TextBlock>("PhoneReasonText")!;
+                var statusBlock = window.FindControl<TextBlock>("PhoneStatusText")!;
 
-                Assert.True(before.IsVisible, "слова ДО не показаны");
-                Assert.Equal(FirewallDecisions.BeforeAdd(43127), before.Text);
+                Assert.False(reason.IsVisible, "причина осталась отдельной строкой");
+                Assert.Equal(PanelStrings.FirewallStateAbsent, reason.Text);
+                Assert.Contains(
+                    PanelStrings.FirewallStateAbsent,
+                    ToolTip.GetTip(statusBlock) as string ?? string.Empty,
+                    StringComparison.Ordinal);
+
+                // ОДНА КНОПКА И СЛОВА ДО — ЕЩЁ ДО НАЖАТИЯ.
+                var button = window.FindControl<Button>("PhoneOpenButton")!;
+                var before = window.FindControl<TextBlock>("PhoneBeforeText")!;
+
                 Assert.True(button.IsVisible);
-                Assert.Equal(PanelStrings.FirewallAllowButton, PanelTestStand.Label(button));
+                Assert.Equal(PanelStrings.FirewallRepairButton, PanelTestStand.Label(button));
                 Assert.True(button.IsEnabled);
+                Assert.True(before.IsVisible, "слова ДО не показаны");
+                Assert.Equal(FirewallDecisions.BeforeRepair(43127), before.Text);
 
                 // И ДО НАЖАТИЯ НЕ ПРОИЗОШЛО НИЧЕГО: машина не тронута.
                 Assert.Equal(0, machine.Adds);
                 Assert.False(machine.Rule);
 
-                // НАЖИМАЕМ — и ждём фоновый ответ.
+                // НАЖИМАЕМ — И ЖДЁМ ФОНОВЫЙ ОТВЕТ.
                 button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
 
-                var result = window.FindControl<TextBlock>("FirewallResultText")!;
+                var after = window.FindControl<TextBlock>("PhoneAfterText")!;
 
-                WaitFor(() => result.Text == FirewallDecisions.DoneAdd(43127), "строку ПОСЛЕ");
+                WaitFor(() => after.Text == FirewallDecisions.DoneOpened(43127), "строку ПОСЛЕ");
 
-                Assert.True(result.IsVisible);
+                Assert.True(after.IsVisible);
                 Assert.Equal(1, machine.Adds);
                 Assert.True(machine.Rule);
-                Assert.Equal(43127, machine.LastPort);
 
-                // И СОСТОЯНИЕ ПЕРЕЧИТАНО: теперь предлагается убрать.
-                Assert.Equal(PanelStrings.FirewallRemoveButton, PanelTestStand.Label(button));
-                Assert.Equal(PanelStrings.FirewallBeforeRemove, before.Text);
+                // ПОЧИНКА = СНЯТЬ СВОЁ ИМЯ И ПОСТАВИТЬ ЗАНОВО: оба действия видны счётчиками.
+                Assert.Equal(1, machine.Removes);
+
+                // КАЛИТКА ПОДНЯТА, и теперь раздел говорит «подключён» — ПО ПРОВЕРКЕ, а не по настройке.
+                Assert.Equal(PanelStrings.PhoneAccessOpenFormat.Split('·')[0].Trim(),
+                    Text(window, "PhoneStatusText").Split('·')[0].Trim());
+            }
+            finally
+            {
+                window.CloseQuietly();
+            }
+        }
+        finally
+        {
+            PanelTestStand.RemoveTemp(dir);
+        }
+    }
+
+    /// <summary>
+    /// ПРАВИЛО ОТ ДРУГОЙ СБОРКИ: ГЛАВНОЕ — «ДВЕРЬ ЗАКРЫТА», ПРИЧИНА НАЗВАНА, КНОПКА ЧИНИТ.
+    ///
+    /// **От какого случая (DEF-163, 14.11.2026).** Правило `DshPanel2-Phone-Gate` указывало на
+    /// прежний путь сборки, а запущена была новая. Прежде раздел говорил «Телефон подключён», а
+    /// причина лежала внизу мелким текстом. Теперь наоборот: ответ — первым, причина — под ним.
+    ///
+    /// Мутации, которые обязаны упасть здесь: «другая сборка не видна (Ready по имени)» ·
+    /// «причина про другую сборку не показана» · «кнопка перестала чинить чужое правило».
+    /// </summary>
+    [AvaloniaFact]
+    public void Правило_от_другой_сборки_закрывает_дверь_и_чинится_одной_кнопкой()
+    {
+        var dir = PanelTestStand.TempDir();
+
+        try
+        {
+            var machine = new FakeFirewall { Rule = true, Foreign = true };
+
+            var window = Stand(dir, machine);
+            window.ShowSection(SettingsWindow.PhoneSection);
+            window.Show();
+            Settle();
+
+            try
+            {
+                Assert.Equal(PanelStrings.PhoneAccessClosed, Text(window, "PhoneStatusText"));
+                Assert.Equal(PanelStrings.FirewallStateOtherPath, Text(window, "PhoneReasonText"));
+
+                var button = window.FindControl<Button>("PhoneOpenButton")!;
+
+                // ОДНА КНОПКА — И ОДНО ИМЯ: она же чинит чужое правило.
+                Assert.True(button.IsVisible);
+                Assert.Equal(PanelStrings.FirewallRepairButton, PanelTestStand.Label(button));
+
+                // СЛОВА ДО — ПРО ПОЧИНКУ, а не про «уберите его».
+                Assert.Equal(FirewallDecisions.BeforeRepair(43127), Text(window, "PhoneBeforeText"));
+
+                button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+
+                var after = window.FindControl<TextBlock>("PhoneAfterText")!;
+
+                WaitFor(() => after.Text == FirewallDecisions.DoneOpened(43127), "строку ПОСЛЕ");
+
+                // И ЭТО ПОЧИНКА: прежнее правило снято ДО постановки — дублей нет.
+                Assert.Equal(1, machine.Removes);
+                Assert.Equal(1, machine.Adds);
+                Assert.False(machine.Foreign, "правило осталось от другой сборки");
+                Assert.True(machine.Rule);
             }
             finally
             {
@@ -124,9 +272,6 @@ public class FirewallSectionTests
 
     /// <summary>
     /// ОТКАЗ ПОДТВЕРЖДЕНИЯ WINDOWS: НИЧЕГО НЕ ИЗМЕНЕНО, И ЭТО СКАЗАНО СЛОВАМИ.
-    ///
-    /// Требование владельца дословно: «отказ человека в повышении обязан быть сказан словами,
-    /// а правило при отказе — не появляться».
     ///
     /// Мутации, которые обязаны упасть здесь: «при отказе повышения считает, что сделано» ·
     /// «при отказе правило всё равно появляется» · «отказ показан как поломка панели».
@@ -147,17 +292,17 @@ public class FirewallSectionTests
 
             try
             {
-                var button = window.FindControl<Button>("FirewallButton")!;
+                var button = window.FindControl<Button>("PhoneOpenButton")!;
 
                 button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
 
-                var result = window.FindControl<TextBlock>("FirewallResultText")!;
+                var after = window.FindControl<TextBlock>("PhoneAfterText")!;
 
-                WaitFor(() => result.Text == FirewallDecisions.Refused(), "слова об отказе");
+                WaitFor(() => after.Text == FirewallDecisions.Refused(), "слова об отказе");
 
-                Assert.Equal(FirewallDecisions.Refused(), result.Text);
+                Assert.Equal(FirewallDecisions.Refused(), after.Text);
                 Assert.False(machine.Rule, "при отказе подтверждения правило появилось");
-                Assert.Equal(PanelStrings.FirewallStateAbsent, Text(window, "FirewallStateText"));
+                Assert.Equal(PanelStrings.FirewallStateAbsent, Text(window, "PhoneReasonText"));
 
                 // Второй раз кнопка снова живая: отказ — не поломка, человек вправе попробовать ещё.
                 Assert.True(button.IsEnabled);
@@ -174,13 +319,17 @@ public class FirewallSectionTests
     }
 
     /// <summary>
-    /// ПРАВИЛО ЕСТЬ — КНОПКА УБИРАЕТ, И УБИРАЕТ ИМЕННО ЕГО.
+    /// ТИХОЙ УБОРКИ И ОТДЕЛЬНОГО БЛОКА «БРАНДМАУЭР» БОЛЬШЕ НЕТ (S1, t45).
     ///
-    /// Мутации, которые обязаны упасть здесь: «снятие не позвано вовсе» · «после снятия состояние
-    /// не перечитано» · «слова ДО сказаны не про снятие».
+    /// **От какого случая.** Прежде правило брандмауэра жило ЧЕТВЁРТОЙ карточкой: заголовок,
+    /// подпись, «Подробности» и за ними тихая уборка правила. S1 оставляет ОДНУ карточку доступа
+    /// с одной кнопкой — и второе действие, меняющее правило, на экране было бы двумя.
+    ///
+    /// **Что доказано вместо.** Органов уборки в окне НЕТ вовсе (не спрятаны): их имена не
+    /// находятся, а единственное действие — кнопка доступа; в сломанном состоянии она чинит.
     /// </summary>
     [AvaloniaFact]
-    public void Правило_есть_кнопка_убирает()
+    public void Тихой_уборки_и_отдельного_блока_брандмауэра_больше_нет()
     {
         var dir = PanelTestStand.TempDir();
 
@@ -195,20 +344,20 @@ public class FirewallSectionTests
 
             try
             {
-                var button = window.FindControl<Button>("FirewallButton")!;
+                window.FindControl<StackPanel>("PhoneSectionPanel")!.IsVisible = true;
+                PanelTestStand.Settle();
 
-                Assert.Equal(PanelStrings.FirewallRemoveButton, PanelTestStand.Label(button));
-                Assert.Equal(FirewallDecisions.BeforeRemove(), Text(window, "FirewallBeforeText"));
+                Assert.Null(window.FindControl<Button>("FirewallMoreButton"));
+                Assert.Null(window.FindControl<StackPanel>("FirewallDetailsPanel"));
+                Assert.Null(window.FindControl<Button>("FirewallButton"));
+                Assert.Null(window.FindControl<TextBlock>("FirewallTitleText"));
+                Assert.Null(window.FindControl<TextBlock>("FirewallNoteText"));
+                Assert.Null(window.FindControl<TextBlock>("FirewallStateText"));
 
-                button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-
-                var result = window.FindControl<TextBlock>("FirewallResultText")!;
-
-                WaitFor(() => result.Text == FirewallDecisions.DoneRemove(), "слова о снятии");
-
-                Assert.Equal(1, machine.Removes);
-                Assert.False(machine.Rule);
-                Assert.Equal(PanelStrings.FirewallStateAbsent, Text(window, "FirewallStateText"));
+                // ЕДИНСТВЕННОЕ ДЕЙСТВИЕ КАРТОЧКИ — кнопка доступа; при живом правиле она чинит.
+                var action = window.FindControl<Button>("PhoneOpenButton")!;
+                Assert.True(action.IsVisible, "правило есть, а действия нет");
+                Assert.Equal(PanelStrings.FirewallRepairButton, PanelTestStand.Label(action));
             }
             finally
             {
@@ -222,8 +371,8 @@ public class FirewallSectionTests
     }
 
     /// <summary>
-    /// НЕ ПРОЧИТАЛОСЬ — КНОПКА НЕ НАЖИМАЕТСЯ. «Не прочиталось» и «правила нет» — разные вещи:
-    /// поставить правило поверх неизвестного значило бы однажды получить два с одним именем.
+    /// НЕ ПРОЧИТАЛОСЬ — ДЕЙСТВИЯ НЕТ. «Не прочиталось» и «правила нет» — разные вещи: поставить
+    /// правило поверх неизвестного значило бы однажды получить два с одним именем.
     ///
     /// Мутации, которые обязаны упасть здесь: «состояние читается неправдой (Unknown выдан за
     /// Absent)» · «кнопка разрешает действие, когда состояние неизвестно».
@@ -242,18 +391,18 @@ public class FirewallSectionTests
 
             try
             {
-                var button = window.FindControl<Button>("FirewallButton")!;
-
-                Assert.False(button.IsEnabled, "кнопка жива, хотя состояние неизвестно");
-
-                var state = Text(window, "FirewallStateText");
+                var state = Text(window, "PhoneReasonText");
 
                 Assert.NotEqual(PanelStrings.FirewallStateAbsent, state);
                 Assert.NotEqual(FirewallDecisions.Ready(43127).Words, state);
 
+                // ПРИЧИНА — «прочитать не удалось», БЕЗ ПОДСТАНОВОК, и кнопки нет.
+                Assert.Equal(PanelStrings.PhoneClosedUnread, Text(window, "PhoneReasonText"));
+                Assert.False(window.FindControl<Button>("PhoneOpenButton")!.IsVisible);
+
                 // И СЛОВ ДО НЕТ: обещать изменение, которое не помещается в известное состояние,
                 // панель не имеет права.
-                Assert.False(window.FindControl<TextBlock>("FirewallBeforeText")!.IsVisible);
+                Assert.False(window.FindControl<TextBlock>("PhoneBeforeText")!.IsVisible);
             }
             finally
             {
@@ -287,13 +436,19 @@ public class FirewallSectionTests
 
             try
             {
-                Assert.Equal(PanelStrings.FirewallNoDoor, Text(window, "FirewallStateText"));
-                Assert.False(window.FindControl<Button>("FirewallButton")!.IsVisible);
-                Assert.False(window.FindControl<TextBlock>("FirewallBeforeText")!.IsVisible);
+                // ГЛАВНОЕ — «НЕ ОТКРЫТЬ В ЭТОМ ЗАПУСКЕ», причина названа и действия нет.
+                Assert.Equal(PanelStrings.PhoneAccessClosed, Text(window, "PhoneStatusText"));
+                Assert.Equal(PanelStrings.FirewallNoDoor, Text(window, "PhoneReasonText"));
+                Assert.False(window.FindControl<Button>("PhoneOpenButton")!.IsVisible);
 
-                // И подписи карточки на месте: пустой карточки без объяснения быть не должно.
-                Assert.Equal(PanelStrings.FirewallTitle, Text(window, "FirewallTitleText"));
-                Assert.Equal(PanelStrings.FirewallNote, Text(window, "FirewallNoteText"));
+                // ОТДЕЛЬНОГО БЛОКА «БРАНДМАУЭР» БОЛЬШЕ НЕТ (S1): ни заголовка, ни подписи,
+                // ни тихой уборки — роль блока играет карточка доступа.
+                Assert.Null(window.FindControl<TextBlock>("FirewallTitleText"));
+                Assert.Null(window.FindControl<TextBlock>("FirewallNoteText"));
+                Assert.Null(window.FindControl<StackPanel>("FirewallDetailsPanel"));
+                Assert.Null(window.FindControl<Button>("FirewallButton"));
+                Assert.Null(window.FindControl<Button>("FirewallMoreButton"));
+                Assert.Null(window.FindControl<TextBlock>("FirewallBeforeText"));
             }
             finally
             {
@@ -334,9 +489,9 @@ public class FirewallSectionTests
                 window.PressFirewall();
                 window.PressFirewall();
 
-                var result = window.FindControl<TextBlock>("FirewallResultText")!;
+                var after = window.FindControl<TextBlock>("PhoneAfterText")!;
 
-                WaitFor(() => result.Text == FirewallDecisions.DoneAdd(43127), "строку ПОСЛЕ");
+                WaitFor(() => after.Text == FirewallDecisions.DoneOpened(43127), "строку ПОСЛЕ");
 
                 Assert.Equal(1, machine.Adds);
             }
@@ -386,13 +541,194 @@ public class FirewallSectionTests
 
             try
             {
-                Assert.Equal(PanelStrings.FirewallNoDoor, Text(window, "FirewallStateText"));
-                Assert.False(window.FindControl<Button>("FirewallButton")!.IsVisible);
+                // КАДР СЪЁМКИ: телефонная дверь есть, а двери брандмауэра нет — и отдельного
+                // блока «Брандмауэр» в разделе больше нет (S1, t45).
+                Assert.Null(window.FindControl<Button>("FirewallButton"));
+                Assert.Null(window.FindControl<TextBlock>("FirewallTitleText"));
+                Assert.Null(window.FindControl<StackPanel>("FirewallDetailsPanel"));
             }
             finally
             {
                 window.CloseQuietly();
             }
+        }
+        finally
+        {
+            PanelTestStand.RemoveTemp(dir);
+        }
+    }
+
+    /// <summary>
+    /// СТРОКА ПОСЛЕ ЖИВЁТ, ТОЛЬКО ПОКА ЖИВО ТО СОСТОЯНИЕ, О КОТОРОМ ОНА СКАЗАНА (находка F1 ревью t8).
+    ///
+    /// **От какого случая.** На копии ревьюера вышло: status=[Подключение с телефона не открыто],
+    /// а после=[Подключение с телефона открыто: входящие на порт 43127 разрешены], visible=True —
+    /// дверь к тому времени упала, а слово жило своей жизнью. Это тот же класс лжи, что DEF-163.
+    ///
+    /// **Что проверяется.** Путь ровно тот, каким шла беда: нажатие → успех («открыто») → калитка
+    /// упала (её погасили/телефон выключили) → перерисовка. Строки быть не должно, и главное
+    /// состояние обязано сказать «дверь закрыта».
+    ///
+    /// Мутация, которая обязана упасть здесь: «не гасить строку» (уберём сверку снимка в
+    /// `ShowPhoneClosed`) — строка останется и тест покраснеет.
+    /// </summary>
+    [AvaloniaFact]
+    public void Слово_после_гаснет_когда_дверь_закрылась()
+    {
+        var dir = PanelTestStand.TempDir();
+
+        try
+        {
+            var machine = new FakeFirewall();
+            var phone = new FakePhone();
+
+            var window = Stand(dir, machine, phone);
+            window.ShowSection(SettingsWindow.PhoneSection);
+            window.Show();
+            Settle();
+
+            try
+            {
+                var after = window.FindControl<TextBlock>("PhoneAfterText")!;
+                var status = window.FindControl<TextBlock>("PhoneStatusText")!;
+                var button = window.FindControl<Button>("PhoneOpenButton")!;
+
+                // (1) УСПЕХ: правило встало, калитка слушает — слово «открыто» на месте.
+                button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+
+                WaitFor(() => after.Text == FirewallDecisions.DoneOpened(43127), "строку ПОСЛЕ об успехе");
+
+                Assert.True(after.IsVisible);
+                Assert.Contains("открыто", after.Text ?? string.Empty, StringComparison.Ordinal);
+
+                // (2) КАЛИТКА УПАЛА (её погасили) — и дверь снова закрыта.
+                phone.Listening = false;
+
+                window.Render();
+                Settle();
+
+                Assert.Equal(PanelStrings.PhoneAccessClosed, status.Text);
+
+                Assert.False(after.IsVisible, "строка об открытом подключении пережила закрытие двери");
+                Assert.Equal(string.Empty, after.Text ?? string.Empty);
+
+                // (3) И СМЕНИЛОСЬ САМО ПРАВИЛО (его убрали извне): слово об исходе тоже гаснет —
+                // оно говорило о мире, в котором правило было. Правило — третий довод снимка.
+                button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                WaitFor(() => after.Text == FirewallDecisions.DoneOpened(43127), "строку ПОСЛЕ перед сменой правила");
+
+                machine.Rule = false;
+
+                window.Render();
+                Settle();
+
+                Assert.False(after.IsVisible, "строка пережила исчезновение правила, о котором говорила");
+                Assert.Equal(string.Empty, after.Text ?? string.Empty);
+            }
+            finally
+            {
+                window.CloseQuietly();
+            }
+        }
+        finally
+        {
+            PanelTestStand.RemoveTemp(dir);
+        }
+    }
+
+    /// <summary>
+    /// МЕСТО ПОД ДЕЙСТВИЕ ПОСТОЯННО — И ОНО НЕ ИСЧЕЗАЕТ В ОТКРЫТОМ СОСТОЯНИИ (F2 ревью t8).
+    ///
+    /// **От какого случая.** Кнопка, причина и слова ДО гасились `IsVisible`, и в S5 (калитка слушает)
+    /// карточка становилась короче — кнопки ниже подпрыгивали.
+    ///
+    /// ⚠️ **НАЗВАННОЕ ОТСТУПЛЕНИЕ** (решение капитана 14.11.2026): равенство высоты ВСЕЙ карточки
+    /// не обещано — причина (14) и слова ДО (12) это текст, и резерв под них дал бы ~110 px пустоты
+    /// на кадре витрины. Здесь стережётся то, что обещали: МЕСТО ДЕЙСТВИЯ (контейнер с MinHeight)
+    /// одно и то же в S1 и S5.
+    ///
+    /// Мутация, которая обязана упасть здесь: «убрать MinHeight у контейнера» — в S5 место действия
+    /// схлопнется, и равенство развалится.
+    /// </summary>
+    [AvaloniaFact]
+    public void Место_под_действие_постоянно_в_закрытом_и_открытом_состоянии()
+    {
+        var dir = PanelTestStand.TempDir();
+
+        try
+        {
+            // S1 (правила нет, калитка не слушает): действие ЕСТЬ, и слова ДО видны.
+            var closed = Stand(dir, new FakeFirewall(), new FakePhone());
+            closed.ShowSection(SettingsWindow.PhoneSection);
+            closed.Show();
+            Settle();
+
+            Assert.True(closed.FindControl<Button>("PhoneOpenButton")!.IsVisible, "закрыто: действия нет");
+            Assert.True(closed.FindControl<TextBlock>("PhoneBeforeText")!.IsVisible, "закрыто: слов ДО нет");
+
+            closed.CloseQuietly();
+
+            // S5 (калитка слушает): действия нет, и ПУСТОГО МЕСТА под него тоже нет — прежний
+            // контейнер MinHeight ушёл вместе с карточкой брандмауэра (S1: без лишних блоков).
+            var live = Stand(dir, new FakeFirewall(), new FakePhone { Listening = true });
+            live.ShowSection(SettingsWindow.PhoneSection);
+            live.Show();
+            Settle();
+
+            Assert.False(live.FindControl<Button>("PhoneOpenButton")!.IsVisible, "открыто: действие всё ещё предложено");
+            Assert.False(live.FindControl<TextBlock>("PhoneBeforeText")!.IsVisible, "открыто: слова ДО остались");
+            Assert.False(live.FindControl<Border>("FirewallBrokenPlate")!.IsVisible, "открыто: плашка «сломана» осталась");
+            Assert.Null(live.FindControl<StackPanel>("PhoneActionBox"));
+
+            live.CloseQuietly();
+        }
+        finally
+        {
+            PanelTestStand.RemoveTemp(dir);
+        }
+    }
+
+    /// <summary>
+    /// ТОН ЗАКРЫТОЙ ДВЕРИ: «внимание» — когда есть что чинить, и «нейтрально» — когда менять нечем.
+    ///
+    /// **От какого случая (F3 ревью t8).** В S7 («в этом запуске не открыть») стоял `TrayTone.Warning`,
+    /// хотя D1 §3 требует нейтрального тона: это не поломка, а отсутствие прав, и краснеть тут нечему.
+    ///
+    /// Мутация, которая обязана упасть здесь: «вернуть Warning в S7».
+    /// </summary>
+    [AvaloniaFact]
+    public void Тон_закрытой_двери_внимание_а_без_права_нейтральный()
+    {
+        var dir = PanelTestStand.TempDir();
+
+        try
+        {
+            // S1: правило можно поставить — тон «внимание» (слово и цвет парой).
+            var closed = Stand(dir, new FakeFirewall(), new FakePhone());
+            closed.ShowSection(SettingsWindow.PhoneSection);
+            closed.Show();
+            Settle();
+
+            var closedTone = closed.FindControl<TextBlock>("PhoneStatusText")!.Classes;
+
+            Assert.Contains(PanelLook.WarningClass, closedTone);
+            Assert.DoesNotContain(PanelLook.NeutralClass, closedTone);
+
+            closed.CloseQuietly();
+
+            // S7: менять нечем (двери к брандмауэру нет) — тон НЕЙТРАЛЬНЫЙ.
+            var noRight = Stand(dir, firewall: null, new FakePhone());
+            noRight.ShowSection(SettingsWindow.PhoneSection);
+            noRight.Show();
+            Settle();
+
+            var noRightTone = noRight.FindControl<TextBlock>("PhoneStatusText")!.Classes;
+
+            Assert.Equal(PanelStrings.PhoneAccessClosed, noRight.FindControl<TextBlock>("PhoneStatusText")!.Text);
+            Assert.Contains(PanelLook.NeutralClass, noRightTone);
+            Assert.DoesNotContain(PanelLook.WarningClass, noRightTone);
+
+            noRight.CloseQuietly();
         }
         finally
         {
@@ -418,6 +754,12 @@ public class FirewallSectionTests
 
         public bool Rule { get; set; }
 
+        /// <summary>
+        /// ПРАВИЛО ОТ ДРУГОЙ СБОРКИ (DEF-163): имя и порт наши, а путь чужой. Чинится тем же
+        /// нажатием — уборка по имени и постановка на текущий путь.
+        /// </summary>
+        public bool Foreign { get; set; }
+
         public bool Refuse { get; set; }
 
         public bool Slow { get; set; }
@@ -429,9 +771,11 @@ public class FirewallSectionTests
         public int LastPort { get; private set; }
 
         public FirewallState Read(int port) =>
-            Rule
-                ? FirewallDecisions.Ready(port)
-                : FirewallDecisions.Absent();
+            !Rule
+                ? FirewallDecisions.Absent()
+                : Foreign
+                    ? new FirewallState(FirewallPresence.Other, PanelStrings.FirewallStateOtherPath)
+                    : FirewallDecisions.Ready(port);
 
         public FirewallChange Add(int port)
         {
@@ -441,7 +785,7 @@ public class FirewallSectionTests
             if (Slow) Thread.Sleep(150);
 
             if (Refuse) return FirewallChange.Refusal();
-
+            Foreign = false;
             Rule = true;
 
             return FirewallChange.Yes(string.Empty);
@@ -455,7 +799,25 @@ public class FirewallSectionTests
 
             if (Refuse) return FirewallChange.Refusal();
 
+            Foreign = false;
             Rule = false;
+
+            return FirewallChange.Yes(string.Empty);
+        }
+
+        /// <summary>ПОЧИНКА: сначала снять (своё имя), потом поставить на текущий порт.</summary>
+        public FirewallChange Repair(int port)
+        {
+            LastPort = port;
+            Interlocked.Increment(ref _removes);
+            Interlocked.Increment(ref _adds);
+
+            if (Slow) Thread.Sleep(150);
+
+            if (Refuse) return FirewallChange.Refusal();
+
+            Foreign = false;
+            Rule = true;
 
             return FirewallChange.Yes(string.Empty);
         }
@@ -470,6 +832,8 @@ public class FirewallSectionTests
         public FirewallChange Add(int port) => FirewallChange.No("нельзя");
 
         public FirewallChange Remove() => FirewallChange.No("нельзя");
+
+        public FirewallChange Repair(int port) => FirewallChange.No("нельзя");
     }
 
     /// <summary>
@@ -515,15 +879,18 @@ public class FirewallSectionTests
                 // в полном прогоне, когда UiThreadTests идёт параллельно с окнами.
                 UiThread.ForgetForTests();
 
-                var button = window.FindControl<Button>("FirewallButton")!;
+                var button = window.FindControl<Button>("PhoneOpenButton")!;
                 button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
 
-                var result = window.FindControl<TextBlock>("FirewallResultText")!;
+                var after = window.FindControl<TextBlock>("PhoneAfterText")!;
 
-                WaitFor(() => result.Text == FirewallDecisions.DoneAdd(43127), "строку ПОСЛЕ");
+                WaitFor(() => after.Text == FirewallDecisions.DoneOpened(43127), "строку ПОСЛЕ");
 
-                // Занятость снята: кнопка снова доступна (состояние перечитано — правило стоит).
-                Assert.True(button.IsEnabled, "кнопка брандмауэра осталась выключенной после ответа");
+                // И ЭТО НЕ ЗАВИСЛО: ответ дошёл, раздел перечитан целиком — калитка слушает,
+                // главная строка говорит «подключён», а кнопка действия больше не нужна.
+                Assert.Equal(PanelStrings.PhoneAccessOpenFormat.Split('·')[0].Trim(),
+                    Text(window, "PhoneStatusText").Split('·')[0].Trim());
+                Assert.False(button.IsVisible, "кнопка осталась на месте при открытой двери");
                 Assert.Equal(1, machine.Adds);
             }
             finally

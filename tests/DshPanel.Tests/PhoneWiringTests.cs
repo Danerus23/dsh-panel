@@ -731,19 +731,22 @@ public class PhoneWiringTests
             PanelTestStand.Settle();
 
             var check = window.FindControl<CheckBox>("PhoneAllowedCheck")!;
-            var result = window.FindControl<TextBlock>("FirewallResultText")!;
+            var button = window.FindControl<Button>("PhoneOpenButton")!;
+            var reason = window.FindControl<TextBlock>("PhoneReasonText")!;
 
-            // (1) ПРАВИЛА НЕТ — калитка НЕ встаёт, и человеку сказано, чего не хватает.
+            // (1) ПРАВИЛА НЕТ — калитка НЕ встаёт, и ЧЕЛОВЕКУ СКАЗАНО, ЧЕГО НЕ ХВАТАЕТ.
+            // ⚠️ Слова живут ОДНИМ местом — главным состоянием раздела (DEF-163), а не
+            // четвёртой карточкой: прежде причина была в двух местах сразу.
             check.IsChecked = true;
             PanelTestStand.Settle();
 
             Assert.True(control.Settings.PhoneEnabled, "рубильник не записал согласие");
             Assert.False(gate.Listening, "калитка встала ДО правила брандмауэра");
-            Assert.True(result.IsVisible, "о нехватке правила молчат");
-            Assert.Equal(PanelStrings.PhoneGateBlockedByFirewall, result.Text);
-
+            Assert.Equal(PanelStrings.PhoneAccessClosed, window.FindControl<TextBlock>("PhoneStatusText")!.Text);
+            Assert.Equal(PanelStrings.FirewallStateAbsent, reason.Text);
+            Assert.True(button.IsVisible, "о нехватке правила молчат");
             // (2) ЧЕЛОВЕК СТАВИТ ПРАВИЛО — и калитка встаёт САМА, без второго щелчка рубильника.
-            window.PressFirewall();
+            button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
 
             WaitFor(() => gate.Listening, "калитку после добавления правила");
 
@@ -831,9 +834,14 @@ public class PhoneWiringTests
             PanelTestStand.Settle();
 
             Assert.False(gate.Listening, "калитка встала на непрочитанном правиле");
+
+            // И ПРИЧИНА НАЗВАНА ГЛАВНЫМ СОСТОЯНИЕМ: «прочитать не удалось» — это не «правила нет».
             Assert.Equal(
-                PanelStrings.PhoneGateBlockedByFirewall,
-                window.FindControl<TextBlock>("FirewallResultText")!.Text);
+                PanelStrings.PhoneAccessClosed,
+                window.FindControl<TextBlock>("PhoneStatusText")!.Text);
+            Assert.Equal(
+                PanelStrings.PhoneClosedUnread,
+                window.FindControl<TextBlock>("PhoneReasonText")!.Text);
         }
         finally
         {
@@ -888,6 +896,13 @@ public class PhoneWiringTests
         public FirewallChange Remove()
         {
             Rule = false;
+
+            return FirewallChange.Yes(string.Empty);
+        }
+
+        public FirewallChange Repair(int port)
+        {
+            Rule = true;
 
             return FirewallChange.Yes(string.Empty);
         }

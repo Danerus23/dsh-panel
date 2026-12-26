@@ -339,6 +339,29 @@ public sealed class PhoneSelfTestTests
         }
     }
 
+    /// <summary>
+    /// ВЕРСИЯ ДВИЖКА И ЧИСЛО ПРОВЕРОК — В САМОМ РАЗДЕЛЕ, А НЕ ТОЛЬКО В ЖУРНАЛЕ (находки R-1…R-3
+    /// ворот №2).
+    ///
+    /// ⚠️ Почему по исходнику, а не прогоном: живой раздел требует настоящего движка, а сторожатся
+    /// здесь обещания ПРО ТЕКСТ, который читает человек и следующая сессия. Что именно:
+    /// (1) версия берётся из того же источника, что у журнальной строки (`OwnEngine.VersionOf` —
+    /// `package.json` движка), а не литералом; (2) раздел печатает число своих проверок МАШИНОЙ
+    /// (`_checks`), а не числом из контракта; (3) `DSH_PANEL_ENGINE` назван в doc-комментарии.
+    /// Литерал «движок 0.1.5» однажды пережил переустановку и врал — поэтому он сторожится отдельно.
+    /// </summary>
+    [Fact]
+    public void Версия_движка_и_число_проверок_видны_в_живом_разделе()
+    {
+        var source = StringSource("src", "DshPanel", "Server", "PhoneSelfTest.cs");
+
+        Assert.Contains("OwnEngine.VersionOf(engine.BinPath)", source, StringComparison.Ordinal);
+        Assert.Contains("проверок в этом разделе: {_checks - checksAtStart}", source, StringComparison.Ordinal);
+        Assert.Contains("DSH_PANEL_ENGINE", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("у движка 0.1.5", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("движок 0.1.5 не ", source, StringComparison.Ordinal);
+    }
+
     // ---- 6. ключ известен разбору режимов ----------------------------------------------------
 
     /// <summary>

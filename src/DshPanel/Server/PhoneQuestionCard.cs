@@ -582,15 +582,34 @@ public static class PhoneOlder
                         continue;
                     }
 
-                    var json = PhoneLiveFrames.Normalize(wire);
+                    // DEF-279 follow-up: событие даёт ВСЕ записи белого списка, а не первую — иначе
+                    // размышление шага с текстом не доезжало до догона (в живом потоке и снимке оно есть).
+                    // Берём их ТЕМ ЖЕ переводом, что и живой поток (`PhoneLiveFrames.TranslateAll`):
+                    // белый список, маска `PhoneMasks.Mask` и предел `MaxReasoning` — одно место, новых дверей нет.
+                    var frames = PhoneLiveFrames.TranslateAll(
+                        "{\"type\":\"event\",\"event\":" + wire.GetRawText() + "}");
+                    var added = 0;
 
-                    if (json is null)
+                    foreach (var frame in frames)
+                    {
+                        if (frame.Kind != PhoneLiveKind.Record || frame.Json.Length == 0) continue;
+
+                        // Кадр `event` несёт запись в обёртке транспорта: {"record":{…}}.
+                        using var parsed = JsonDocument.Parse(frame.Json);
+
+                        if (parsed.RootElement.TryGetProperty("record", out var recordJson)
+                            && recordJson.ValueKind == JsonValueKind.Object)
+                        {
+                            records.Add(recordJson.GetRawText());
+                            added++;
+                        }
+                    }
+
+                    if (added == 0)
                     {
                         dropped++;
                         continue;
                     }
-
-                    records.Add(json);
                 }
             }
 

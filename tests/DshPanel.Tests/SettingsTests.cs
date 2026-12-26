@@ -27,7 +27,7 @@ namespace DshPanel.Tests;
 public class SettingsTests
 {
     /// <summary>Настройки в памяти: настоящий контроллер без файла и без применения темы к приложению.</summary>
-    private sealed class FakeSettings : ISettingsControl
+    internal sealed class FakeSettings : ISettingsControl
     {
         public FakeSettings(PanelSettings? settings = null, bool writable = true)
         {
@@ -511,26 +511,19 @@ public class SettingsTests
         // и без умений она одна — «Что найдено на этой машине». Прежней одной строки текста нет.
         Assert.NotEmpty(environment!.Children);
 
-        // Умений у подставных настроек нет — значит карточка ровно одна, и это проверяемое
-        // состояние, а не недоделка: таблицу умений приносит та же дверь отчёта.
-        Assert.Single(environment.Children);
+        // Умений у подставных настроек нет — значит в отчёте ТОЛЬКО строки находок (t41):
+        // имя и пояснение группы живут теперь в заголовке карточки «Что найдено».
+        Assert.NotEmpty(environment.Children);
+        Assert.All(
+            environment.Children.OfType<Border>(),
+            row => Assert.Contains("envRow", row.Classes));
 
-        var card = Assert.IsType<Border>(environment.Children[0]);
-        Assert.Contains("card", card.Classes);
-
-        var title = card.Child is StackPanel stack
-            ? stack.Children.OfType<TextBlock>().FirstOrDefault()?.Text ?? string.Empty
-            : string.Empty;
-
-        Assert.Equal(PanelStrings.EnvFoundTitle, title);
-
-        // И ПОЯСНЕНИЕ ПОД ЗАГОЛОВКОМ — ОДНОЙ СТРОКОЙ, как у GOV.UK summary list: имя блока, под ним
-        // одна короткая строка, а не абзац (прежний подзаголовок раздела убран — решение владельца).
-        var subtitle = card.Child is StackPanel lines
-            ? lines.Children.OfType<TextBlock>().Skip(1).FirstOrDefault()?.Text ?? string.Empty
-            : string.Empty;
-
-        Assert.Equal(PanelStrings.EnvFoundSubtitle, subtitle);
+        Assert.Equal(
+            PanelStrings.EnvFoundTitle,
+            window.FindControl<TextBlock>("ServerFoundTitleText")!.Text);
+        Assert.Equal(
+            PanelStrings.EnvFoundSubtitle,
+            window.FindControl<TextBlock>("ServerFoundSubtitleText")!.Text);
 
         Assert.True(suggest!.IsVisible, "найденная рабочая папка обязана быть видна как предложение");
     }
@@ -1863,6 +1856,44 @@ public sealed class EnvironmentToolTests
         finally
         {
             TempRoots.Remove(root);
+        }
+    }
+    /// <summary>РЕЖИМ ОБЪЁМА — НАСТРОЙКА «КОПИЙ» (t82), а не окно копий.</summary>
+    [AvaloniaFact]
+    public void Режим_объёма_сохраняется_в_настройках_копий()
+    {
+        var fake = new SettingsTests.FakeSettings();
+        var window = new SettingsWindow();
+
+        window.Attach(fake, null);
+        window.Show();
+        window.ShowSection(SettingsWindow.BackupSection);
+        PanelTestStand.Settle();
+
+        try
+        {
+            var scope = window.FindControl<ComboBox>("BackupScopeBox")!;
+            var extra = window.FindControl<TextBox>("BackupScopeExtraBox")!;
+
+            Assert.Equal(3, scope.ItemCount);
+            Assert.False(extra.IsVisible, "лишние имена видны не в своём режиме");
+
+            scope.SelectedIndex = 2;
+            PanelTestStand.Settle();
+            Assert.True(extra.IsVisible, "свой фильтр не показал поле имён");
+
+            extra.Text = "vendor\ntarget";
+            window.FindControl<Button>("SaveButton")!.RaiseEvent(
+                new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            PanelTestStand.Settle();
+
+            Assert.NotNull(fake.SavedSettings);
+            Assert.Equal("custom", fake.SavedSettings!.BackupScope);
+            Assert.Equal(new[] { "vendor", "target" }, fake.SavedSettings.BackupExtraExclusions);
+        }
+        finally
+        {
+            window.CloseQuietly();
         }
     }
 }

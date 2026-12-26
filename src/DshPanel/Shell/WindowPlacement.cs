@@ -33,10 +33,14 @@ namespace DshPanel.Shell;
 /// </summary>
 public static class WindowPlacement
 {
-    /// <summary>Умолчание размера — то же, что стоит в разметке окна (860x720).</summary>
-    public const int DefaultWidth = 640;
+    /// <summary>
+    /// Умолчание размера — то же, что стоит в разметке окна: клиентские 600×764 утверждённого
+    /// макета T3 (ширина макета и высота под содержимое: вердикт, три плитки, плитка Пиков
+    /// и полоса дверей). Совпадение с разметкой сторожит `MainWindowLayoutTests`.
+    /// </summary>
+    public const int DefaultWidth = 600;
 
-    public const int DefaultHeight = 640;
+    public const int DefaultHeight = 764;
 
     /// <summary>
     /// Наименьший разумный размер окна — тот же, что <c>MinWidth</c>/<c>MinHeight</c> разметки:

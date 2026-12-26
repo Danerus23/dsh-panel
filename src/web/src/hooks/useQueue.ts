@@ -10,32 +10,57 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiFailure, loadQueue } from "../api";
-import { parseQueue, parseQueueFrame, withoutItem, type QueueView } from "../model/queue";
+import {
+  parseQueue,
+  parseQueueFrame,
+  restoreQueueView,
+  withText,
+  withoutItem,
+  type QueueView,
+} from "../model/queue";
 import { QUEUE_BUSY_RETRY_MAX_MS, QUEUE_BUSY_RETRY_MS } from "../config";
 import { reloadForLogin } from "./visibility";
 import type { QueueFrame } from "./useLive";
-
+import { getConnectionSnapshot, subscribeConnection } from "../connection/connectionState";
+import { loadQueue as loadQueueSnapshot, saveQueue } from "../model/offlineCache";
 export type QueueApi = {
   view: QueueView;
   /** Перечитать дверью D4 (после `200` D1/D2/D3/D5 и по кнопке «Повторить»). */
   refresh: () => void;
   /** Пункт убран: убрать его сразу, не дожидаясь ответа D4. */
   drop: (itemId: string) => void;
+  /** Текст пункта после правки: меняем ТОЛЬКО текст, дата/время не меняются. */
+  replaceText: (itemId: string, text: string) => void;
 };
 
+/** Снапшот очереди читается ДО сети (DEF-309, часть 2): офлайн показывается последний известный состав. */
+function cachedQueue(sessionId: string | null): QueueView {
+  if (sessionId === null) return { status: "loading" };
+  const cached = loadQueueSnapshot(sessionId);
+  if (cached === null) return { status: "loading" };
+  return restoreQueueView(cached.data) ?? { status: "loading" };
+}
+
 export function useQueue(sessionId: string | null, frame: QueueFrame | null): QueueApi {
-  const [view, setView] = useState<QueueView>({ status: "loading" });
+  const [view, setView] = useState<QueueView>(() => cachedQueue(sessionId));
   const busy = useRef(false);
+  /** Чтение уже начато для текущей сессии — сторож от дубля на гонке PROBING→ONLINE. */
+  const started = useRef(false);
   const retry = useRef<ReturnType<typeof setTimeout> | null>(null);
   const attempts = useRef(0);
 
   const read = useCallback(async () => {
     if (sessionId === null || busy.current) return;
-    busy.current = true;
+    // DEF-309: пока панель не подтверждена ONLINE, дверь D4 не стучится — офлайн НЕ показываем
+    // «Очередь не прочиталась» (её заменит снапшот части 2), а ждём ONLINE и читаем сами.
+    if (getConnectionSnapshot().status !== "ONLINE") return;
+    started.current = true;
     try {
       const body = await loadQueue(sessionId);
       attempts.current = 0;
-      setView(parseQueue(body));
+      const parsed = parseQueue(body);
+      setView(parsed);
+      saveQueue(sessionId, parsed);
     } catch (failure) {
       if (failure instanceof ApiFailure && failure.unauthorized) {
         reloadForLogin();
@@ -56,6 +81,8 @@ export function useQueue(sessionId: string | null, frame: QueueFrame | null): Qu
         }
         return;
       }
+      // Отказ двери при потерянной панели — не «не прочиталась», а тишина до возврата ONLINE.
+      if (getConnectionSnapshot().status !== "ONLINE") return;
       const message = failure instanceof ApiFailure ? failure.message : "";
       setView({ status: "unreadable", message });
     } finally {
@@ -65,13 +92,14 @@ export function useQueue(sessionId: string | null, frame: QueueFrame | null): Qu
 
   // Открыли сессию — одно чтение двери; смена сессии сбрасывает и вид, и тихий повтор.
   useEffect(() => {
-    setView({ status: "loading" });
+    setView(cachedQueue(sessionId));
     attempts.current = 0;
     if (retry.current !== null) {
       clearTimeout(retry.current);
       retry.current = null;
     }
-    void read();
+    started.current = false;
+    if (getConnectionSnapshot().status === "ONLINE") void read();
     return () => {
       if (retry.current !== null) {
         clearTimeout(retry.current);
@@ -87,15 +115,32 @@ export function useQueue(sessionId: string | null, frame: QueueFrame | null): Qu
     if (next === null) return;
     attempts.current = 0;
     setView(next);
+    if (sessionId !== null) saveQueue(sessionId, next);
   }, [frame]);
+  // Пока панели нет (PANEL_LOST/OFFLINE/PROBING), состав остаётся последним известным;
+  // вернулся ONLINE — читаем дверь D4 сами (без кнопки «Повторить»).
+  useEffect(() => {
+    const current = getConnectionSnapshot().status;
+    let wasOnline = current === "ONLINE";
+    // Проба могла завершиться между выводом и этой подпиской (PROBING→ONLINE) — тогда читаем сразу.
+    if (current === "ONLINE" && !started.current) void read();
+    return subscribeConnection(() => {
+      const online = getConnectionSnapshot().status === "ONLINE";
+      if (online && !wasOnline) void read();
+      wasOnline = online;
+    });
+  }, [read]);
 
   const refresh = useCallback(() => {
     void read();
   }, [read]);
 
+  const replaceText = useCallback((itemId: string, text: string) => {
+    setView((current) => withText(current, itemId, text));
+  }, []);
   const drop = useCallback((itemId: string) => {
     setView((current) => withoutItem(current, itemId));
   }, []);
 
-  return { view, refresh, drop };
+  return { view, refresh, drop, replaceText };
 }

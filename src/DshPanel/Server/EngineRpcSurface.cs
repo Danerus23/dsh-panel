@@ -39,11 +39,19 @@ public sealed record EngineRpcMethod(string Endpoint, EngineRpcMode Mode, bool R
 ///
 /// **Линия 0.2.x — второй снимок, а не второй список.** Панель 2.2.0 переезжает на 0.2.x, и её
 /// проба обязана отличать «движок стал другим и это беда» от «движок стал другим, и мы это знали»:
-/// у `0.2.1-rc.2` объявлено 144 имени — 77 наших живы, 7 сняты с надобности (`Retired`, живьём
-/// не зовутся), 67 новых (`KnownAdded`, панели не нужны). Проверяется ЖИВЬЁМ только `Required`
-/// (77), отсутствие снятых законно, а НЕЗНАКОМОЕ имя — по-прежнему провал. Замер, числа и правило —
+/// у `0.2.1-rc.2` объявлено 144 имени — 77 наших были живы на том снимке, 7 сняты с надобности
+/// (`Retired`, живьём не зовутся), 67 новых (`KnownAdded`, панели не нужны). Проверяется ЖИВЬЁМ
+/// только `Required` (тогда 77; с третьим снимком — 73, см. ниже), отсутствие снятых законно,
+/// а НЕЗНАКОМОЕ имя — по-прежнему провал. Замер, числа и правило —
 /// в блоке констант ниже и в `docs\ENGINE.md`; отчёт замера — `_team\220\a-poverhnost-imen.md`.
 ///
+/// **Линия 0.3.x — третий снимок (волна 9, замер 19.12.2026).** У `0.3.0-rc.4` объявлено 328 имён:
+/// 73 нужных панели живы, 11 сняты с надобности (7 прежних у 0.2.x + 4 новых у 0.3.x), 263 знакомых
+/// новых в 44 семействах (67 от 0.2.1 и 196 новых у 0.3.0). Проверяется ЖИВЬЁМ только `Required`
+/// (73): пропажа любого нужного имени — провал, незнакомое имя — провал, отсутствие снятых законно.
+/// Числа, списки и правило — ниже и в `docs\ENGINE.md`, разведка — `_gate-runs\wave9\recon`.
+///
+
 /// **Что здесь НЕ утверждается.** Список говорит «эти имена у движка ЕСТЬ», и ничего про то,
 /// что каждое из них панель уже использует: сегодня панель ходит в движок только запуском
 /// процесса, а RPC не зовёт вовсе. Список — договор на будущее и сторож на сегодня.
@@ -77,8 +85,9 @@ public static class EngineRpcSurface
     //   * 67 новых панели НЕ НУЖНЫ — они названы затем, чтобы «поверхность изменилась» было
     //     посчитанным фактом, а не тревогой с чужого слова.
     //
-    // Отсюда правило пробы (см. `EngineRpcProbe`): обязательны 77 нужных имён (`Required`),
-    // отсутствие 7 снятых с надобности (`Retired`) — законно, а НЕЗНАКОМОЕ имя у движка —
+    // Отсюда правило пробы (см. `EngineRpcProbe`): обязательны нужные имена (`Required`; на втором
+    // снимке это 77, на третьем — 73), отсутствие снятых с надобности (`Retired`) — законно, а
+    // НЕЗНАКОМОЕ имя у движка —
     // по-прежнему тревога: следующая версия обязана быть замечена до людей.
     // ---------------------------------------------------------------------------------------
 
@@ -88,17 +97,65 @@ public static class EngineRpcSurface
     /// <summary>Когда снят второй снимок.</summary>
     public const string KnownOn = "18.10.2026";
 
-    /// <summary>Сколько имён объявляет `0.2.1-rc.2`: 77 нужных панели + 67 новых.</summary>
+    /// <summary>Сколько имён объявляет `0.2.1-rc.2`: 144 = 77 нужных на том снимке + 67 знакомых новых.</summary>
     public const int KnownOnDeclaredCount = 144;
 
-    /// <summary>Сколько новых имён у линии 0.2.x — тех, что панели не нужны.</summary>
-    public const int KnownAddedCount = 67;
+    /// <summary>Сколько знакомых новых имён у линии 0.2.x — тех, что панели не нужны, — 67.</summary>
+    public const int KnownAddedCountOnKnown = 67;
 
-    /// <summary>Сколько семейств у этих 67 новых имён.</summary>
-    public const int KnownAddedFamilies = 16;
+    /// <summary>Сколько семейств у этих 67 новых имён 0.2.x — 16.</summary>
+    public const int KnownAddedFamiliesOnKnown = 16;
 
-    /// <summary>Сколько наших имён живо у линии 0.2.x (и обязаны быть живы).</summary>
+    /// <summary>Сколько наших имён живо у линии 0.2.x (и обязаны быть живы), — 77.</summary>
     public const int RequiredCountOnKnown = 77;
+
+    // ---------------------------------------------------------------------------------------
+    // ТРЕТИЙ СНИМОК ПОВЕРХНОСТИ — ЛИНИЯ 0.3.x (замер 19.12.2026, трек A волны 9)
+    //
+    // Зачем третий снимок. Волна 9 переезжает на 0.3.0-rc.4. У неё объявлено 328 имён: 73 наших живы,
+    // 4 наших пропали (и сняты с надобности), 255 знакомых новых. Восемь из 67 знакомых новых 0.2.x
+    // эта версия больше не объявляет, зато 196 имён появились впервые — и все 196 нам не нужны.
+    //
+    // Считаем честно, чтобы «поверхность изменилась» было фактом каталога, а не тревогой:
+    //   * 0.1.5: 84 — её объявляет Methods целиком (73 нужных + 11 снятых с надобности);
+    //   * 0.2.1: 144 = 77 нужных (73 наших + 4, снятых теперь) + 67 знакомых новых;
+    //   * 0.3.0: 328 = 73 нужных + 255 знакомых новых (196 новых + 59 из 67 старых);
+    //   * KnownAdded (обе линии): 263 = 67 + 196, семейств 44;
+    //   * Retired (обе линии): 11 = 7 + 4.
+    //
+    // Правило пробы прежнее и НЕ ослаблено: пропажа любого `Required` — провал, незнакомое имя —
+    // провал, отсутствие снятых законно (11 у 0.3.0, 7 у 0.2.1, 0 у 0.1.5).
+    // ---------------------------------------------------------------------------------------
+
+    /// <summary>Версия движка, на которой снят третий снимок (линия 0.3.x).</summary>
+    public const string CurrentOnVersion = "0.3.0-rc.4";
+
+    /// <summary>Когда снят третий снимок.</summary>
+    public const string CurrentOn = "19.12.2026";
+
+    /// <summary>Сколько имён объявляет `0.3.0-rc.4`: 73 нужных панели + 255 знакомых новых.</summary>
+    public const int CurrentOnDeclaredCount = 328;
+
+    /// <summary>Сколько наших имён у 0.3.0 обязаны быть живы, — 73 (77 имён 0.2.1 минус 4 новых снятых).</summary>
+    public const int CurrentRequiredCount = 73;
+
+    /// <summary>Сколько имён появилось у 0.3.0 впервые (их не было у 0.2.1), — 196.</summary>
+    public const int CurrentAddedCount = 196;
+
+    /// <summary>
+    /// Сколько имён из KnownAdded (263) движок 0.3.0 реально объявляет, — 255: 196 новых и 59 из 67
+    /// старых. Восемь старых он больше не объявляет — это записанный факт, а не потеря нужного имени.
+    /// </summary>
+    public const int CurrentKnownAddedPresent = 255;
+
+    /// <summary>Сколько имён в KnownAdded всего — 263: 67 знакомых у 0.2.x и 196 новых у 0.3.x.</summary>
+    public const int KnownAddedCount = 263;
+
+    /// <summary>
+    /// Сколько семейств у этих 263 имён — 44: у 67 имён 0.2.x семейств 16, у 196 новых 0.3.x — 37,
+    /// и часть семейств общая (account, session, pluginManager, terminal и другие).
+    /// </summary>
+    public const int KnownAddedFamilies = 44;
 
     /// <summary>
     /// СЕМЬ ИМЁН, КОТОРЫЕ У ЛИНИИ 0.2.x ПРОПАЛИ, — И ЭТО ЗАКОННО.
@@ -106,14 +163,14 @@ public static class EngineRpcSurface
     /// **Почему законно.** Разведка E4 проверила по репозиторию: каждое из семи встречается в `src`
     /// **ровно один раз** — в этом файле; ни один живой вызов панели их не зовёт (ни телефонная
     /// калитка, ни проба умений, ни одна дверь). То есть это не «потерянные вызовы», а строки
-    /// каталога, снятые с надобности: у 0.1.5 они есть, у 0.2.x их нет, и панели всё равно.
+    /// каталога, снятые с надобности: у 0.1.5 они есть, у 0.2.x и 0.3.x их нет, и панели всё равно.
     ///
-    /// ⚠️ **Список НЕ вычёркивается молча, и это важно:** `Required` = список минус эти семь,
-    /// а сама семёрка остаётся названной — иначе через полгода никто не ответит, почему в списке
-    /// 84 имени, а проверяется 77. Запись в `engine-hints.json` про 0.2.1 называет их же — сверка
-    /// стережёт `EngineHintsTests`.
+    /// ⚠️ **Список НЕ вычёркивается молча, и это важно:** `Required` = список минус одиннадцать снятых,
+    /// а снятые остаются названными — иначе через полгода никто не ответит, почему в списке 84 имени,
+    /// а проверяется 73. Запись в `engine-hints.json` про 0.2.1 называет эти семь, про 0.3.0 — все 11;
+    /// сверка — `EngineHintsTests`.
     /// </summary>
-    public static IReadOnlyList<string> Retired { get; } = new[]
+    public static IReadOnlyList<string> RetiredOnKnown { get; } = new[]
     {
         // dsh-agent-presets
         "agentPresets/copy",
@@ -130,6 +187,39 @@ public static class EngineRpcSurface
     };
 
     /// <summary>
+    /// ЧЕТЫРЕ ИМЕНИ, КОТОРЫЕ ПРОПАЛИ У ЛИНИИ 0.3.x (живой замер 19.12.2026: у `0.3.0-rc.4` все четыре
+    /// отвечают 404) — И ЭТО ТОЖЕ ЗАКОННО.
+    ///
+    /// **Почему законно.** У 0.2.1 они ещё есть, и до волны 9 панель их считала нужными. Теперь их
+    /// нет у 0.3.0: `session/canOpenWorkspacePath` и `session/openWorkspacePath` жили только в этом
+    /// каталоге и живьём не звались, `subagents/interruptByParent` — тоже. `session/modelCatalog`
+    /// звался телефоном (модель-селектор) — решение владельца 19.12.2026: он снимается только после
+    /// замены на `models/catalog`; замену белого списка делает трек B. До неё сторож
+    /// `EngineSurfaceRegressionTests` держит его РОВНО одним снятым именем, которое ещё стоит в
+    /// телефоне: пропажа всех остальных и появление любого другого — красное.
+    ///
+    /// ⚠️ Эти четыре — именно снятые с НАДОБНОСТИ, а не «потерянные нужные»: пропажа любого из
+    /// 73 `Required` по-прежнему роняет пробу.
+    /// </summary>
+    public static IReadOnlyList<string> RetiredOnCurrent { get; } = new[]
+    {
+        // dsh-api-session-controller
+        "session/canOpenWorkspacePath",
+        "session/modelCatalog",
+        "session/openWorkspacePath",
+
+        // dsh-subagent
+        "subagents/interruptByParent",
+    };
+
+    /// <summary>
+    /// ВСЕ ОДИННАДЦАТЬ ИМЁН, СНЯТЫХ С НАДОБНОСТИ: семь прежних (0.2.x) и четыре новых (0.3.x).
+    /// У 0.1.5 они есть (потерь 0), у 0.2.1 нет семи (потерь 7), у 0.3.0 нет всех одиннадцати (потерь 11).
+    /// </summary>
+    public static IReadOnlyList<string> Retired { get; } =
+        RetiredOnKnown.Concat(RetiredOnCurrent).ToList();
+
+    /// <summary>
     /// 67 ИМЁН, КОТОРЫЕ У ЛИНИИ 0.2.x ПОЯВИЛИСЬ. Панели они не нужны — но перечислены, потому что
     /// «у движка что-то появилось» обязано быть фактом каталога, а не неожиданностью на пробе.
     ///
@@ -137,7 +227,7 @@ public static class EngineRpcSurface
     /// а догадка о виде потока стала бы утверждением без замера. Понадобятся — размечаются вместе
     /// с первым живым вызовом.
     /// </summary>
-    public static IReadOnlyList<string> KnownAdded { get; } = new[]
+    public static IReadOnlyList<string> KnownAddedOnKnown { get; } = new[]
     {
         // pluginManager = 12
         "pluginManager/cancelInstall", "pluginManager/inspect", "pluginManager/installBundle",
@@ -181,6 +271,181 @@ public static class EngineRpcSurface
         "pluginRegistryProbe/fastest",
         "remoteAccess/follow",
     };
+
+    /// <summary>
+    /// 196 ИМЁН, КОТОРЫЕ ПОЯВИЛИСЬ У `0.3.0-rc.4` (и которых не было у `0.2.1`). Панели они не нужны —
+    /// перечислены тем же правилом: «у движка появилось» — посчитанный факт, а не тревога.
+    ///
+    /// Сумма с прежними: 67 + 196 = 263 знакомых новых в 44 семействах. Из них 0.3.0 реально объявляет
+    /// 255 (196 этих + 59 из 67 старых), а восемь старых больше не объявляет — они названы в
+    /// `engine-hints.json` про 0.3.0 и в `docs\ENGINE.md`.
+    ///
+    /// Вид вызова у этих имён тоже не размечался намеренно — по той же причине, что и у 67 прежних.
+    /// </summary>
+    public static IReadOnlyList<string> KnownAddedOnCurrent { get; } = new[]
+    {
+        // account = 3
+        "account/getNotificationContent", "account/getNotifications", "account/reportNotificationEvent",
+
+        // actionCards · agentPresets · agentTeams · deepseekChatImport = по 1
+        "actionCards/act",
+        "agentPresets/composed",
+        "agentTeams/setEnabled",
+        "deepseekChatImport/limits",
+
+        // appCast = 3
+        "appCast/dismiss", "appCast/events", "appCast/retry",
+
+        // connectorAccounts = 3
+        "connectorAccounts/cancel", "connectorAccounts/start", "connectorAccounts/watch",
+
+        // connectors = 6
+        "connectors/importServers", "connectors/removeServer", "connectors/saveServer", "connectors/scanImports",
+        "connectors/setServerEnabled", "connectors/watchServers",
+
+        // cuaAccess = 15
+        "cuaAccess/animationsAvailable", "cuaAccess/applicationIcons", "cuaAccess/applications", "cuaAccess/enablePersistentPtc",
+        "cuaAccess/openSettings", "cuaAccess/previewAvailable", "cuaAccess/ptcConfiguration", "cuaAccess/requestPermission",
+        "cuaAccess/retryApproval", "cuaAccess/revoke", "cuaAccess/sessionAppIcon", "cuaAccess/sessionApps",
+        "cuaAccess/setSystemInputBlocked", "cuaAccess/systemInputConfiguration", "cuaAccess/systemStatus",
+
+        // desktopFiles = 3
+        "desktopFiles/applications", "desktopFiles/canOpen", "desktopFiles/open",
+
+        // deviceHub = 5
+        "deviceHub/list", "deviceHub/presence", "deviceHub/reportBrowserDetails", "deviceHub/reportRecognition",
+        "deviceHub/requestLogout",
+
+        // execHostOption = 4
+        "execHostOption/clearSelection", "execHostOption/listDirectories", "execHostOption/setSelection", "execHostOption/state",
+
+        // forgePanel = 65
+        "forgePanel/cancelWorktree", "forgePanel/changeRequestChecks", "forgePanel/changeRequestCommits", "forgePanel/changeRequestDiff",
+        "forgePanel/changeRequestReview", "forgePanel/changeRequestReviewWrite", "forgePanel/changeRequestStates", "forgePanel/changeRequestText",
+        "forgePanel/changeRequestViewed", "forgePanel/changesLens", "forgePanel/continueInProject", "forgePanel/diffBases",
+        "forgePanel/dismiss", "forgePanel/extensions", "forgePanel/follow", "forgePanel/hostReadiness",
+        "forgePanel/localCommits", "forgePanel/localDiff", "forgePanel/localText", "forgePanel/localWrite",
+        "forgePanel/markReady", "forgePanel/merge", "forgePanel/providerHosts", "forgePanel/refresh",
+        "forgePanel/requestReviews", "forgePanel/requestWorktree", "forgePanel/rerunChecks", "forgePanel/restoreWorktree",
+        "forgePanel/retryWorktree", "forgePanel/reviewActivity", "forgePanel/reviewChangeRequest", "forgePanel/reviewChangeState",
+        "forgePanel/reviewChecks", "forgePanel/reviewComment", "forgePanel/reviewCommits", "forgePanel/reviewCount",
+        "forgePanel/reviewDescription", "forgePanel/reviewDiff", "forgePanel/reviewerCandidates", "forgePanel/reviewLists",
+        "forgePanel/reviewMarkReady", "forgePanel/reviewMerge", "forgePanel/reviewPoll", "forgePanel/reviewRefresh",
+        "forgePanel/reviewRequestReviews", "forgePanel/reviewRerunChecks", "forgePanel/reviewReviewerCandidates", "forgePanel/reviewSetAutoMerge",
+        "forgePanel/reviewSetViewed", "forgePanel/reviewStage", "forgePanel/reviewSubmit", "forgePanel/reviewText",
+        "forgePanel/reviewThreads", "forgePanel/reviewThreadWrite", "forgePanel/reviewUpdateBranch", "forgePanel/reviewViewed",
+        "forgePanel/revisit", "forgePanel/setAutoMerge", "forgePanel/setFileViewed", "forgePanel/stopCreation",
+        "forgePanel/submitReview", "forgePanel/track", "forgePanel/updateBranch", "forgePanel/worktreeBases",
+        "forgePanel/worktreeCleanup",
+
+        // frameForwarding = 2
+        "frameForwarding/events", "frameForwarding/viewport",
+
+        // liveshareShares = 16
+        "liveshareShares/addSessions", "liveshareShares/audit", "liveshareShares/capabilities", "liveshareShares/create",
+        "liveshareShares/identity", "liveshareShares/list", "liveshareShares/reconnect", "liveshareShares/relay",
+        "liveshareShares/removeSessions", "liveshareShares/setCapabilities", "liveshareShares/setPrimarySession", "liveshareShares/setRelay",
+        "liveshareShares/stop", "liveshareShares/testPublish", "liveshareShares/testRelay", "liveshareShares/updatePermissions",
+
+        // mcpManager = 3
+        "mcpManager/probe", "mcpManager/restart", "mcpManager/watch",
+
+        // models = 2
+        "models/catalog", "models/initializeDefaultModel",
+
+        // officeKit = 2
+        "officeKit/generation", "officeKit/render",
+
+        // officePreview = 16
+        "officePreview/availability", "officePreview/command", "officePreview/events", "officePreview/info",
+        "officePreview/input", "officePreview/open", "officePreview/pagePreview", "officePreview/paint",
+        "officePreview/part", "officePreview/presentation", "officePreview/reconnect", "officePreview/release",
+        "officePreview/retain", "officePreview/selection", "officePreview/values", "officePreview/viewport",
+
+        // permissionPresets · pluginEvents · pluginMarket · pluginRecommendations = по 1
+        "permissionPresets/set",
+        "pluginEvents/follow",
+        "pluginMarket/readEntryDetail",
+        "pluginRecommendations/describe",
+
+        // pluginManager = 3
+        "pluginManager/listVersions", "pluginManager/readBundleDetail", "pluginManager/updateBundle",
+
+        // readAloud = 5
+        "readAloud/configure", "readAloud/follow", "readAloud/plan", "readAloud/sample",
+        "readAloud/synthesize",
+
+        // remoteConnection = 6
+        "remoteConnection/cancel", "remoteConnection/create", "remoteConnection/decidePairing", "remoteConnection/loginUrl",
+        "remoteConnection/pairingRequests", "remoteConnection/status",
+
+        // schedule = 6
+        "schedule/create", "schedule/deleteInactive", "schedule/deliveryLimits", "schedule/edit",
+        "schedule/run", "schedule/view",
+
+        // session = 6
+        "session/events", "session/observeEvent", "session/observeProjections", "session/observeState",
+        "session/state", "session/wait",
+
+        // sessionAutoResume · sessionStatus · subagents · terminal · userQuestions = по 2
+        "sessionAutoResume/decide", "sessionAutoResume/watch",
+        "sessionStatus/follow", "sessionStatus/mark",
+        "subagents/interruptByUser", "subagents/selectModelByUser",
+        "terminal/handBack", "terminal/watch",
+        "userQuestions/holdTimeout", "userQuestions/watchTimeout",
+
+        // toolResults · web · workspace · workspaceFiles = по 1
+        "toolResults/watch",
+        "web/listProviders",
+        "workspace/archiveAllSessions",
+        "workspaceFiles/search",
+    };
+
+    /// <summary>
+    /// ВСЕ ЗНАКОМЫЕ НОВЫЕ ИМЕНА ОБЕИХ ЛИНИЙ — 263 в 44 семействах: 67 от 0.2.1 и 196 от 0.3.0.
+    /// Список ОБЪЕДИНЁН, чтобы проба на обеих линиях знала «это имя мы уже видели»: у 0.2.1
+    /// присутствуют 67 из 263, у 0.3.0 — 255 из 263. Незнакомое (не из Methods и не отсюда) имя
+    /// по-прежнему роняет пробу.
+    /// </summary>
+    public static IReadOnlyList<string> KnownAdded { get; } =
+        KnownAddedOnKnown.Concat(KnownAddedOnCurrent).OrderBy(name => name, StringComparer.Ordinal).ToList();
+
+    /// <summary>
+    /// ВОСЕМЬ ЗНАКОМЫХ НОВЫХ ИМЁН 0.2.x, КОТОРЫХ 0.3.0 БОЛЬШЕ НЕ ОБЪЯВЛЯЕТ (замер 19.12.2026).
+    /// Это НЕ снятые с надобности: панель их и не звала; они были знакомыми новыми 0.2.1.
+    /// Запись о них — факт замера: 263 = 255 (у 0.3.0) + 8 (ушли). Пропажа ни одного из них пробу
+    /// не роняет — проверяется `Required`, а эти в него не входят.
+    /// </summary>
+    public static IReadOnlyList<string> KnownAddedLostOnCurrent { get; } = new[]
+    {
+        // account
+        "account/ackBonusNotified",
+        "account/getUnnotifiedBonuses",
+
+        // schedule
+        "schedule/delete",
+        "schedule/update",
+
+        // session
+        "session/initializeDefaultModel",
+        "session/workspacePathApplications",
+
+        // officeToPdf
+        "officeToPdf/generation",
+        "officeToPdf/render",
+    };
+
+    /// <summary>
+    /// Сколько из этих восьми имён движок больше не объявляет: 0 у 0.2.1, 8 у 0.3.0. У 0.1.5 их ещё
+    /// не было — «8» там значит «ещё не появились», а не потерю.
+    /// </summary>
+    public static IReadOnlyList<string> LostKnownAdded(IReadOnlyCollection<string> declared)
+    {
+        ArgumentNullException.ThrowIfNull(declared);
+
+        var have = declared.ToHashSet(StringComparer.Ordinal);
+        return KnownAddedLostOnCurrent.Where(name => !have.Contains(name)).ToList();
+    }
 
     /// <summary>
     /// Внутренний адрес движка, который пробой НЕ проверяется намеренно: `$events/result`
@@ -345,16 +610,17 @@ public static class EngineRpcSurface
     public static IReadOnlyList<string> Namespaces =>
         Methods.Select(m => m.Endpoint.Split('/')[0]).Distinct(StringComparer.Ordinal).OrderBy(n => n, StringComparer.Ordinal).ToList();
 
-    /// <summary>Семейства 67 новых имён линии 0.2.x — их 16, и это тоже посчитанный факт.</summary>
+    /// <summary>Семейства 263 знакомых новых имён обеих линий — их 44, и это тоже посчитанный факт.</summary>
     public static IReadOnlyList<string> KnownAddedNamespaces =>
         KnownAdded.Select(n => n.Split('/')[0]).Distinct(StringComparer.Ordinal).OrderBy(n => n, StringComparer.Ordinal).ToList();
-
     /// <summary>Только те методы, что ничего не меняют. Калитке телефона (этап F) нужны прежде всего они.</summary>
     public static IReadOnlyList<EngineRpcMethod> Reading =>
         Methods.Where(m => m.ReadOnly).ToList();
 
     /// <summary>
-    /// ЧТО ПРОБА ОБЯЗАНА НАЙТИ У ДВИЖКА — список 84 минус снятые с надобности семь (77 имён).
+    /// ЧТО ПРОБА ОБЯЗАНА НАЙТИ У ДВИЖКА — каталог 84 имени минус одиннадцать снятых с надобности
+    /// (73 имени). На 0.2.1 все 73 живы: четыре из одиннадцати снятых у неё ещё есть, но панель их
+    /// больше не требует — замена `session/modelCatalog` на `models/catalog` идёт треком B.
     ///
     /// ⚠️ Проверяется ЖИВЬЁМ именно этот список, а не все 84: имя, которое панель не зовёт, не даёт
     /// права провалить пробу и объявить годный движок негодным. Зато пропажа НУЖНОГО имени —
@@ -363,7 +629,7 @@ public static class EngineRpcSurface
     public static IReadOnlyList<EngineRpcMethod> Required { get; } =
         Methods.Where(m => !Retired.Contains(m.Endpoint, StringComparer.Ordinal)).ToList();
 
-    /// <summary>Сколько имён пробе обязательно (77 на замере 18.10.2026).</summary>
+    /// <summary>Сколько имён пробе обязательно (73 на замере 19.12.2026; было 77 на 0.2.1).</summary>
     public static int RequiredTotal => Required.Count;
 
     /// <summary>
@@ -377,10 +643,9 @@ public static class EngineRpcSurface
         return Required.Select(m => m.Endpoint).Where(name => !have.Contains(name)).ToList();
     }
 
-    /// <summary>
-    /// СКОЛЬКО ИЗ СЕМИ СНЯТЫХ С НАДОБНОСТИ ИМЁН ДВИЖОК БОЛЬШЕ НЕ ОБЪЯВЛЯЕТ. Ноль — движок старой
-    /// линии (0.1.5: все семь на месте); семь — линия 0.2.x. Провалом не является НИ ОДНО значение:
-    /// панель этих имён не зовёт.
+    /// СКОЛЬКО ИЗ ОДИННАДЦАТИ СНЯТЫХ С НАДОБНОСТИ ИМЁН ДВИЖОК БОЛЬШЕ НЕ ОБЪЯВЛЯЕТ. Ноль — движок
+    /// 0.1.5 (все одиннадцать на месте); семь — 0.2.1; одиннадцать — 0.3.0. Провалом не является
+    /// НИ ОДНО значение: панель этих имён не зовёт.
     /// </summary>
     public static IReadOnlyList<string> LostKnown(IReadOnlyCollection<string> declared)
     {
@@ -405,7 +670,7 @@ public static class EngineRpcSurface
         return declared.Where(name => !known.Contains(name)).OrderBy(name => name, StringComparer.Ordinal).ToList();
     }
 
-    /// <summary>Сколько знакомых новых имён движок действительно объявляет (на 0.2.1 — 67 из 67).</summary>
+    /// <summary>Сколько знакомых новых имён движок действительно объявляет: 0 у 0.1.5, 67 из 263 у 0.2.1, 255 из 263 у 0.3.0.</summary>
     public static int KnownAddedPresent(IReadOnlyCollection<string> declared)
     {
         ArgumentNullException.ThrowIfNull(declared);

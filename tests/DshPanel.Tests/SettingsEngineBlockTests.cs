@@ -65,9 +65,21 @@ public class SettingsEngineBlockTests
         /// <summary>Есть ли замок для свежей: по умолчанию ДА (иначе кнопки не было бы вовсе).</summary>
         public bool FreshInstallable { get; set; } = true;
 
+        /// <summary>Свой сервер повреждён: карточка должна предложить ремонт (S01).</summary>
+        public bool Unhealthy { get; set; }
+        public string HealthText { get; set; } = "сервер DSH повреждён: не хватает 3 пакетов";
         public List<bool> Calls { get; } = new();
         public string Answer { get; set; } = "движок обновлён и проверен пробой";
         public int Refreshes { get; private set; }
+
+        /// <summary>Сколько раз окно позвало ремонт той же версии (S01).</summary>
+        public int Repairs { get; private set; }
+        public string RepairAnswer { get; set; } = "сервер DSH переустановлен";
+        public string Repair()
+        {
+            Repairs++;
+            return RepairAnswer;
+        }
 
         /// <summary>Вопрос перед обновлением и вопрос перед откатом — их показывает окно.</summary>
         public PanelQuestion UpdateQuestion { get; set; } =
@@ -1200,6 +1212,80 @@ public class SettingsEngineBlockTests
         finally
         {
             window.Close();
+        }
+    }
+
+    /// <summary>
+    /// ПОВРЕЖДЁННЫЙ СЕРВЕР ПРЕДЛАГАЕТ РЕМОНТ ТОЙ ЖЕ ВЕРСИИ (S01, BAD-DAY A).
+    ///
+    /// Состояние берётся у сверки состава (<see cref="EngineHealthReport.Last"/>): карточка
+    /// показывает не «Обновить» (ложь — версия та же), а «Переустановить», и щелчок уходит
+    /// в дверь ремонта, а не в путь обновления.
+    ///
+    /// **Мутации, которые обязаны упасть здесь:** «показывать „Обновить“ и в состоянии
+    /// повреждения» · «щелчок ведёт в обновление, а не в ремонт».
+    /// </summary>
+    [AvaloniaFact]
+    public void Повреждённый_сервер_предлагает_ремонт_той_же_версии()
+    {
+        var (window, section, _) = Stand(tune: s =>
+        {
+            s.Unhealthy = true;
+            s.HealthText = "сервер DSH повреждён: не хватает 3 пакетов, например node_modules/@deepseek-ai/dsh";
+        });
+
+        try
+        {
+            // ⚠️ РЕМОНТ ПЕРЕЕХАЛ В РАЗДЕЛ «СЕРВЕР» (t46): в «Обновлении» его больше нет, и на экране
+            // остаётся ответ словами. Обещание t33 то же: в повреждённом состоянии ремонт ЕСТЬ
+            // и он один — только место другое.
+            var update = FindButton(window, "EngineUpdateButton");
+
+            Assert.False(update.IsEffectivelyVisible, "в «Обновлении» снова появился ремонт");
+            Assert.Contains("node_modules/@deepseek-ai/dsh", Text(window, "EngineStatusText"), StringComparison.Ordinal);
+
+            // Ремонт живёт в разделе «Сервер» — туда и переходим: видимость меряется на экране.
+            window.ShowSection(SettingsWindow.ServerSection);
+            PanelTestStand.Settle();
+
+            var button = FindButton(window, "ServerRepairButton");
+
+            Assert.True(button.IsEffectivelyVisible, "в состоянии повреждения кнопки ремонта не видно на экране");
+            Assert.Equal(PanelStrings.SrvEngineRepairButton, button.Content);
+
+            Click(button);
+            SettleUntil(() => section.Repairs == 1, "щелчок не позвал ремонт той же версии");
+
+            Assert.Equal(section.RepairAnswer, Text(window, "EngineStatusText"));
+        }
+        finally
+        {
+            window.CloseQuietly();
+        }
+    }
+
+    /// <summary>
+    /// В ЗДОРОВОМ СОСТОЯНИИ РЕМОНТА НЕТ (t33): кнопка ситуационная — только в BROKEN.
+    /// Та же карточка в здоровом состоянии показывает обычное действие, а не «Переустановить».
+    /// </summary>
+    [AvaloniaFact]
+    public void Здоровый_сервер_кнопки_ремонта_не_показывает()
+    {
+        var (window, _, _) = Stand();
+
+        try
+        {
+            window.ShowSection(SettingsWindow.ServerSection);
+            PanelTestStand.Settle();
+
+            var button = FindButton(window, "ServerRepairButton");
+
+            // ⚠️ В ЗДОРОВОМ СОСТОЯНИИ РЕМОНТА НЕТ ВОВСЕ (t33/t46): кнопка ситуационная и живёт в «Сервере».
+            Assert.False(button.IsEffectivelyVisible, "в здоровом состоянии видна «Переустановить»");
+        }
+        finally
+        {
+            window.CloseQuietly();
         }
     }
 }

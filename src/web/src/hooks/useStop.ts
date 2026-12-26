@@ -22,6 +22,8 @@ export type StopApi = {
   outcome: StopOutcome;
   stop: () => void;
   retry: () => void;
+  /** DEF-275: исход стопа — КРАТКИЙ тост: экран сам гасит его через несколько секунд. */
+  clear: () => void;
 };
 
 export function useStop(t: T, sessionId: string, onStopped: () => void): StopApi {
@@ -64,5 +66,7 @@ export function useStop(t: T, sessionId: string, onStopped: () => void): StopApi
       });
   }, [onStopped, sessionId, t]);
 
-  return { stopping, outcome, stop, retry: stop };
+  const clear = useCallback(() => setOutcome({ kind: "none" }), []);
+
+  return { stopping, outcome, stop, retry: stop, clear };
 }

@@ -13,8 +13,9 @@
 // Вопрос без сессии не теряется (D1 §3.3): панель показывает строку-кнопку «Другой агент ждёт
 // ответа → Открыть», которая ведёт к карточке вверху списка — сессии, куда вести, просто нет.
 
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { IconBell, IconChevronRight } from "@douyinfe/semi-icons";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { IconBell, IconChevronRight } from "./icons";
+import { anchorUsable } from "../view/anchor";
 import type { T } from "../words";
 
 const PANEL_ID = "dp-waiting-panel";
@@ -53,6 +54,8 @@ export function WaitingBell({
   const [announced, setAnnounced] = useState("");
   const button = useRef<HTMLButtonElement | null>(null);
   const panel = useRef<HTMLDivElement | null>(null);
+  /** Волна 8 (трек A, 4.5): умеет ли браузер CSS anchor positioning; иначе — прежний кламп. */
+  const anchored = anchorUsable();
   const first = useRef<HTMLElement | null>(null);
   const seen = useRef(count);
 
@@ -83,7 +86,65 @@ export function WaitingBell({
     document.addEventListener("pointerdown", onDown);
     return () => document.removeEventListener("pointerdown", onDown);
   }, [open]);
+  /**
+   * DEF-289: ПАНЕЛЬ ВСЕГДА В ЭКРАНЕ. `right: 0` привязывает её к колокольчику, а колокольчик
+   * стоит не у правого края (правее — меню ⋮): на 360 px карточка шириной 320 уезжала левым
+   * краем за экран (−18), в WebAPK владелец видел обрезанный заголовок и левый край. Клампим
+   * по ВИЗУАЛЬНОМУ окну (`visualViewport` — WebAPK/зум), а не по layout: правый край — под
+   * колокольчиком, но не дальше vv−8; не влезает — прижимаем к левому краю; уже окна —
+   * ужимаем ширину (иначе клампа не существует). Новых поверхностей/дверей нет — это та же панель.
+   */
+  useLayoutEffect(() => {
+    // Якорь CSS (`anchor-on`, app.css) держит панель сам — JS-кламп не нужен и не трогает стили.
+    if (!open || anchored) return;
 
+    const place = () => {
+      const node = panel.current;
+      const anchor = button.current;
+      if (node === null || anchor === null) return;
+
+      // Сначала — природное положение (right:0 у обёртки) и природная ширина: только от них
+      // считается сдвиг. Ширину сбрасываем, чтобы CSS `min(320px, 100vw−32px)` сказала своё.
+      node.style.right = "0px";
+      node.style.width = "";
+
+      const view = window.visualViewport;
+      const vvLeft = view?.offsetLeft ?? 0;
+      const vvRight = vvLeft + (view?.width ?? window.innerWidth);
+      const margin = 8;
+      const available = Math.max(0, vvRight - vvLeft - margin * 2);
+
+      const anchorRect = anchor.getBoundingClientRect();
+      const width = Math.min(node.getBoundingClientRect().width, available);
+      node.style.width = `${Math.round(width)}px`;
+
+      // Правый край — под колокольчиком, но внутри vv; не влезает влево — прижимаем к левому краю.
+      let right = Math.min(anchorRect.right, vvRight - margin);
+      if (right - width < vvLeft + margin) right = vvLeft + margin + width;
+      if (right > vvRight - margin) right = vvRight - margin;
+
+      const wrapper = node.parentElement?.getBoundingClientRect();
+      if (wrapper === undefined) return;
+
+      node.style.right = `${Math.round(wrapper.right - right)}px`;
+    };
+
+    place();
+
+    // Поворот/клавиатура/зум (vv) и обычный resize; прокрутка — колокольчик в липкой шапке,
+    // но пересчёт дешёвый и держит привязку, даже если шапка не липкая.
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, { passive: true });
+    window.visualViewport?.addEventListener("resize", place);
+    window.visualViewport?.addEventListener("scroll", place);
+
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place);
+      window.visualViewport?.removeEventListener("resize", place);
+      window.visualViewport?.removeEventListener("scroll", place);
+    };
+  }, [open, count, sessionId, anchored]);
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "Escape" || !open) return;
     event.stopPropagation();
@@ -100,14 +161,14 @@ export function WaitingBell({
       <button
         type="button"
         ref={button}
-        className="dp-quiet dp-icon-button dp-waiting-button"
+        className={`dp-quiet dp-icon-button dp-waiting-button${anchored ? " anchor-on" : ""}`}
         aria-label={label}
         aria-expanded={open}
         aria-controls={PANEL_ID}
         onClick={() => setOpen((value) => !value)}
       >
         <IconBell aria-hidden="true" />
-        {count > 0 ? (
+        {count > 1 ? (
           <span className="dp-badge dp-waiting-badge" aria-hidden="true">
             {count}
           </span>
@@ -115,7 +176,12 @@ export function WaitingBell({
       </button>
 
       {open ? (
-        <div className="dp-waiting-panel" id={PANEL_ID} ref={panel} aria-labelledby={TITLE_ID}>
+        <div
+          className={`dp-waiting-panel${anchored ? " anchor-on" : ""}`}
+          id={PANEL_ID}
+          ref={panel}
+          aria-labelledby={TITLE_ID}
+        >
           <h2 className="dp-waiting-title" id={TITLE_ID} tabIndex={-1}>
             {t("PhoneWebWaitingTitle")}
           </h2>

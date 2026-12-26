@@ -97,7 +97,8 @@ public sealed record SkillFacts
 /// </summary>
 public sealed record SkillProbeDoor(
     Func<SkillFacts> Facts,
-    Action Refresh)
+    Action Refresh,
+    Func<bool>? Busy = null)
 {
     /// <summary>
     /// «ФАКТЫ ПРИШЛИ» — СООБЩЕНИЕ О ДАННЫХ, А НЕ ЧАСЫ (задание владельца 14.10.2026, §3).

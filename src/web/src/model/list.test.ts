@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { makeT } from "../words";
 import {
+  defaultWorkspace,
   parseList,
   parseSession,
   stateTone,
@@ -17,6 +18,7 @@ const t = makeT({
   PhoneWebStateRunning: "Работает",
   PhoneWebStateBlank: "Ещё не было задачи",
   PhoneWebStateDone: "Закончила",
+  PhoneWebStateUnknown: "Состояние неизвестно",
   PhoneWebUntitled: "Без названия",
   PhoneWebInboxFormat: "В очереди: {0}",
 });
@@ -34,7 +36,7 @@ function raw(overrides: Record<string, unknown> = {}): Record<string, unknown> {
       { turn: 1, seq: 10, prompt: "a", response: "старое" },
       { turn: 2, seq: 41, prompt: "b", response: "последнее" },
     ],
-    inbox: { nextTurn: 0, nextStep: 1 },
+    inbox: { nextTurn: 1, nextStep: 0 },
     ...overrides,
   };
 }
@@ -68,6 +70,17 @@ describe("строка списка", () => {
   it("«в очереди» показывается только когда есть что показать", () => {
     expect(toRow(parseSession(raw())!, t).inbox).toBe("В очереди: 1");
     expect(toRow(parseSession(raw({ inbox: { nextTurn: 0, nextStep: 0 } }))!, t).inbox).toBeNull();
+  });
+
+  // Замечание владельца 15.11.2026: после «вклинить» пункты уже в ТЕКУЩЕМ ходе — в очереди их нет,
+  // и бейдж «2» при пустой очереди врал. Бейдж — только `nextTurn` (то, что телефон покажет и уберёт).
+  it("вклинившиеся (`nextStep`) в бейдж НЕ входят: у сессии без next-turn бейджа нет", () => {
+    const steered = parseSession(raw({ inbox: { nextTurn: 0, nextStep: 2 } }));
+    expect(steered?.inbox, "два вклинившихся — не очередь").toBe(0);
+    expect(toRow(steered!, t).inbox, "строки «В очереди» нет").toBeNull();
+    expect(toRow(steered!, t).inboxCount, "бейджа нет").toBeNull();
+    // Смешанный случай: один ждёт хода, два вклинились — бейдж считает ТОЛЬКО ожидающего.
+    expect(parseSession(raw({ inbox: { nextTurn: 1, nextStep: 2 } }))?.inbox).toBe(1);
   });
 
   it("лимит 50 и счёт total/shown", () => {
@@ -118,6 +131,18 @@ describe("строка списка", () => {
       toRow(parseSession(raw({ inbox: { nextTurn: 0, nextStep: 0 } }))!, t).inboxCount,
     ).toBeNull();
   });
+  it("DEF-315: офлайн «Работает» → статичное «Состояние неизвестно»; done не меняется", () => {
+    const running = parseSession(raw({ running: true }))!;
+    expect(toRow(running, t).state, "в ONLINE — факт").toBe("Работает");
+    const off = toRow(running, t, null, false);
+    expect(off.state).toBe("Состояние неизвестно");
+    expect(off.tone, "нейтральная статичная отметка, не accent-кольцо").toBe("neutral");
+    const done = parseSession(raw())!;
+    expect(toRow(done, t, null, false).state, "завершённый факт не неизвестен").toBe("Закончила");
+    expect(toRow(done, t, null, false).tone).toBe("good");
+    const waiting = parseSession(raw({ question: true, running: true }))!;
+    expect(toRow(waiting, t, null, false).state, "вопрос остаётся вопросом").toBe("Ждёт ответа");
+  });
 });
 
 describe("blank-сессии: телефон показывает как DSH (D1 §6, 11.11.2026)", () => {
@@ -126,7 +151,7 @@ describe("blank-сессии: телефон показывает как DSH (D1
   }
 
   function listOf(items: SessionItem[], total = items.length, shown = items.length): SessionList {
-    return { items, total, shown };
+    return { items, total, shown, grouping: "unread", workspaces: [], ungrouped: null };
   }
 
   it("6 строк, из них 2 blank → 4 видимые, и «Сессий: N» = видимым", () => {
@@ -192,5 +217,58 @@ describe("blank-сессии: телефон показывает как DSH (D1
 
     // 6 разобрано, 2 из них blank; всего в калитке 60, показать пытались 50 → обрезка была.
     expect(visibleCounts(list)).toEqual({ count: 4, total: 58, truncated: true });
+  });
+});
+
+/**
+ * S6, t16: ПРОСТРАНСТВО ПО УМОЛЧАНИЮ — ПЕРВОЕ В ПОРЯДКЕ РЕЕСТРА.
+ *
+ * Слово владельца 16.11.2026 (r2, дословно): «Пространство должно ставить по умолчанию первое, потом
+ * когда появятся мультидоступ то будет ставиться первое доступное пользователю». Проверка стоит здесь,
+ * рядом с разбором списка, потому что порядок задаёт ответ калитки, а не экран.
+ */
+describe("пространство по умолчанию — первое в порядке реестра", () => {
+  function spaces(ids: string[]): Record<string, unknown>[] {
+    return ids.map((id, index) => ({
+      id,
+      title: `Пространство ${index + 1}`,
+      since: 1000 - index,
+      sessions: 0,
+      running: 0,
+      waiting: 0,
+      queued: 0,
+    }));
+  }
+
+  function grouped(ids: string[], items: Record<string, unknown>[] = []): SessionList {
+    return parseList({
+      items,
+      total: items.length,
+      shown: items.length,
+      grouping: "ok",
+      workspaces: spaces(ids),
+    });
+  }
+
+  it("берётся ПЕРВОЕ, а не самое свежее и не последнее", () => {
+    // Свежая сессия — в третьем пространстве: «самое свежее» дало бы его, а правило говорит «первое».
+    const list = grouped(
+      ["ws-a", "ws-b", "ws-c"],
+      [
+        {
+          ...raw({ sessionId: "s-1" }),
+          workspaceId: "ws-c",
+          updatedAt: 9_000_000,
+        },
+      ],
+    );
+
+    expect(defaultWorkspace(list)?.id).toBe("ws-a");
+  });
+
+  it("пространств нет или группировки нет — умолчания нет (пустое значение, не выдумка)", () => {
+    expect(defaultWorkspace(grouped([]))).toBeNull();
+    expect(defaultWorkspace(parseList({ items: [], total: 0, shown: 0 }))).toBeNull();
+    expect(defaultWorkspace(null)).toBeNull();
   });
 });

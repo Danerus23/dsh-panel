@@ -6,8 +6,10 @@ using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
+using Avalonia.Threading;
 using DshPanel.Agents;
 using DshPanel.Balance;
 using DshPanel.Isolation;
@@ -81,7 +83,19 @@ public class BalanceTests
         /// <summary>Какого агента показывает контроллер. Меняется владельцем настроек, не окном.</summary>
         public string AgentId { get; set; } = AgentCatalog.DefaultId;
 
-        public BalanceResult Result { get; set; } = BalanceResult.NotRequested(AgentCatalog.DefaultId);
+        // ⚠️ СОСТОЯНИЕ ОПИСАНО ЦЕЛИКОМ И БЕЗ ПРОТИВОРЕЧИЙ (C2-b, t45): прежде здесь стояло
+        // `NotRequested`, а строки рядом говорили «12.34 CNY» — подстановка врала сама себе,
+        // и окно, поверившее `Result`, показывало «Баланс ещё не запрашивался».
+        public BalanceResult Result { get; set; } = new(
+            Ok: true,
+            Available: true,
+            Total: 12.34m,
+            Currency: "CNY",
+            Summary: "12.34 CNY",
+            Detail: "CNY: пополнено 12.34",
+            Error: string.Empty,
+            CheckedAt: default,
+            AgentId: AgentCatalog.DefaultId);
         public PeakState Peak { get; set; } = default;
         public bool Busy => false;
         public bool Allowed => true;
@@ -951,15 +965,15 @@ public class BalanceTests
     }
 
     /// <summary>
-    /// Окно настроек ставит НАСТРОЙКИ раздела «Баланс и тариф» из настроек и отдаёт их обратно
-    /// при сохранении.
+    /// РАЗДЕЛ ПО k4=B (t51): ровно ПОРОГ предупреждения и ВЫБРАННЫЙ АГЕНТ. Окно ставит их из
+    /// настроек и отдаёт обратно при сохранении; автообновление, период и напоминание о пике из
+    /// формы убраны — их значения проходят через «Сохранить» нетронутыми.
     ///
     /// ⚠️ Расписания пиков и таблицы цен здесь больше НЕТ — их убрали решением владельца 28.09.2026
-    /// (для них есть окно «Пики и тарифы»). Проверка переписана: она сторожит и то, что настройки
-    /// работают, и то, что показ тарифа в этот раздел не вернулся.
+    /// (для них есть окно «Пики и тарифы»). Проверка сторожит и это.
     /// </summary>
     [AvaloniaFact]
-    public void Окно_настроек_работает_с_полями_баланса_и_тарифа()
+    public void Окно_настроек_работает_с_порогом_и_агентом_а_лишние_органы_убраны()
     {
         var settings = new FakeSettings(new PanelSettings
         {
@@ -978,27 +992,30 @@ public class BalanceTests
         Assert.Equal(AgentCatalog.IndexOf(AgentCatalog.DefaultId), agent.SelectedIndex);
         Assert.Equal(AgentCatalog.All.Count, agent.ItemCount);
 
-        Assert.True(window.FindControl<CheckBox>("BalanceAutoCheck")!.IsChecked);
-        Assert.Equal(7m, window.FindControl<NumericUpDown>("RefreshMinutesBox")!.Value);
+        // ОСТАЛИСЬ РОВНО ПОРОГ И АГЕНТ; лишние органы УБРАНЫ, а не спрятаны.
         Assert.True(window.FindControl<CheckBox>("BalanceWarnCheck")!.IsChecked);
         Assert.Equal(15m, window.FindControl<NumericUpDown>("ThresholdBox")!.Value);
-        Assert.Equal(15m, window.FindControl<NumericUpDown>("PeakNotifyBox")!.Value);
+        Assert.Null(window.FindControl<CheckBox>("BalanceAutoCheck"));
+        Assert.Null(window.FindControl<NumericUpDown>("RefreshMinutesBox"));
+        Assert.Null(window.FindControl<NumericUpDown>("PeakNotifyBox"));
 
         // Показа тарифа в разделе нет: расписание и цены живут в своём окне.
         Assert.Null(window.FindControl<TextBlock>("PeakScheduleText"));
         Assert.Null(window.FindControl<Grid>("PeakTablePanel"));
         Assert.Null(window.FindControl<Grid>("PriceTablePanel"));
 
-        // Человек поменял значения — они уходят в сохранение.
-        window.FindControl<NumericUpDown>("PeakNotifyBox")!.Value = 30;
-        window.FindControl<CheckBox>("BalanceAutoCheck")!.IsChecked = false;
+        // Человек поменял ПОРОГ — он уходит в сохранение, а снятые поля — нетронутыми.
+        window.FindControl<NumericUpDown>("ThresholdBox")!.Value = 20m;
+        window.FindControl<CheckBox>("BalanceWarnCheck")!.IsChecked = false;
         window.FindControl<Button>("SaveButton")!
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
 
         Assert.NotNull(settings.SavedSettings);
-        Assert.Equal(30, settings.SavedSettings!.PeakNotifyMinutes);
-        Assert.False(settings.SavedSettings.BalanceAutoRefresh);
-        Assert.Equal(15m, settings.SavedSettings.BalanceWarnThreshold);
+        Assert.Equal(20m, settings.SavedSettings!.BalanceWarnThreshold);
+        Assert.False(settings.SavedSettings.BalanceWarnEnabled);
+        Assert.True(settings.SavedSettings.BalanceAutoRefresh);
+        Assert.Equal(7, settings.SavedSettings.BalanceRefreshMinutes);
+        Assert.Equal(15, settings.SavedSettings.PeakNotifyMinutes);
     }
 
     // ---------------------------------------------------------------- смена агента в главном окне
@@ -1014,7 +1031,7 @@ public class BalanceTests
     [AvaloniaFact]
     public void В_главном_окне_виден_активный_агент_и_список_не_врёт_о_выборе()
     {
-        var settings = new FakeSettings(new PanelSettings { ActiveAgent = AgentCatalog.DefaultId });
+        var settings = new FakeSettings(new PanelSettings { ActiveAgent = "мусор-из-файла" });
         var window = new MainWindow();
 
         window.AttachAgentChoice(settings);
@@ -1533,5 +1550,42 @@ public class BalanceTests
 
         Assert.False(broken.Ok);
         Assert.False(broken.Rejected, "500 — не про ключ");
+    }
+
+    /// <summary>
+    /// F7 (слово владельца 29.11.2026): ВО ВРЕМЯ ОПЕРАЦИИ ВЫБОР АГЕНТА НЕДОСТУПЕН и не меняется —
+    /// ни щелчком, ни программно. Причина — словами в подсказке и в доступном описании; после
+    /// операции причина снова прежняя.
+    /// </summary>
+    [AvaloniaFact]
+    public void Во_время_занятости_выбор_агента_недоступен_и_не_меняется()
+    {
+        var settings = new FakeSettings(new PanelSettings { ActiveAgent = "мусор-из-файла" });
+        var balance = new FakeBalance();
+        var window = new MainWindow();
+
+        window.AttachAgentChoice(settings);
+        window.AttachBalance(balance);
+
+        var box = window.FindControl<ComboBox>("AgentBox")!;
+
+        window.BeginServerStart(PanelStrings.ServerStopping);
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.False(box.IsEnabled, "в занятости список агента обещает выбор");
+        Assert.Equal(PanelStrings.TipServerBusy, ToolTip.GetTip(box) as string);
+        Assert.Equal(PanelStrings.TipServerBusy, AutomationProperties.GetHelpText(box));
+
+        var changes = balance.AgentChanges;
+
+        Assert.False(window.ChooseAgent(AgentCatalog.IndexOf(AgentCatalog.DefaultId)), "смена прошла в занятости");
+        Assert.Equal(changes, balance.AgentChanges);
+        Assert.Null(settings.SavedSettings);
+
+        window.EndServerStart();
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.Equal(PanelStrings.SettingsActiveAgentNote, ToolTip.GetTip(box) as string);
+        Assert.Equal(PanelStrings.SettingsActiveAgentNote, AutomationProperties.GetHelpText(box));
     }
 }

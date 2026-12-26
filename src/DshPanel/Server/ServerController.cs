@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Text;
+using DshPanel.Localization;
 using DshPanel.Shell;
 
 namespace DshPanel.Server;
@@ -181,6 +183,48 @@ public interface IServerControl
     /// наоборот. Тем же способом молчат <see cref="Known"/> и <see cref="Changed"/>.
     /// </summary>
     bool FirstRunLooks => false;
+
+    // ---- BAD-DAY live: свой сервер повреждён — ОБА пути (t33) --------------------------
+
+    /// <summary>Сверка состава на старте/осмотре сказала: свой сервер DSH повреждён.</summary>
+    bool EngineBroken => false;
+
+    /// <summary>Слова о поломке (число пакетов и первый недостающий).</summary>
+    string EngineBrokenText => string.Empty;
+
+    /// <summary>Предупреждение о запуске на ОБЩЕМ сервере DSH: версия, путь, «не родной».</summary>
+    string SharedEngineNote => string.Empty;
+
+    /// <summary>Переустановить ТУ ЖЕ версию (только файлы сервера DSH).</summary>
+    ServerState RepairEngine() => State;
+
+    /// <summary>Явный выбор человека: запустить на общем (чужом) сервере DSH с предупреждением.</summary>
+    ServerState StartSharedEngine(TimeSpan timeout) => State;
+
+    /// <summary>
+    /// СВЕРИТЬ СОСТАВ СЕРВЕРА С ПРОВЕРЕННЫМ НАБОРОМ ЗАНОВО (дверь «Сверить с набором», t45).
+    ///
+    /// **Отдельная дверь, а не «перечитать состояние».** `Refresh` сверяет состав только когда
+    /// о нём ещё ничего не известно, и после поломки человеку нужно ИМЕННО ПЕРЕПРОВЕРИТЬ —
+    /// иначе кнопка обещала бы сверку, а показывала бы старое.
+    ///
+    /// ⚠️ Умолчание — обычное перечитывание: выдумывать подстановке нечего, и «сверил» без
+    /// сверки было бы ложью.
+    /// </summary>
+    ServerState RecheckHealth() => Refresh();
+
+    /// <summary>
+    /// ПОДРОБНОСТИ СЕРВЕРА DSH ДЛЯ РАСКРЫТИЯ СТРОКИ (t45): версия, путь, сверка состава,
+    /// замок движка, процесс, файл вывода.
+    ///
+    /// **Зачем в двери.** Раскрытие строки «СЕРВЕР DSH» показывает ровно то, что знает контроллер
+    /// (последняя сверка, свой путь движка, замки в доме движка, запись о своём процессе), —
+    /// и собирать это в окне по частям значило бы дать окну четыре дороги внутрь домена.
+    ///
+    /// ⚠️ **Реализация по умолчанию — пустая и честная:** подстановки сервера в проверках ничего
+    /// не читают, и выдуманные имя пакета и номер процесса были бы ложью.
+    /// </summary>
+    ServerDetails Details => ServerDetails.Empty;
 }
 
 /// <summary>
@@ -250,6 +294,9 @@ public sealed class ServerController : IServerControl, IDisposable
     private readonly Func<int> _requestedPort;
     private readonly Action<string> _log;
     private readonly Func<DshEngine?> _locateEngine;
+
+    /// <summary>ГДЕ ОБЩИЙ СЕРВЕР DSH — отдельная дверь (t33): её зовёт только выбор человека.</summary>
+    private readonly Func<DshEngine?> _locateSharedEngine;
     private readonly IProcessKiller _killer;
 
     /// <summary>Сообщение человеку: предупреждение перед гашением (решение владельца 10.10.2026).</summary>
@@ -296,7 +343,13 @@ public sealed class ServerController : IServerControl, IDisposable
     /// и его версию (этап E3). Из памяти, а не из повторного поиска: поиск находит движок **человека**
     /// (глобальную установку), а свой — тот, которым панель только что запустила процесс.
     /// </summary>
-    private string _ownEnginePath = string.Empty;
+    private volatile string _ownEnginePath = string.Empty;
+
+    /// <summary>ПОСЛЕДНЯЯ СВЕРКА СОСТАВА (t33): её читают оба пути окна — ремонт и общий сервер.</summary>
+    private volatile EngineHealthReport _health = EngineHealthReport.Unknown;
+
+    /// <summary>Человек ЯВНО выбрал общий сервер (t33): проверка своего не блокирует этот запуск.</summary>
+    private bool _forceShared;
     private readonly Func<string>? _readFoundServerLink;
     private readonly Func<string, LinkProbe> _linkProbe;
 
@@ -308,12 +361,65 @@ public sealed class ServerController : IServerControl, IDisposable
     private readonly Func<DateTimeOffset> _clock;
 
     private readonly object _gate = new();
+
+    /// <summary>
+    /// ЗАМОК ХВОСТА — ОТДЕЛЬНО ОТ ЗАМКА КОНТРОЛЛЕРА (BAD-DAY A-6, BLOCKER 19.11).
+    ///
+    /// **От какого случая.** Падение до ответа вешало панель намертво: <c>Refresh</c> держит
+    /// <c>_gate</c> и зовёт <c>WaitForExit</c>, который ждёт дочитывания потоков, а обработчик вывода
+    /// ждал тот же <c>_gate</c> в <see cref="Remember"/>. Взаимная блокировка — 7/7 прогонов
+    /// (`..\_team\bad-day\crash-19-11.md` R1). Хвост теперь под СВОИМ замком: обработчик никогда
+    /// не ждёт контроллера, дочитывание завершается, панель не встаёт.
+    /// </summary>
+    private readonly object _tailGate = new();
+
     private readonly object _scanGate = new();
     private readonly Queue<string> _engineTail = new();
 
+    /// <summary>ПОСЛЕДНИЙ СБОЙ — строкой окна, пока человек не запустит сервер снова (DEF-198, A-2).</summary>
+    private string _lastCrashDetail = string.Empty;
+
+    /// <summary>УЛИКА последнего падения — её получает состояние и окно (дверь журнала, F3).</summary>
+    private EngineCrashEvidence? _lastCrashEvidence;
+
+    /// <summary>
+    /// ЛИПКИЙ ОТКАЗ СТАРТА — до новой попытки (F6): причина (повреждённый сервер, чужой на порту)
+    /// не должна исчезать на следующем опросе, иначе окно снова говорит «ещё не запускался».
+    /// </summary>
+    private string _lastStartRefusal = string.Empty;
+    /// <summary>Чем поднят работающий сервер: путь и версия — их видит окно (A-1).</summary>
+    private string _runningEnginePath = string.Empty;
+    private string _runningEngineVersion = string.Empty;
+
+    /// <summary>Сервер поднят не из папки панели — окно говорит об этом словами (S02).</summary>
+    private bool _runningEngineForeign;
     private Process? _process;
+
+    /// <summary>
+    /// ФАЙЛ ВЫВОДА ДВИЖКА этого запуска (DEF-186) — <c>state\engine-&lt;pid&gt;.log</c>.
+    /// <c>null</c> — писать некуда (прогон без права на данные панели) или движок ещё не запущен.
+    /// Живёт до следующего запуска/остановки: тогда файл закрывается, и запись не путается между
+    /// двумя жизнями одного и того же номера процесса.
+    /// </summary>
+    private EngineStderrLog? _engineStderrLog;
     private string _lastEngineLine = string.Empty;
     private bool _exitReported;
+
+    /// <summary>
+    /// КОГДА ЭТОТ СЕРВЕР ПОДНЯТ (t8): из этого числа берётся `uptime` в записи о завершении —
+    /// без него «падает через 40 секунд» и «упал через четыре часа» выглядели одинаково.
+    /// </summary>
+    private DateTimeOffset? _startedAt;
+
+    /// <summary>
+    /// СКОЛЬКО СТРОК ВЫВОДА ДВИЖКА СВЁРНУТО В СЧЁТЧИК (t8, аудит §7.4). Полный вывод живёт
+    /// в <c>engine-&lt;pid&gt;.log</c>; в журнале панели — только улики и счётчик, иначе 20 МиБ
+    /// кончались за минуты разговора движка.
+    /// </summary>
+    private long _engineLinesDropped;
+
+    /// <summary>Последнее состояние, о котором была строка `srv.probe` — пишется только ПЕРЕМЕНА.</summary>
+    private string _probeKey = string.Empty;
 
     /// <summary>
     /// ДЕСКРИПТОР СЕРВЕРА, ПРИНЯТОГО ПО ЗАПИСИ (DEF-057).
@@ -390,16 +496,29 @@ public sealed class ServerController : IServerControl, IDisposable
     /// </summary>
     private bool _stoppedByPanel;
 
-    private int _port;
+    private volatile int _port;
+
+    /// <summary>
+    /// СНИМОК ПОРТА ДЛЯ ЧТЕНИЯ БЕЗ ЗАМКА (дефект 05.12.2026). Публикует его <see cref="PublishPort"/>
+    /// под `_gate`, а <see cref="Port"/> читает БЕЗ замка: операция с сервером держит замок всю себя
+    /// (живой перезапуск — 4,5 с, худший срок старта — 240 с), и чтение порта на нитке интерфейса
+    /// вставало бы вместе с ней.
+    /// </summary>
+    private volatile int _activePortView;
 
     // Номер процесса СВОЕГО сервера, узнанного ПО ЗАПИСИ после перезапуска панели: живого
     // дескриптора у такого сервера нет, а разведке его надо исключать из находки — иначе панель
     // нашла бы сама себя и предложила в себя «встроиться».
-    private int _ownPid;
+    private volatile int _ownPid;
+
+    // НОМЕР ПРОЦЕССА ДВИЖКА, а не хоста вывода (t32). Хост — прямой ребёнок панели, движок — его
+    // ребёнок; в записи «этот сервер наш», имени журнала и событиях завершения обязан стоять номер
+    // ДВИЖКА, иначе после перезапуска панель не узнает свой сервер по слушающему порту.
+    private int _enginePid;
 
     // Ссылка входа. В ПАМЯТИ — чтобы кнопка работала сразу после запуска сервера, на диске —
     // чтобы она работала и после перезапуска панели (сервер панель при выходе не гасит).
-    private string _entryLink = string.Empty;
+    private volatile string _entryLink = string.Empty;
 
     // ПОВТОР ЧТЕНИЯ ССЫЛКИ, когда её ещё нет. Защёлка «прочитано один раз за прогон» теряла вход,
     // появившийся позже: файла в первый миг может не быть, а чтение может не удаться (файл занят).
@@ -411,8 +530,8 @@ public sealed class ServerController : IServerControl, IDisposable
     // Запасной источник ссылки — файл панели 1.x. Ответ порта по чужой ссылке измеряется сетью,
     // а спрашивают ссылку каждую секунду (окно перерисовывается), поэтому ответ запоминается
     // по порту: без этого панель делала бы HTTP-запрос раз в секунду на ровном месте.
-    private int _fallbackCheckedPort;
-    private string _fallbackLink = string.Empty;
+    private volatile int _fallbackCheckedPort;
+    private volatile string _fallbackLink = string.Empty;
 
     // Причина последнего отказа ПОДНЯТЬ свой сервер (замок от второго движка). Хранится не для
     // красоты: состояние панели перечитывается каждую секунду, и без этой памяти причина отказа
@@ -439,7 +558,7 @@ public sealed class ServerController : IServerControl, IDisposable
 
     // Встроенный сервер: порт, номер процесса и время его создания. Время нужно, чтобы гашение
     // не попало в чужой процесс с тем же номером (номера переиспользуются).
-    private int _adoptedPort;
+    private volatile int _adoptedPort;
     private int _adoptedPid;
     private long _adoptedStartTicks;
 
@@ -510,6 +629,7 @@ public sealed class ServerController : IServerControl, IDisposable
         Action<string> log,
         bool mayOccupyOwnerPort,
         Func<DshEngine?>? locateEngine = null,
+        Func<DshEngine?>? locateSharedEngine = null,
         Func<int>? requestedPort = null,
         IProcessKiller? killer = null,
         Action<Isolation.NoticeKind, string, string>? notify = null,
@@ -534,6 +654,7 @@ public sealed class ServerController : IServerControl, IDisposable
         _workingDirectory = workingDirectory;
         _log = log ?? throw new ArgumentNullException(nameof(log));
         _locateEngine = locateEngine ?? (() => DshEngine.Locate());
+        _locateSharedEngine = locateSharedEngine ?? (() => DshEngine.Locate());
         _requestedPort = requestedPort ?? (() => ServerDecisions.DefaultServerPort);
         _mayOccupyOwnerPort = mayOccupyOwnerPort;
         _killer = killer ?? new TreeProcessKiller();
@@ -604,6 +725,13 @@ public sealed class ServerController : IServerControl, IDisposable
     private ServerState _state;
 
     /// <summary>
+    /// ВЛАДЕЛЕЦ СЕРВЕРА — ЧИТАЕТСЯ БЕЗ ЗАМКА. `volatile` не даёт нитка интерфейса увидеть старое
+    /// значение: `Owner` спрашивают при перерисовке и в калитке телефона, а замок держит операция.
+    /// Меняется только под `_gate`.
+    /// </summary>
+    private volatile ServerOwner _owner = ServerOwner.None;
+
+    /// <summary>
     /// СОСТОЯНИЕ ПРОЧИТАНО ХОТЬ РАЗ — «нет сервера» это уже ОТВЕТ, а не «ещё не смотрели»
     /// (задание владельца 14.10.2026, §1). Поднимается первым же <see cref="Refresh"/> — то есть
     /// тем самым чтением, после которого о сервере вообще можно что-то утверждать.
@@ -613,7 +741,11 @@ public sealed class ServerController : IServerControl, IDisposable
     /// </summary>
     public bool Known { get; private set; }
 
-    public ServerOwner Owner { get; private set; } = ServerOwner.None;
+    public ServerOwner Owner
+    {
+        get => _owner;
+        private set => _owner = value;
+    }
 
     /// <summary>
     /// ИДЁТ ПОПЫТКА СТАРТА: контроллер поднимает процесс прямо сейчас ИЛИ процесс уже поднят,
@@ -636,7 +768,7 @@ public sealed class ServerController : IServerControl, IDisposable
         Owner == ServerOwner.Adopted && _adoptedPort > 0 && RememberedPort() == _adoptedPort;
 
     /// <summary>Порт, которым панель сейчас занята: свой или встроенный (0 — никакой).</summary>
-    public int Port => ActivePort();
+    public int Port => _activePortView;
 
     /// <summary>Домашний каталог движка, которым пользуется этот контроллер (для отчётов проверок).</summary>
     public string DshHome => _dshHome;
@@ -649,10 +781,228 @@ public sealed class ServerController : IServerControl, IDisposable
     /// </summary>
     public bool FirstRunLooks => EngineFirstRun.Looks(_dshHome);
 
+    // ---- BAD-DAY live (t33): BROKEN — ОБА ПУТИ ----------------------------------------
+
+    /// <summary>Свой сервер DSH повреждён по последней сверке состава.</summary>
+    public bool EngineBroken => _health.Broken;
+
+    /// <summary>Слова о поломке: число недостающих пакетов и первый из них.</summary>
+    public string EngineBrokenText => _health.Broken ? _health.BrokenText : string.Empty;
+
+    /// <summary>
+    /// ПОДРОБНОСТИ ДЛЯ РАСКРЫТИЯ СТРОКИ «СЕРВЕР DSH» (t45) — собираются в ОДНОМ месте.
+    ///
+    /// **Чего здесь — и почему только здесь.** Версию и числа сверки знает последняя сверка
+    /// состава (<c>_health</c>); путь своего движка — <c>_ownEnginePath</c> (его пишет только старт,
+    /// поэтому у непускавшегося сервера путь — папка ВЕРСИИ, а не выдуманный файл); замок —
+    /// <see cref="EngineLocks.Inspect"/> по дому движка (те же четыре файла, по которым панель
+    /// решает «живой / мёртвый / нет»); процесс и файл вывода — запись о своём сервере.
+    ///
+    /// ⚠️ **Диск читается только когда окно спрашивает** (раскрытие строки), а не на каждом
+    /// тике опроса: опрос идёт раз в секунду, а осмотр замков — это файлы и проверка живости
+    /// процессов. Свёрнутая строка подробностей не держит — см. `MainWindow.Render`.
+    /// </summary>
+    public ServerDetails Details
+    {
+        get
+        {
+            var version = _health.Version;
+            var engineDir = SafeEngineDir();
+
+            var path = _ownEnginePath.Length > 0
+                ? _ownEnginePath
+                : version.Length > 0 && engineDir.Length > 0
+                    ? OwnEngine.BinPath(engineDir, version)
+                    : string.Empty;
+
+            var (lockState, lockPid) = Lock();
+
+            var state = State;
+            var started = OwnProcess()?.StartTicks ?? 0;
+
+            var log = string.Empty;
+
+            if (state.Pid > 0)
+            {
+                try
+                {
+                    var candidate = EngineStderrLog.PathFor(_files.StateDirectory(), state.Pid);
+                    if (candidate.Length > 0 && File.Exists(candidate)) log = candidate;
+                }
+                catch
+                {
+                    // Каталога состояния нет — журнала запуска тоже: пусто и есть честный ответ.
+                }
+            }
+
+            return new ServerDetails(
+                Version: version,
+                Path: path,
+                HealthChecked: _health.Checked,
+                HealthOk: _health.Ok,
+                Compared: _health.Compared,
+                Missing: _health.Missing,
+                FirstMissing: _health.FirstMissing,
+                LockState: lockState,
+                LockPid: lockPid,
+                ProcessPid: state.Pid,
+                ProcessStartTicks: started,
+                StartLogPath: log);
+        }
+    }
+
+    /// <summary>Каталог своего движка без исключений: его отсутствие — не повод ронять окно.</summary>
+    private string SafeEngineDir()
+    {
+        try
+        {
+            return _ownEngineDir() ?? string.Empty;
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    /// <summary>
+    /// ЗАМОК ДВИЖКА — ОДИН ОТВЕТ НА ЧЕТЫРЕ ФАЙЛА. Живой владелец важнее мёртвого: если движок
+    /// прямо сейчас пишет (держится хотя бы один замок), человеку нельзя трогать ничего,
+    /// и «свободен» было бы ложью.
+    /// </summary>
+    private (EngineLockState State, int Pid) Lock()
+    {
+        if (_dshHome.Length == 0) return (EngineLockState.Missing, 0);
+
+        try
+        {
+            var found = EngineLocks.Inspect(_dshHome, ProcessFacts.LivenessOf);
+
+            foreach (var engineLock in found)
+            {
+                if (engineLock.State == EngineLockState.Live) return (EngineLockState.Live, engineLock.Pid);
+            }
+
+            foreach (var engineLock in found)
+            {
+                if (engineLock.State == EngineLockState.Stale) return (EngineLockState.Stale, engineLock.Pid);
+            }
+
+            foreach (var engineLock in found)
+            {
+                // ЗАМОК, ВЛАДЕЛЬЦА КОТОРОГО НЕ ВЫЯСНИТЬ, — НЕ «СВОБОДЕН»: его нельзя убирать
+                // наугад (EngineLocks: сомнение решается в пользу чужой работы).
+                if (engineLock.State is EngineLockState.Unreadable or EngineLockState.Unverifiable)
+                {
+                    return (EngineLockState.Unverifiable, engineLock.Pid);
+                }
+            }
+
+            return (EngineLockState.Missing, 0);
+        }
+        catch
+        {
+            // Дом движка не читается (чужая машина, нет прав) — «не смог узнать», а не «свободен».
+            return (EngineLockState.Unverifiable, 0);
+        }
+    }
+    /// <summary>
+    /// ПРЕДУПРЕЖДЕНИЕ О ЗАПУСКЕ НА ОБЩЕМ СЕРВЕРЕ (t33): версия, путь маской и «не родной».
+    /// Пусто — общего сервера на машине нет, и запускать нечего.
+    /// </summary>
+    public string SharedEngineNote
+    {
+        get
+        {
+            var engine = _locateSharedEngine();
+            if (engine is null) return string.Empty;
+
+            var version = OwnEngine.VersionOf(engine.BinPath);
+            var shown = version.Length > 0 ? version : PanelStrings.EnvValueUnknown;
+
+            return string.Format(CultureInfo.CurrentCulture, Loc.T("SrvEngineForeignFormat"), shown)
+                + " (" + DshPanel.Shell.DisplayMask.Path(engine.BinPath) + "). "
+                + Loc.T("SrvEngineForeignNote");
+        }
+    }
+
+    /// <summary>
+    /// СВЕРИТЬ СОСТАВ ЗАНОВО (дверь «Сверить с набором», t45). Сверка идёт БЕЗ УСЛОВИЯ
+    /// («уже знаем» не считается: человек нажал именно чтобы перепроверить), а итог
+    /// в журнал — числами сверки, как того требует разбор «плохого дня».
+    /// </summary>
+    public ServerState RecheckHealth()
+    {
+        EnsureEngineHealth();
+
+        _log(_health.Checked
+            ? string.Format(CultureInfo.CurrentCulture, Loc.T("SrvEngineRepairDoneFormat"), _health.Version)
+            : Loc.T("SrvEngineUncheckableNote"));
+
+        return Refresh();
+    }
+
+    /// <summary>ПЕРЕУСТАНОВИТЬ ТУ ЖЕ ВЕРСИЮ (t33): данные, настройки и сессии не трогаются.</summary>
+    public ServerState RepairEngine()
+    {
+        var result = EngineHealth.Repair(_ownEngineDir(), _files.StateDirectory(), _log);
+        _health = EngineHealthReport.Unknown;
+
+        if (result is null)
+        {
+            _log(Loc.T("SrvEngineUncheckableNote"));
+            return State = ServerState.Stopped(0, Loc.T("SrvEngineUncheckableNote"));
+        }
+
+        if (result.Ok)
+        {
+            _lastStartRefusal = string.Empty;
+            _log(string.Format(CultureInfo.CurrentCulture, Loc.T("SrvEngineRepairDoneFormat"), result.Version));
+            EnsureEngineHealth();
+            return State = ServerState.Stopped(0, _health.Broken ? _health.BrokenText
+                : string.Format(CultureInfo.CurrentCulture, Loc.T("SrvEngineRepairDoneFormat"), result.Version));
+        }
+
+        var why = result.Detail.Length > 0 ? result.Detail : EngineInstallPhrases.UpdateRefusal(result.RefusalKey);
+        _log(why);
+        return State = ServerState.Stopped(0, why);
+    }
+
+    /// <summary>ЯВНЫЙ ВЫБОР ЧЕЛОВЕКА: поднять сервер на общем (чужом) движке с предупреждением.</summary>
+    public ServerState StartSharedEngine(TimeSpan timeout)
+    {
+        _forceShared = true;
+
+        try { return Start(timeout); }
+        finally { _forceShared = false; }
+    }
+
+    /// <summary>Сверить свой сервер один раз; отказ записи/чтения даёт «сверять не с чем».</summary>
+    private void EnsureEngineHealth()
+    {
+        var stateDir = _files.StateDirectory();
+        var engineDir = _ownEngineDir();
+
+        if (stateDir.Length == 0 || engineDir.Length == 0)
+        {
+            _health = EngineHealthReport.Unknown;
+            return;
+        }
+
+        _health = EngineHealth.Check(engineDir, stateDir);
+    }
+
     private int ActivePort()
     {
-        lock (_gate) return _adoptedPort > 0 ? _adoptedPort : _port;
+        // Только под `_gate`: для чтения без замка наружу отдаётся снимок `_activePortView`.
+        return _adoptedPort > 0 ? _adoptedPort : _port;
     }
+
+    /// <summary>
+    /// ОПУБЛИКОВАТЬ СНИМОК ПОРТА — ЗОВЁТСЯ ТОЛЬКО ПОД `_gate`, ТАМ ГДЕ МЕНЯЕТСЯ `_port`/`_adoptedPort`.
+    /// Читать снимок можно БЕЗ замка (см. <see cref="Port"/>): он атомарен, а замок на время
+    /// операции (включая перезапуск) держится целиком, и ждать его нитке интерфейса нельзя.
+    /// </summary>
+    private void PublishPort() => _activePortView = _adoptedPort > 0 ? _adoptedPort : _port;
 
     // --- состояние ---------------------------------------------------------
 
@@ -725,6 +1075,10 @@ public sealed class ServerController : IServerControl, IDisposable
             var port = ActivePort();
             if (port <= 0)
             {
+                // F6: ЛИПКИЙ ОТКАЗ — до новой попытки. Он главнее прочих ответов: человек уже
+                // нажал «Запустить», и причина, которую он увидел, не должна гаснуть через секунду.
+                if (_lastStartRefusal.Length > 0)
+                    return State = ServerState.Stopped(0, _lastStartRefusal);
                 // Отказ поднять свой сервер повторяется, пока он верен: панель перечитывает
                 // состояние каждую секунду, и причина, живущая одно мгновение, — это «нажал,
                 // и ничего не произошло» (нашла приёмка 26.09.2026). Причина гаснет вместе
@@ -739,7 +1093,13 @@ public sealed class ServerController : IServerControl, IDisposable
 
                 // ЗАПИСЬ О СВОЁМ СЕРВЕРЕ НЕ УБИРАЕТСЯ (файл занят или закрыт правами). Это не
                 // «сервер не запущен»: панель не может привести в порядок СВОЮ запись, и об этом
-                // она говорит словами — иначе предел попыток был бы тишиной, а не ответом.
+                // t33: СВЕРКА СОСТАВА — ДО ответов «порт свободен» и «не запускался»:
+                // в BROKEN окно обязано сразу предложить оба пути (ремонт и общий сервер).
+                if (_health == EngineHealthReport.Unknown) EnsureEngineHealth();
+
+                if (_health.Broken && _lastStartRefusal.Length == 0 && _lastCrashDetail.Length == 0)
+                    return State = ServerState.Stopped(0, _health.BrokenText);
+
                 // Причина держится, пока верна, и гаснет вместе с записью.
                 if (_forgetRefusal.Length > 0) return State = ServerState.Stopped(0, _forgetRefusal);
 
@@ -747,8 +1107,17 @@ public sealed class ServerController : IServerControl, IDisposable
                 // «порт свободен» здесь было бы ложью, а «ещё не запускался» — тем более.
                 if (listenerUnknownPort > 0) return State = ListenerUnknown(listenerUnknownPort);
 
+                // A-2: ПОСЛЕДНИЙ СБОЙ ДЕРЖИТСЯ В ОКНЕ. Пока человек не запустил сервер заново,
+                // окно называет код и причину, а не общее «сервер ещё не запускался».
+                if (_lastCrashDetail.Length > 0)
+                    return State = ServerState.Stopped(0, _lastCrashDetail, _lastCrashEvidence);
+
                 return State = ServerState.Stopped(0, PanelStrings.SrvNotStartedYet);
             }
+
+            // ВРЕМЯ ПРОБЫ — ОТСЮДА (t8): «порт ответил за 3 мс» и «порт молчал 4 с» — разные факты,
+            // и раньше ни один из них в журнал не попадал.
+            var probeStarted = _clock();
 
             var listener = _probe.ListenerPid(port);
             if (listener < 0)
@@ -815,6 +1184,8 @@ public sealed class ServerController : IServerControl, IDisposable
             // ещё не отвечает. Сбрасывается сам, как только сервер ответил или процесс ушёл:
             // это не догадка, а следствие того же осмотра, из которого собрано состояние.
             _engineStillStarting = _process is not null && !_process.HasExited && !state.IsRunning;
+
+            NoteProbe(state, _clock() - probeStarted);
 
             return State = state;
         }
@@ -901,8 +1272,18 @@ public sealed class ServerController : IServerControl, IDisposable
         if (!_probe.AnswersFingerprint(saved.Port)) return false;
 
         _port = saved.Port;
+        PublishPort();
         _ownPid = saved.Pid;
         Owner = ServerOwner.Panel;
+
+        // t33: УЗНАННЫЙ СЕРВЕР МОГ БЫТЬ ПОДНЯТ НА ОБЩЕМ — предупреждение остаётся и после перезапуска.
+        if (saved.EnginePath.Length > 0)
+        {
+            _runningEnginePath = saved.EnginePath;
+            _runningEngineVersion = saved.EngineVersion;
+            _runningEngineForeign = _ownEngineDir().Length > 0
+                && !OwnEngine.IsOwnBinPath(saved.EnginePath, _ownEngineDir());
+        }
 
         // СЕРВЕР ПРИНЯТ — И ПОД НАБЛЮДЕНИЕМ (DEF-057): без дескриптора его смерть была бы тишиной.
         WatchRecordedOwn(saved.Pid, saved.StartTicks);
@@ -997,6 +1378,7 @@ public sealed class ServerController : IServerControl, IDisposable
         var enginePath = runningBin.Length > 0 ? runningBin : record?.EnginePath ?? string.Empty;
 
         _port = port;
+        PublishPort();
         _ownPid = pid;
         _ownEnginePath = enginePath;
         Owner = ServerOwner.Panel;
@@ -1040,6 +1422,7 @@ public sealed class ServerController : IServerControl, IDisposable
         if (!_probe.AnswersFingerprint(saved.Port)) return false;
 
         _port = saved.Port;
+        PublishPort();
         _ownPid = listener;
         _ownEnginePath = runningBin;
         Owner = ServerOwner.Panel;
@@ -1110,6 +1493,7 @@ public sealed class ServerController : IServerControl, IDisposable
 
         ClearOwnServerFiles();
         _port = 0;
+        PublishPort();
         _ownPid = 0;
 
         if (ReadOwnServerFile().Trim().Length == 0)
@@ -1299,7 +1683,7 @@ public sealed class ServerController : IServerControl, IDisposable
         // строкой при выдаче этих делегатов (`ServerStateFilesSuppressedLog`).
         if (!_files.Persists) return;
 
-        var pid = _process?.Id ?? 0;
+        var pid = _process is null ? 0 : EnginePidFor(_process.Id);
         var ticks = pid > 0 ? _probe.StartTicks(pid) : 0;
 
         if (pid <= 0 || ticks <= 0)
@@ -1375,9 +1759,40 @@ public sealed class ServerController : IServerControl, IDisposable
     /// <summary>Своя ссылка. Пусто, если сервер не наш или ссылки у него нет.</summary>
     private string OwnEntryLink()
     {
-        lock (_gate)
+        // ЧИТАЕТСЯ БЕЗ ЗАМКА (дефект 05.12.2026): ссылку спрашивает нитка интерфейса (калитка
+        // телефона поднимает подписку из обработчика смены состояния, дверь «Открыть агента» —
+        // по щелчку), а замок контроллера держит операция с сервером — до 240 секунд.
+        if (_owner != ServerOwner.Panel) return string.Empty;
+
+        var port = _port;
+        if (port <= 0) return string.Empty;
+
+        if (_entryLink.Length == 0 || !EntryLinkDecisions.MatchesPort(_entryLink, port))
+            RefreshOwnEntryLink(port);
+
+        // Отдаём только ссылку ЭТОГО порта: чужой адрес в ответе означал бы, что кнопка входа
+        // открывает не тот сервер.
+        return EntryLinkDecisions.MatchesPort(_entryLink, port) ? _entryLink : string.Empty;
+    }
+
+    /// <summary>
+    /// ДОЧИТАТЬ ССЫЛКУ ВХОДА С ДИСКА, НЕ ВСТАВАЯ В ОЧЕРЕДЬ ЗА ЗАМКОМ (дефект 05.12.2026).
+    ///
+    /// **От какого случая.** Каждое новое состояние сервера зовёт подписчиков на нитке интерфейса
+    /// (`Changed`), а калитка телефона в ответ спрашивает вход. Ждать `_gate` здесь значило бы
+    /// замерзать окну на всю операцию: живой перезапуск — 4,5 с, старт — до 240 с.
+    ///
+    /// **Что здесь и чего нет.** Замок берётся БЕЗ ожидания (`Monitor.TryEnter`): занят — значит
+    /// прямо сейчас идёт работа, и честный ответ — то, что уже известно в памяти. Файл читается
+    /// не чаще раза в `_entryLinkRetry` — как и раньше: спрашивают ссылку каждую секунду.
+    /// </summary>
+    private void RefreshOwnEntryLink(int port)
+    {
+        if (!Monitor.TryEnter(_gate)) return;
+
+        try
         {
-            if (Owner != ServerOwner.Panel || _port <= 0) return string.Empty;
+            if (_owner != ServerOwner.Panel || _port != port) return;
 
             // Запомненная ссылка годится, только пока она про ЭТОТ порт: про другой она мусор,
             // и держать её значило бы не прочитать файл заново (дефект найден 17.10.2026).
@@ -1387,33 +1802,21 @@ public sealed class ServerController : IServerControl, IDisposable
                 _entryLinkRetryAt = 0;
             }
 
-            // Файл читается не «один раз за прогон», а до тех пор, пока ссылки нет: в первый миг
-            // после старта панели его может ещё не быть, а чтение может не удаться (файл занят).
-            // Прежняя защёлка закрывалась навсегда — ссылка, появившаяся позже, не доезжала до
-            // калитки без перезапуска панели (замер 17.10.2026, цикл V-02 §r4: за 3 с и 96
-            // обращений — ни одного попадания). Повтор — не чаще одного раза в `_entryLinkRetry`:
-            // спрашивают ссылку каждую секунду (окно перерисовывается).
-            if (_entryLink.Length == 0)
-            {
-                var now = Environment.TickCount64;
-                if (now >= _entryLinkRetryAt)
-                {
-                    _entryLinkRetryAt = now + (long)_entryLinkRetry.TotalMilliseconds;
-                    var candidate = EntryLinkDecisions.ReadFile(ReadEntryLinkFile()).Url;
+            if (_entryLink.Length > 0) return;
 
-                    // ЗАПИСЬ — ПОД ТЕМ ЖЕ ЗАМКОМ, что и защёлка. Прежний код записывал поле ПОСЛЕ
-                    // освобождения замка, и второй спрашивающий (калитка и окно спрашивают ссылку
-                    // одновременно), вошедший между этими действиями, видел пустое поле при уже
-                    // прочитанной ссылке и отвечал «входа нет» (замер 17.10.2026: 1 пустой ответ
-                    // из 30 заходов с ждущим потоком — это и был редкий флейк сторожевой проверки
-                    // «вход, появившийся после старта, доезжает без перезапуска»).
-                    if (EntryLinkDecisions.MatchesPort(candidate, _port)) _entryLink = candidate;
-                }
-            }
+            var now = Environment.TickCount64;
+            if (now < _entryLinkRetryAt) return;
 
-            // Отдаём только ссылку ЭТОГО порта: чужой адрес в ответе означал бы, что кнопка входа
-            // открывает не тот сервер.
-            return EntryLinkDecisions.MatchesPort(_entryLink, _port) ? _entryLink : string.Empty;
+            _entryLinkRetryAt = now + (long)_entryLinkRetry.TotalMilliseconds;
+            var candidate = EntryLinkDecisions.ReadFile(ReadEntryLinkFile()).Url;
+
+            // ЗАПИСЬ — ПОД ТЕМ ЖЕ ЗАМКОМ, что и защёлка: второй спрашивающий (калитка и окно
+            // спрашивают одновременно) не должен увидеть пустое поле при уже прочитанной ссылке.
+            if (EntryLinkDecisions.MatchesPort(candidate, _port)) _entryLink = candidate;
+        }
+        finally
+        {
+            Monitor.Exit(_gate);
         }
     }
 
@@ -1427,13 +1830,12 @@ public sealed class ServerController : IServerControl, IDisposable
     /// </summary>
     private string ForeignEntryLink()
     {
-        lock (_gate)
-        {
-            if (Owner != ServerOwner.Adopted) return string.Empty;
+        // ЧИТАЕТСЯ БЕЗ ЗАМКА по той же причине, что и своя ссылка: калитка и окно спрашивают
+        // её с нитки интерфейса, а замок держит операция.
+        if (_owner != ServerOwner.Adopted) return string.Empty;
 
-            var port = ActivePort();
-            return port > 0 && _fallbackCheckedPort == port ? _fallbackLink : string.Empty;
-        }
+        var port = _activePortView;
+        return port > 0 && _fallbackCheckedPort == port ? _fallbackLink : string.Empty;
     }
 
     /// <summary>
@@ -1467,8 +1869,10 @@ public sealed class ServerController : IServerControl, IDisposable
         var probe = local ? _linkProbe(candidate) : LinkProbe.Failed2;
         var link = EntryLinkDecisions.UsableFallback(candidate, port, probe) ? candidate : string.Empty;
 
-        _fallbackCheckedPort = port;
+        // ПОРЯДОК ПУБЛИКАЦИИ ВАЖЕН: сначала ответ, потом порт. Читатель БЕЗ замка сверяет порт
+        // и ссылку двумя чтениями — обратный порядок показал бы проверенный порт с ещё старой ссылкой.
         _fallbackLink = link;
+        _fallbackCheckedPort = port;
 
         if (link.Length > 0)
         {
@@ -1522,16 +1926,31 @@ public sealed class ServerController : IServerControl, IDisposable
     /// она остаётся в журнале, в отчёте окружения в настройках (<c>ServerAdoptedFormat</c>) и
     /// в карточке найденного сервера — там строки не менялись.
     /// </summary>
-    private string RunningDetail(int port) => Owner switch
+    private string RunningDetail(int port)
     {
-        ServerOwner.Adopted when ConsentRemembered =>
-            string.Format(CultureInfo.CurrentCulture, PanelStrings.SrvAnswersFormat, port),
+        var state = Owner switch
+        {
+            ServerOwner.Adopted when ConsentRemembered =>
+                string.Format(CultureInfo.CurrentCulture, PanelStrings.SrvAnswersFormat, port),
 
-        ServerOwner.Adopted =>
-            string.Format(CultureInfo.CurrentCulture, PanelStrings.SrvAnswersAdoptedFormat, port),
+            ServerOwner.Adopted =>
+                string.Format(CultureInfo.CurrentCulture, PanelStrings.SrvAnswersAdoptedFormat, port),
 
-        _ => string.Format(CultureInfo.CurrentCulture, PanelStrings.SrvAnswersFormat, port),
-    };
+            _ => string.Format(CultureInfo.CurrentCulture, PanelStrings.SrvAnswersFormat, port),
+        };
+
+        // ПУТЬ И ВЕРСИЯ — НЕ В ВЕРДИКТЕ (t74): владелец увидел длинную служебную строку
+        // «Сервер DSH своего сервера: ~\AppData\...node_modules... (версия ...)» — её нет в макете.
+        // Свой сервер называет ответ и порт; путь/версия остаются в журнале и отчёте окружения.
+        if (!_runningEngineForeign || _runningEnginePath.Length == 0) return state;
+
+        var version = _runningEngineVersion.Length > 0
+            ? _runningEngineVersion
+            : PanelStrings.EnvValueUnknown;
+
+        return state + " " + string.Format(CultureInfo.CurrentCulture, Loc.T("SrvEngineForeignFormat"), version)
+            + " " + string.Format(CultureInfo.CurrentCulture, Loc.T("SrvEngineForeignNote"));
+    }
 
     // --- разведка: найти чужой сервер --------------------------------------
 
@@ -1631,6 +2050,7 @@ public sealed class ServerController : IServerControl, IDisposable
         }
 
         _adoptedPort = found.Port;
+        PublishPort();
         _adoptedPid = found.Pid;
         _adoptedStartTicks = startedAt;
         Owner = ServerOwner.Adopted;
@@ -1667,6 +2087,14 @@ public sealed class ServerController : IServerControl, IDisposable
     /// </summary>
     public ServerState Start(TimeSpan timeout)
     {
+        // НОВАЯ ПОПЫТКА — ПРОШЛЫЙ СБОЙ БОЛЬШЕ НЕ ПОСЛЕДНИЙ (A-2): окно снова говорит о запуске.
+        _lastCrashDetail = string.Empty;
+        _lastCrashEvidence = null;
+        _lastStartRefusal = string.Empty;
+        _runningEnginePath = string.Empty;
+        _runningEngineVersion = string.Empty;
+        _runningEngineForeign = false;
+
         _startAttempt = true;
         _engineStillStarting = false;
 
@@ -1731,7 +2159,8 @@ public sealed class ServerController : IServerControl, IDisposable
             // Замок пропустил — прежний отказ больше не верен, и показывать его нельзя.
             _startRefusal = string.Empty;
 
-            var engine = _locateEngine();
+            // t33: ОБЩИЙ СЕРВЕР — ТОЛЬКО ПО ЯВНОМУ ВЫБОРУ ЧЕЛОВЕКА (`StartSharedEngine`).
+            var engine = _forceShared ? _locateSharedEngine() : _locateEngine();
             if (engine is null)
             {
                 // ДИАГНОСТИКА ОТДЕЛЬНОЙ ЖУРНАЛЬНОЙ СТРОКОЙ (S-11, пачка B). Прежде пути поиска
@@ -1749,6 +2178,60 @@ public sealed class ServerController : IServerControl, IDisposable
             // иначе после обновления движка панель не скажет, что именно работает.
             _ownEnginePath = engine.BinPath;
 
+            if (_forceShared)
+            {
+                _log(string.Format(
+                    CultureInfo.CurrentCulture,
+                    Loc.T("SrvEngineForeignLogFormat"),
+                    DshPanel.Shell.DisplayMask.Path(engine.BinPath),
+                    OwnEngine.VersionOf(engine.BinPath)));
+            }
+
+            // A-9/A-10: СВЕРКА СОСТАВА ПЕРЕД ПОДЪЁМОМ.
+            // t33: ОБЩИЙ СЕРВЕР — ЯВНЫЙ ВЫБОР ЧЕЛОВЕКА: свой в этот раз не сверяется и не блокирует.
+            var healthStateDir = _files.StateDirectory();
+            var health = _forceShared
+                ? EngineHealthReport.Unknown
+                : EngineHealth.Check(_ownEngineDir(), healthStateDir);
+
+            _health = health;
+
+            if (health.Broken)
+            {
+                _log(health.LogText);
+
+                // F6: повреждённый сервер — ЛИПКИЙ отказ: причина не гаснет на следующем опросе.
+                // Прочие отказы (чужой на порту) липкими не делаются: их причина исчезает вместе с ней.
+                _lastStartRefusal = health.BrokenText;
+                return Refuse(health.BrokenText);
+            }
+
+            // Сверять было не с чем — это НЕ «цел»: говорим как есть, не выдавая за проверку.
+            if (!health.Checked && healthStateDir.Length > 0
+                && File.Exists(Path.Combine(healthStateDir, EngineHealth.RecordFileName)))
+                _log(Loc.T("SrvEngineUncheckableNote"));
+
+            // ЧЕМ ПОДНИМАЕМ — ВИДНО В ОКНЕ (A-1/S02): путь, версия и предупреждение, если сервер не наш.
+            var ownDir = _ownEngineDir();
+            _runningEnginePath = engine.BinPath;
+            _runningEngineVersion = OwnEngine.VersionOf(engine.BinPath);
+            _runningEngineForeign = _forceShared
+                || (ownDir.Length > 0 && !OwnEngine.IsOwnBinPath(engine.BinPath, ownDir));
+
+            var versionWords = _runningEngineVersion.Length > 0
+                ? _runningEngineVersion
+                : PanelStrings.EnvValueUnknown;
+
+            // t33: ПРО ОБЩИЙ СЕРВЕР УЖЕ СКАЗАНО СТРОКОЙ ВЫШЕ (перед сверкой состава) — вторую
+            // такую же не пишем: журнал «плохого дня» не должен повторять одну правду дважды.
+            if (!_forceShared)
+            {
+                _log(_runningEngineForeign
+                    ? string.Format(CultureInfo.CurrentCulture, Loc.T("SrvEngineForeignLogFormat"),
+                        Shell.DisplayMask.Path(engine.BinPath), versionWords)
+                    : string.Format(CultureInfo.CurrentCulture, PanelStrings.SrvOwnServerEngineLogFormat,
+                        Shell.DisplayMask.Path(engine.BinPath), versionWords));
+            }
             if (port != requested)
                 _log(string.Format(CultureInfo.CurrentCulture, PanelStrings.SrvPortReplacedLogFormat, requested, port));
 
@@ -1758,14 +2241,31 @@ public sealed class ServerController : IServerControl, IDisposable
             // нет» — хуже отказа. Чужой занявший порт — прежние слова отказа (DEF-074, §4.4).
             if (!FreePort.CanBind(port, _mayOccupyOwnerPort))
             {
+                // КТО ДЕРЖИТ ПОРТ — НАЗВАТЬ (t8): без этого «порт занят» одинаково выглядит
+                // и при чужой программе, и при нашем же сервере, о котором панель забыла.
+                var holder = _probe.ListenerPid(port);
+
+                _log(LogEvent.Warning(LogCode.ServerBindFail, "порт нельзя занять: панель на другой молча не съезжает")
+                    .With("port", port)
+                    .With("holder", holder > 0
+                        ? "pid:" + holder.ToString(CultureInfo.InvariantCulture)
+                        : holder < 0 ? "unknown" : "none")
+                    .Format(_clock()));
+
                 return Fail(string.Format(CultureInfo.CurrentCulture, PanelStrings.SrvPortBusyStartFormat, port));
             }
 
             _port = port;
+            PublishPort();
             ClearAdopted();
             _engineTail.Clear();
             _lastEngineLine = string.Empty;
             _exitReported = false;
+
+            // СЧЁТЧИКИ И ПАМЯТЬ ПРОБЫ — С НУЛЯ НА КАЖДОМ ЗАПУСКЕ (t8): иначе «свёрнуто» считалось бы
+            // через два запуска, а первая проба нового сервера не сказала бы ни слова.
+            _engineLinesDropped = 0;
+            _probeKey = string.Empty;
 
             // «ЭТОТ ПРОЦЕСС ПОГАСИТ ПАНЕЛЬ» — сбрасывается на КАЖДОМ запуске (t15, 18.10.2026):
             // флаг пережил бы прошлый запуск и приписал панели чужое падение.
@@ -1784,16 +2284,29 @@ public sealed class ServerController : IServerControl, IDisposable
             // навсегда, и поднятый движок упёрся бы в него первой же записью (замер 10.10.2026).
             ClearStaleEngineLocks();
 
+            // НАЧАЛО ПОПЫТКИ — СТРОКОЙ ДО ПРОЦЕССА (t8): если движок упадёт, будет видно,
+            // с чем именно его поднимали, и сколько это длилось.
+            _startedAt = _clock();
+
+            _log(LogEvent.Info(LogCode.ServerStartTry, "поднимаю свой сервер DSH")
+                .With("port", port)
+                .With("engine", OwnEngine.VersionOf(engine.BinPath))
+                .With("home", _dshHome)
+                .With("work", workDir)
+                .With("first-run", FirstRunLooks)
+                .Format(_clock()));
+
             if (!TryStartProcess(engine, port, workDir, out var error))
             {
                 _port = 0;
+                PublishPort();
                 return Fail(error);
             }
 
             Owner = ServerOwner.Panel;
             _ownPid = OwnProcessId();
 
-            _log(EngineStartedLogLine(_process!.Id, port, _dshHome, workDir));
+            _log(EngineStartedLogLine(EnginePidFor(_process!.Id), port, _dshHome, workDir));
 
             // Порт теперь НАШ — и если он же лежал в запомненном согласии на найденный сервер,
             // прежнее согласие больше не верно: оно было про «найденный сервер», а на этом порту
@@ -1927,9 +2440,19 @@ public sealed class ServerController : IServerControl, IDisposable
         }
     }
 
-    private bool TryStartProcess(DshEngine engine, int port, string workDir, out string error)
+    internal bool TryStartProcess(DshEngine engine, int port, string workDir, out string error)
     {
         error = string.Empty;
+        _enginePid = 0;
+
+        // ВЫВОД ДВИЖКА ЖИВЁТ В ФАЙЛЕ, А НЕ В ТРУБЕ ПАНЕЛИ (t32, круг 13). Труба stdout/stderr
+        // привязана к процессу панели: панель завершилась — труба умерла, движок на следующей
+        // записи получил broken pipe и вышел кодом 1, не сумев сказать причину. Теперь между
+        // панелью и движком стоит хост (EngineHostScript): файл открывает ОН и трубы держит ОН.
+        var logsDirectory = _files.StateDirectory();
+        var useHost = logsDirectory.Length > 0 && EngineHostScript.Ensure(logsDirectory);
+
+        if (useHost) EngineHostScript.DeleteDeadHandshakes(logsDirectory);
 
         var start = new ProcessStartInfo(engine.NodePath)
         {
@@ -1942,12 +2465,28 @@ public sealed class ServerController : IServerControl, IDisposable
             StandardErrorEncoding = new UTF8Encoding(false),
         };
 
-        start.ArgumentList.Add(engine.BinPath);
-        start.ArgumentList.Add("web");
-        start.ArgumentList.Add("--no-open");
-        start.ArgumentList.Add("--port");
-        start.ArgumentList.Add(port.ToString(CultureInfo.InvariantCulture));
-
+        if (useHost)
+        {
+            // Хост — прямой ребёнок панели, движок — его ребёнок. Аргументы: каталог состояния,
+            // node, bin.json, порт и пределы файла — из домена, чтобы числа не разъехались.
+            start.ArgumentList.Add(EngineHostScript.PathFor(logsDirectory));
+            start.ArgumentList.Add(logsDirectory);
+            start.ArgumentList.Add(engine.NodePath);
+            start.ArgumentList.Add(engine.BinPath);
+            start.ArgumentList.Add(port.ToString(CultureInfo.InvariantCulture));
+            start.ArgumentList.Add(EngineStderrLog.MaxFileBytes.ToString(CultureInfo.InvariantCulture));
+            start.ArgumentList.Add(EngineStderrLog.MaxFiles.ToString(CultureInfo.InvariantCulture));
+        }
+        else
+        {
+            // Без каталога состояния журнала нет и хосту некуда писать: движок поднимается как раньше.
+            // Это НАЗВАННОЕ ограничение: в таком прогоне сервер живёт только вместе с панелью.
+            start.ArgumentList.Add(engine.BinPath);
+            start.ArgumentList.Add("web");
+            start.ArgumentList.Add("--no-open");
+            start.ArgumentList.Add("--port");
+            start.ArgumentList.Add(port.ToString(CultureInfo.InvariantCulture));
+        }
         // Домашний каталог движка — СВОЙ. Это и есть изоляция: панель не касается ~/.dsh владельца.
         start.Environment["DSH_HOME"] = _dshHome;
 
@@ -1960,8 +2499,7 @@ public sealed class ServerController : IServerControl, IDisposable
         start.Environment["Path"] = $"{nodeDir};{npmDir};{path}";
 
         var process = new Process { StartInfo = start, EnableRaisingEvents = true };
-        process.OutputDataReceived += (_, e) => Remember(e.Data);
-        process.ErrorDataReceived += (_, e) => Remember(e.Data);
+        // Живая лента хост-процесса читается ПОСЛЕ старта: только там известен его номер (рукопожатие).
 
         try
         {
@@ -1970,6 +2508,48 @@ public sealed class ServerController : IServerControl, IDisposable
                 error = PanelStrings.SrvEngineStartRefused;
                 return false;
             }
+
+            // ФАЙЛ ВЫВОДА ДВИЖКА ЗАВОДИТСЯ НА СТАРТЕ (DEF-186), но ПИШЕТ ЕГО ХОСТ (t32): у панели
+            // трубы движка больше нет. Имя — по номеру ДВИЖКА; панель только убедится, что файл есть,
+            // и уберёт старые файлы (t9).
+            // НОМЕР ДВИЖКА ДЛЯ ЖУРНАЛА И ЗАПИСИ «ЭТОТ СЕРВЕР НАШ». Хост сообщает его сам: его
+            // собственный номер был бы чужим, и после перезапуска панель не узнала бы сервер по порту.
+            if (useHost)
+            {
+                _enginePid = EngineHostScript.WaitForEnginePid(
+                    logsDirectory, process.Id, TimeSpan.FromSeconds(5));
+
+                if (_enginePid <= 0) _log(PanelStrings.SrvEngineHostNoPidNote);
+            }
+
+            // ФАЙЛ ВЫВОДА ЗАВОДИТСЯ (DEF-186) и здесь же убираются старые файлы (t9): имя — по
+            // номеру ДВИЖКА, а не хоста. Хост уже мог его создать; Touch только убедится, что файл есть.
+            var stderrLog = OpenEngineStderrLog(_enginePid > 0 ? _enginePid : process.Id);
+
+            // F5: ПУТЬ ЖУРНАЛА — НА СТАРТЕ, маской. И причина, если завести не удалось:
+            // иначе «файла нет» после падения будет загадкой.
+            if (stderrLog is null || stderrLog.CurrentPath.Length == 0)
+            {
+                _log(Loc.T("SrvEngineLogUnavailableNote"));
+            }
+            else
+            {
+                _log(string.Format(
+                    CultureInfo.CurrentCulture,
+                    Loc.T("SrvEngineLogStartedFormat"),
+                    DshPanel.Shell.DisplayMask.Path(stderrLog.CurrentPath)));
+
+                if (stderrLog.Failure is { Length: > 0 } why)
+                    _log(string.Format(
+                        CultureInfo.CurrentCulture, Loc.T("SrvEngineLogWriteFailedFormat"), why));
+            }
+
+            // ЖИВАЯ ЛЕНТА ДЛЯ ПАНЕЛИ: хост отдаёт СЫРЫЕ строки движка (без метки) — их помнит
+            // Remember (хвост для кадра, отчёта и улик). Файл пишет ХОСТ, а не панель: вторая
+            // запись сюда раздвоила бы строки и пережила бы смерть панели только у хоста.
+            process.OutputDataReceived += (_, e) => Remember(e.Data);
+
+            process.ErrorDataReceived += (_, e) => Remember(e.Data);
 
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
@@ -1986,6 +2566,36 @@ public sealed class ServerController : IServerControl, IDisposable
     }
 
     /// <summary>
+    /// ЗАВЕСТИ ФАЙЛ ВЫВОДА ДВИЖКА для только что запущенного процесса (DEF-186).
+    ///
+    /// **Где он лежит.** В каталоге состояния панели, который отдаёт <see cref="ServerStateFiles"/>:
+    /// у обычного запуска это <c>%LOCALAPPDATA%\DshPanel2\state</c>, у изолированного — тот же
+    /// <c>state</c> ПОД КОРНЕМ ПРОГОНА (потому что файлы состояния берутся у <c>AppPaths</c>).
+    /// Каталога нет (прогон без права на данные панели) — файла не будет, и сервер от этого
+    /// не страдает: журнал — улика, а не условие работы.
+    /// </summary>
+    private EngineStderrLog? OpenEngineStderrLog(int pid)
+    {
+        CloseEngineStderrLog();
+
+        var directory = _files.StateDirectory();
+
+        _engineStderrLog = EngineStderrLog.TryOpen(directory, pid, _clock);
+
+        return _engineStderrLog;
+    }
+
+    /// <summary>ЗАКРЫТЬ ФАЙЛ ВЫВОДА: строки после этого не пишутся (файл остаётся на диске).</summary>
+    private void CloseEngineStderrLog()
+    {
+        lock (_gate)
+        {
+            _engineStderrLog?.Dispose();
+            _engineStderrLog = null;
+        }
+    }
+
+    /// <summary>
     /// Ждать, пока сервер ответит. Терпеливо и без сдачи: первый запуск в чистом профиле
     /// достраивает его около минуты, и это НЕ ошибка (ровно на этом v1 потеряла 11 прогонов).
     /// </summary>
@@ -1997,7 +2607,24 @@ public sealed class ServerController : IServerControl, IDisposable
         {
             Thread.Sleep(300);
             var current = Refresh();
-            if (current.IsRunning) return current;
+            if (current.IsRunning)
+            {
+                var took = _startedAt is { } since ? _clock() - since : TimeSpan.Zero;
+
+                _log(LogEvent.Info(LogCode.ServerReady, "сервер DSH ответил")
+                    .With("pid", current.Pid)
+                    .With("port", current.Port)
+                    .With("dur", took)
+                    .Format(_clock()));
+
+                _log(LogEvent.Info(LogCode.ServerStartOk, "сервер DSH поднят")
+                    .With("pid", current.Pid)
+                    .With("port", current.Port)
+                    .With("dur", took)
+                    .Format(_clock()));
+
+                return current;
+            }
 
             if (_process is null || _process.HasExited) break;
         }
@@ -2013,6 +2640,12 @@ public sealed class ServerController : IServerControl, IDisposable
             // ЭТО НЕ НЕУДАЧА, А ПРОДОЛЖЕНИЕ ПОПЫТКИ (DEF-054): проверка первого запуска смотрит
             // на этот флаг и молчит, пока сервер достраивается.
             _engineStillStarting = true;
+
+            _log(LogEvent.Warning(LogCode.ServerStartFail, "старт не дал ответа за отведённый срок: сервер жив и продолжает подниматься")
+                .With("reason", "still-starting")
+                .With("port", _port)
+                .With("dur", _startedAt is { } started ? _clock() - started : TimeSpan.Zero)
+                .Format(_clock()));
 
             return State = ServerState.Stopped(_port, detail);
         }
@@ -2052,7 +2685,7 @@ public sealed class ServerController : IServerControl, IDisposable
 
             var port = _port;
             StopWarning.Say(_log, _notify, own: true, port);
-            _log(string.Format(CultureInfo.CurrentCulture, PanelStrings.SrvStoppingEngineLogFormat, process.Id));
+            _log(string.Format(CultureInfo.CurrentCulture, PanelStrings.SrvStoppingEngineLogFormat, EnginePidFor(process.Id)));
 
             // ПАНЕЛЬ ГАСИТ САМА — и запись о завершении скажет именно это (t15, 18.10.2026).
             // `_exitReported` выставляется ДО гашения: иначе гонка «процесс уже умер, Refresh
@@ -2077,7 +2710,15 @@ public sealed class ServerController : IServerControl, IDisposable
                 _log(string.Format(CultureInfo.CurrentCulture, PanelStrings.SrvStopEngineFailedLogFormat, ex.GetType().Name, ex.Message));
             }
 
-            JournalEngineExit(process.Id, exitCode, stoppedByPanel: true);
+            JournalEngineExit(EnginePidFor(process.Id), exitCode, stoppedByPanel: true);
+            _enginePid = 0;
+
+            // ГАШЕНИЕ — ТОЖЕ ВЫХОД (DEF-186): дочитать потоки и закрыть файл вывода движка.
+            // Последние строки перед убийством процесса — обычно и есть причина, ради которой журнал
+            // заводится; без параметров `WaitForExit` сразу после `WaitForExit(20_000)` добирает их.
+            try { process.WaitForExit(); } catch (Exception) { }
+
+            CloseEngineStderrLog();
 
             process.Dispose();
             _process = null;
@@ -2096,6 +2737,7 @@ public sealed class ServerController : IServerControl, IDisposable
             // разные утверждения, и человеку панель обязана показать второе.
             var released = WaitForPortRelease(port);
             _port = 0;
+            PublishPort();
 
             var state = released
                 ? ServerState.Stopped(0, PanelStrings.SrvStopped)
@@ -2164,6 +2806,7 @@ public sealed class ServerController : IServerControl, IDisposable
 
         ClearAdopted();
         _port = 0;
+        PublishPort();
 
         // Согласие здесь НЕ забывается намеренно: человек сказал, что это окружение его. Когда он
         // поднимет свой DSH снова, панель возьмёт его под управление молча — ровно это и значит
@@ -2215,6 +2858,7 @@ public sealed class ServerController : IServerControl, IDisposable
             _log(string.Format(CultureInfo.CurrentCulture, PanelStrings.SrvOwnGoneNothingToStopFormat, port));
             ClearOwnServerFiles();
             _port = 0;
+            PublishPort();
             _ownPid = 0;
             Owner = ServerOwner.None;
 
@@ -2256,6 +2900,7 @@ public sealed class ServerController : IServerControl, IDisposable
         if (cleared.EntryLink) _log(PanelStrings.SrvEntryLinkClearedLog);
 
         _port = 0;
+        PublishPort();
         _ownPid = 0;
         Owner = ServerOwner.None;
 
@@ -2365,6 +3010,7 @@ public sealed class ServerController : IServerControl, IDisposable
             if (ClearOwnServerFiles().EntryLink) _log(PanelStrings.SrvEntryLinkClearedLog);
 
             _port = port;
+            PublishPort();
             _ownPid = 0;
             Owner = ServerOwner.None;
             ClearAdopted();
@@ -2415,7 +3061,13 @@ public sealed class ServerController : IServerControl, IDisposable
     /// <summary>Последние строки вывода движка (уже с вырезанным токеном) — для отчётов проверок.</summary>
     public IReadOnlyList<string> EngineTail()
     {
-        lock (_gate) return _engineTail.ToArray();
+        lock (_tailGate) return _engineTail.ToArray();
+    }
+
+    /// <summary>Последняя строка вывода — под замком хвоста, а не контроллера (A-6).</summary>
+    private string LastEngineLine()
+    {
+        lock (_tailGate) return _lastEngineLine;
     }
 
     /// <summary>
@@ -2438,17 +3090,52 @@ public sealed class ServerController : IServerControl, IDisposable
         _adoptedPid = 0;
         _adoptedStartTicks = 0;
         Owner = ServerOwner.None;
+        PublishPort();
     }
+
+    /// <summary>
+    /// НОМЕР ДВИЖКА ДЛЯ ВСЕХ, КОМУ НУЖЕН «СЕРВЕР DSH», А НЕ ЕГО ХОСТ ВЫВОДА (t32).
+    /// Хост знает номер движка и сообщает его рукопожатием; пока номера нет (старый путь без
+    /// каталога состояния или хост не ответил) — берём номер прямого ребёнка: там это и есть движок.
+    /// </summary>
+    private int EnginePidFor(int fallbackPid) => _enginePid > 0 ? _enginePid : fallbackPid;
 
     private int OwnProcessId()
     {
         try
         {
-            return _process is not null && !_process.HasExited ? _process.Id : 0;
+            return _process is not null && !_process.HasExited ? EnginePidFor(_process.Id) : 0;
         }
         catch
         {
             return 0;
+        }
+    }
+
+    /// <summary>
+    /// КОД ВЫХОДА ПОДНЯТОГО ПРОЦЕССА — шов для проверки DEF-186.
+    ///
+    /// **Зачем шов.** Проверка «подставной движок пишет в stderr и падает кодом 1» обязана назвать
+    /// ИМЕННО код 1, а не «процесс завершился»: номер процесса из имени файла к этому мигу уже занят
+    /// другим, и `Process.GetProcessById` отвечает «не запущен». Код берётся у того же дескриптора,
+    /// которым владеет контроллер, — второго источника правды не заводится.
+    /// <c>null</c> — процесс не поднят или ещё жив.
+    /// </summary>
+    internal int? EngineProcessExitCode
+    {
+        get
+        {
+            lock (_gate)
+            {
+                try
+                {
+                    return _process is { HasExited: true } process ? process.ExitCode : null;
+                }
+                catch (InvalidOperationException)
+                {
+                    return null;
+                }
+            }
         }
     }
 
@@ -2471,27 +3158,63 @@ public sealed class ServerController : IServerControl, IDisposable
         var saved = OwnServerRecord.Parse(ReadOwnServerFile());
         if (saved is not { } record) return null;
 
-        lock (_gate)
-        {
-            if (Owner != ServerOwner.Panel || _ownPid <= 0 || record.Pid != _ownPid) return null;
-        }
+        // ЧИТАЕТСЯ БЕЗ ЗАМКА: процесс спрашивает нитка интерфейса (раскрытие строки «Сервер DSH»
+        // и отчёт окружения), а замок держит операция с сервером. Оба поля — `volatile`;
+        // несовпавший номер даёт честный `null`, а не чужой процесс (номера переиспользуются).
+        if (_owner != ServerOwner.Panel || _ownPid <= 0 || record.Pid != _ownPid) return null;
 
         return (record.Pid, record.StartTicks);
     }
 
     private ServerState Fail(string detail)
     {
-        var suffix = _lastEngineLine.Length == 0
+        var last = LastEngineLine();
+        var suffix = last.Length == 0
             ? string.Empty
-            : string.Format(CultureInfo.CurrentCulture, PanelStrings.SrvEngineLineSuffixFormat, _lastEngineLine);
+            : string.Format(CultureInfo.CurrentCulture, PanelStrings.SrvEngineLineSuffixFormat, last);
+        _log(LogEvent.Error(LogCode.ServerStartFail, "сервер DSH не поднялся")
+            .With("reason", detail)
+            .With("port", _port)
+            .With("last", last)
+            .With("dur", _startedAt is { } started ? _clock() - started : TimeSpan.Zero)
+            .Format(_clock()));
+
         _log(detail + suffix);
         _port = 0;
+        PublishPort();
         Owner = ServerOwner.None;
 
         // ПОПЫТКА КОНЧИЛАСЬ НЕУДАЧЕЙ — «ещё стартует» больше неправда (DEF-054).
         _engineStillStarting = false;
 
         return State = ServerState.Stopped(0, detail);
+    }
+
+    /// <summary>
+    /// СМЕНА СОСТОЯНИЯ СЕРВЕРА — СТРОКОЙ (t8). Пишется только ПЕРЕМЕНА, а не каждый осмотр:
+    /// осмотр идёт каждые две секунды, и строка на такт превратила бы журнал в шум.
+    ///
+    /// Зачем вообще: «сервер пропал в 14:03» — вопрос, на который журнал раньше не отвечал вовсе;
+    /// в окно смотрит только тот, кто в этот миг у экрана.
+    /// </summary>
+    private void NoteProbe(ServerState state, TimeSpan took)
+    {
+        var key = string.Concat(
+            state.Presence.ToString(), ":",
+            state.Port.ToString(CultureInfo.InvariantCulture), ":",
+            state.Pid.ToString(CultureInfo.InvariantCulture));
+
+        if (string.Equals(key, _probeKey, StringComparison.Ordinal)) return;
+
+        _probeKey = key;
+
+        _log(LogEvent.Info(LogCode.ServerProbe, "состояние сервера изменилось")
+            .With("presence", state.Presence.ToString())
+            .With("port", state.Port)
+            .With("pid", state.Pid)
+            .With("answer", state.IsRunning)
+            .With("dur", took)
+            .Format(_clock()));
     }
 
     /// <summary>
@@ -2504,6 +3227,7 @@ public sealed class ServerController : IServerControl, IDisposable
         _log(detail);
         _startRefusal = detail;
         _port = 0;
+        PublishPort();
         Owner = ServerOwner.None;
 
         // ОТКАЗ — это не «ещё стартует»: попытки не было вовсе (DEF-054).
@@ -2728,6 +3452,8 @@ public sealed class ServerController : IServerControl, IDisposable
         ScheduleDrop(DetachWatch());
 
         JournalEngineExit(pid, exitCode, stoppedByPanel: false, codeUnknown: codeUnknown);
+        // A-2: у узнанного по записи сервера хвоста в памяти нет — причина берётся из файла журнала.
+        _lastCrashDetail = BuildCrashDetail(pid, exitCode, codeUnknown, startedByPanel: false);
 
         ClearRecordedOwnAfterExit();
     }
@@ -2762,6 +3488,7 @@ public sealed class ServerController : IServerControl, IDisposable
         _watchReported = true;
 
         JournalEngineExit(pid, exitCode: null, stoppedByPanel: false, codeUnknown: true);
+        _lastCrashDetail = BuildCrashDetail(pid, exitCode: null, codeUnknown: true, startedByPanel: false);
 
         ClearRecordedOwnAfterExit();
         return true;
@@ -2778,6 +3505,7 @@ public sealed class ServerController : IServerControl, IDisposable
     private void ClearRecordedOwnAfterExit()
     {
         _port = 0;
+        PublishPort();
         _ownPid = 0;
         Owner = ServerOwner.None;
 
@@ -2785,7 +3513,7 @@ public sealed class ServerController : IServerControl, IDisposable
         _engineStillStarting = false;
 
         ClearOwnServerFiles();
-        State = ServerState.Stopped(0, PanelStrings.NotifyServerCrashedTitle);
+        State = ServerState.Stopped(0, PanelStrings.NotifyServerCrashedTitle, _lastCrashEvidence);
     }
 
     /// <summary>
@@ -2860,6 +3588,19 @@ public sealed class ServerController : IServerControl, IDisposable
     {
         if (_process is null || !_process.HasExited) return;
 
+        var process = _process;
+
+        // A-6: СНАЧАЛА ДОЧИТАТЬ ПОТОКИ, ПОТОМ СКЛАДЫВАТЬ ЗАПИСЬ (BAD-DAY, R1/R2).
+        // `WaitForExit` больше не держит `_gate`: обработчик вывода берёт свой `_tailGate` (Remember),
+        // поэтому дочитывание завершается и здесь, и при старте, — панель не встаёт.
+        try { process.WaitForExit(); } catch (Exception) { }
+
+        int? exitCode = null;
+        try { exitCode = process.ExitCode; } catch (Exception) { }
+
+        // ФАЙЛ ЗАКРЫТ ДО СБОРА ЗАПИСИ: последняя строка перед падением обязана попасть и в него.
+        CloseEngineStderrLog();
+
         if (!_exitReported)
         {
             _exitReported = true;
@@ -2868,13 +3609,21 @@ public sealed class ServerController : IServerControl, IDisposable
             // PID, код выхода и хвост вывода. `_stoppedByPanel` здесь обычно false; true он
             // бывает только тогда, когда панель уже сказала своё слово (тогда `_exitReported`
             // выставлен ею и сюда мы не попадаем вовсе).
-            JournalEngineExit(_process.Id, _process.ExitCode, _stoppedByPanel);
+            JournalEngineExit(EnginePidFor(process.Id), exitCode, _stoppedByPanel);
+
+            // A-2: причина — в ОКНО, а не только в журнал. Строка живёт до следующего запуска.
+            _lastCrashDetail = BuildCrashDetail(EnginePidFor(process.Id), exitCode, codeUnknown: false, startedByPanel: true);
+            _enginePid = 0;
         }
 
-        _process.Dispose();
+        process.Dispose();
         _process = null;
         if (Owner == ServerOwner.Panel) Owner = ServerOwner.None;
 
+        // F1: ПОРТ — НОЛЬ, как в ClearRecordedOwnAfterExit. Иначе следующий Refresh видит «порт N
+        // свободен» и затирает строку падения ещё до ветки, которая её отдаёт.
+        _port = 0;
+        PublishPort();
         // ПРОЦЕСС УШЁЛ — «ещё стартует» больше неправда (DEF-054): дальше это уже неудача,
         // и проверка первого запуска обязана иметь право её назвать.
         _engineStillStarting = false;
@@ -2884,6 +3633,49 @@ public sealed class ServerController : IServerControl, IDisposable
         // которого нет.
         _ownPid = 0;
         ClearOwnServerFiles();
+    }
+
+    /// <summary>
+    /// СТРОКА ПАДЕНИЯ ДЛЯ ОКНА (A-2, A-3): код + причина + где полный вывод. Хвост берётся из памяти,
+    /// а если панель его не слышала (узнанный по записи сервер) — из ФАЙЛА журнала: причина уже там,
+    /// и человеку не нужно знать, где её искать.
+    /// </summary>
+    private string BuildCrashDetail(int pid, int? exitCode, bool codeUnknown, bool startedByPanel)
+    {
+        var stateDir = _files.StateDirectory();
+        var logPath = string.IsNullOrWhiteSpace(stateDir) ? string.Empty : EngineStderrLog.PathFor(stateDir, pid);
+        var exists = logPath.Length > 0 && File.Exists(logPath);
+
+        var absence = !exists
+            ? string.IsNullOrWhiteSpace(stateDir)
+                ? EngineLogAbsence.StateUnavailable
+                : startedByPanel ? EngineLogAbsence.WriteFailed : EngineLogAbsence.NotStartedByPanel
+            : EngineLogAbsence.None;
+
+        var tail = EngineTail();
+
+        if (tail.Count == 0 && exists)
+        {
+            try { tail = File.ReadAllLines(logPath).Where(line => line.Trim().Length > 0).ToArray(); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        var bytes = exists ? new FileInfo(logPath).Length : 0;
+        var lines = exists ? tail.Count : 0;
+        var empty = exists && bytes == 0;
+
+        _log(ServerCrashText.WindowNote(pid, absence, exists, empty, string.Empty));
+        if (exists) _log(ServerCrashText.EvidenceLine(pid, exists, empty, bytes, lines, absence));
+
+        _lastCrashEvidence = new EngineCrashEvidence(
+            pid, exitCode, codeUnknown, _clock(), logPath, exists, bytes, lines);
+
+        var masked = logPath.Length == 0 ? string.Empty : DshPanel.Shell.DisplayMask.Path(logPath);
+        var note = ServerCrashText.WindowNote(pid, absence, exists, empty, masked);
+
+        var crash = new ServerCrash(pid, exitCode, _clock(), ServerCrashDecisions.MaskedTail(tail), codeUnknown);
+        return ServerCrashText.WindowText(crash, note);
     }
 
     /// <summary>
@@ -2908,10 +3700,10 @@ public sealed class ServerController : IServerControl, IDisposable
         var redacted = EngineLog.Redact(line);
         if (redacted.Length == 0) return;
 
-        lock (_gate)
+        // ССЫЛКА — ПОД ЗАМКОМ ХВОСТА, А НЕ КОНТРОЛЛЕРА (A-6): обработчик вывода не имеет права
+        // ждать замок, который держит Refresh/Start, — иначе падение до ответа вешает панель.
+        lock (_tailGate)
         {
-            // Ссылка принимается, только если она про НАШ порт: движок мог напечатать адрес
-            // прежнего запуска, а открыть человеку вчерашний адрес хуже, чем не открыть.
             if (link.Length > 0 && !EntryLinkDecisions.MatchesPort(link, _port)) link = string.Empty;
 
             _lastEngineLine = redacted;
@@ -2921,7 +3713,22 @@ public sealed class ServerController : IServerControl, IDisposable
 
         if (link.Length > 0) SaveEntryLink(link);
 
-        _log(string.Format(CultureInfo.CurrentCulture, PanelStrings.SrvEngineLineLogFormat, redacted));
+        // ЖУРНАЛ НЕ ЗАБИВАЕТСЯ ВЫВОДОМ ДВИЖКА (t8, §7.4): в panel.log идёт только улика —
+        // строка, похожая на отказ; всё остальное живёт в engine-<pid>.log и есть там целиком.
+        if (EngineLineFilter.IsEvidence(redacted))
+        {
+            _log(string.Format(CultureInfo.CurrentCulture, PanelStrings.SrvEngineLineLogFormat, redacted));
+            return;
+        }
+
+        var dropped = Interlocked.Increment(ref _engineLinesDropped);
+
+        if (dropped % EngineLineFilter.BulkEvery != 0) return;
+
+        _log(LogEvent.Info(LogCode.ServerOutputBulk, "вывод движка свёрнут: строк много, улик нет")
+            .With("dropped", dropped)
+            .With("evidence", "none")
+            .Format(_clock()));
     }
 
     /// <summary>
@@ -2949,7 +3756,25 @@ public sealed class ServerController : IServerControl, IDisposable
         IReadOnlyList<string>? tail = null,
         bool codeUnknown = false) =>
         ReportEngineExit(
-            pid, exitCode, _clock(), tail ?? EngineTail(), ours: Owner == ServerOwner.Panel, stoppedByPanel, codeUnknown);
+            pid, exitCode, _clock(), EngineTailOrFile(pid, tail), ours: Owner == ServerOwner.Panel, stoppedByPanel, codeUnknown);
+
+    /// <summary>
+    /// ХВОСТ ДЛЯ ЗАПИСИ О ПАДЕНИИ: память панели, а если она пуста — ФАЙЛ вывода (t32).
+    ///
+    /// **Почему из файла.** В журнале владельца 29.11.2026 событие падения сказало `tail=0`
+    /// при файле 42 КБ: панель помнила только то, что успела услышать из трубы, а труба к тому
+    /// времени уже умерла вместе с прежним процессом панели. Файл пережил её — и хвост берётся
+    /// оттуда, чтобы «упал сам» всегда называл последние слова сервера.
+    /// </summary>
+    private IReadOnlyList<string> EngineTailOrFile(int pid, IReadOnlyList<string>? tail)
+    {
+        if (tail is { Count: > 0 }) return tail;
+
+        var memory = EngineTail();
+        if (memory.Count > 0) return memory;
+
+        return EngineStderrLog.Tail(_files.StateDirectory(), pid, EngineExitReport.TailLines);
+    }
 
     /// <summary>
     /// ЗАВЕРШЕНИЕ ДВИЖКА: журнал ВСЕГДА, событие — только при падении (DEF-052/053, 2.4.0).
@@ -2964,9 +3789,66 @@ public sealed class ServerController : IServerControl, IDisposable
     {
         var facts = tail ?? Array.Empty<string>();
 
+        // СТРОКА О ЗАВЕРШЕНИИ — ФАКТАМИ (t8): код в трёх видах, время работы, хвост, файл и его
+        // размер. Человеческие строки ниже остаются: отчёт показывает человеку именно их.
+        var stateFolder = _files.StateDirectory();
+        var exitLog = string.IsNullOrWhiteSpace(stateFolder)
+            ? string.Empty
+            : EngineStderrLog.PathFor(stateFolder, pid);
+
+        var logExists = false;
+        var logBytes = 0L;
+
+        try
+        {
+            if (exitLog.Length > 0 && File.Exists(exitLog))
+            {
+                logExists = true;
+                logBytes = new FileInfo(exitLog).Length;
+            }
+        }
+        catch (IOException)
+        {
+            // Файл занят или исчез между проверкой и чтением — улика не обязана ронять отчёт.
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+
+        var exitEvent = stoppedByPanel
+            ? LogEvent.Info(LogCode.ServerExitByPanel, "сервер DSH остановлен панелью")
+            : LogEvent.Warning(LogCode.ServerExitSelf, "сервер DSH завершился сам");
+
+        exitEvent
+            .With("pid", pid)
+            .With("code", exitCode is { } code
+                ? code.ToString(CultureInfo.InvariantCulture)
+                : codeUnknown ? "unknown" : "absent")
+            .With("code-kind", exitCode is not null ? "value" : codeUnknown ? "unknown" : "absent")
+            .With("tail", facts.Count)
+            .With("log", logExists ? Path.GetFileName(exitLog) : string.Empty)
+            .With("log-bytes", logBytes);
+
+        if (_startedAt is { } startedAt) exitEvent.With("uptime", at - startedAt);
+
+        // ПОРЯДОК ВАЖЕН: СНАЧАЛА ЧЕЛОВЕЧЕСКАЯ ЗАПИСЬ, ПОТОМ СОБЫТИЕ (t8). Хвост журнала читают
+        // глазами, и первая строка о падении должна быть той же, что была: «завершился САМ,
+        // код 7, время 24.10.2026 15:40:19». Поля события идут следующей строкой — они для разбора.
         var lines = EngineExitReport.Lines(pid, exitCode, stoppedByPanel, at, facts, codeUnknown);
 
         foreach (var line in lines) _log(line);
+
+        _log(exitEvent.Format(at));
+
+        // СЕРВЕР МОЛЧАЛ — ЭТО ОТДЕЛЬНЫЙ ОТВЕТ, А НЕ «ХВОСТ ПУСТОЙ» (t8): файл есть, и он пуст.
+        if (logExists && logBytes == 0)
+        {
+            _log(LogEvent.Error(LogCode.ServerExitSilent, "сервер завершился, ничего не сказав: файл вывода пуст")
+                .With("pid", pid)
+                .Format(at));
+        }
+
+        _startedAt = null;
 
         // ПАДЕНИЕ — ОТДЕЛЬНОЕ СОБЫТИЕ, А НЕ ТОЛЬКО СТРОКА ЖУРНАЛА. Журнал пишется ВСЕГДА
         // (и когда гасила панель); событие — только когда свой сервер ушёл сам. Подписчик
@@ -3001,6 +3883,10 @@ public sealed class ServerController : IServerControl, IDisposable
         lock (_gate)
         {
             StopWatching();
+
+            // ФАЙЛ ВЫВОДА ДВИЖКА закрывается вместе с контроллером (DEF-186): панель уходит —
+            // писать больше некому, а строки уже на диске (каждая дописывается с закрытием).
+            CloseEngineStderrLog();
 
             _process?.Dispose();
             _process = null;

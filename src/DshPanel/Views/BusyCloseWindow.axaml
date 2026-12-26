@@ -1,31 +1,51 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="DshPanel.Views.BusyCloseWindow"
-        Width="560" SizeToContent="Height"
+        Width="560" Height="330"
         MinWidth="440"
         CanResize="False"
         ShowInTaskbar="False"
+        Background="{DynamicResource PanelBgBrush}"
         WindowStartupLocation="CenterOwner">
   <!--
     ВОПРОС ПРИ ЗАКРЫТИИ ОКНА КОПИЙ НА СЕРЕДИНЕ КОПИИ (DEF-045, 2.4.0).
 
-    Прежде окно закрывалось молча: копия продолжалась в фоне, но человек об этом не знал —
-    ни что копия идёт, ни где увидеть итог. Вопрос задаётся ДВУМЯ ответами, и оба — про одно
-    и то же дело: «Оставить в фоне» (закрыть окно, копия идёт дальше) и «Вернуться в окно»
-    (безопасный ответ, он же Esc и крестик).
+    ШАБЛОН УТВЕРЖДЁННОГО ДИАЛОГА (T7, `dialogs/06-busy-close.html`, слово владельца 28.11.2026):
+    метка тона НЕЙТРАЛЬНАЯ кружком 32 (вопрос, а не беда), ЗАГОЛОВОК 20 отдельной строкой,
+    тело 14; действия — «Остаться в окне» слева, «Закрыть, копия продолжится» справа.
 
     ⚠️ «Прервать» здесь НЕТ и быть не может: у домена копий нет отмены (`IBackupControl` без
-    CancellationToken), и кнопка «прервать», которая ничего не прерывает, была бы такой же
-    ложью, как прежнее «Выйти без сохранения» (DEF-044). Это названо в отчёте задачи.
+    CancellationToken), и кнопка «прервать», которая ничего не прерывает, была бы ложью.
 
     Текстов в разметке нет: заголовок, вопрос и подписи ставит код из словаря (`PanelStrings`).
   -->
-  <StackPanel Margin="24" Spacing="16">
-    <TextBlock x:Name="QuestionText" TextWrapping="Wrap" FontSize="14" />
+  <Grid Margin="24,16" RowDefinitions="Auto,14,Auto,*,16,Auto">
+    <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="12">
+      <!-- Нейтральная метка: вопрос про ход дела, а не про беду и не про риск. -->
+      <Border Classes="panelMark" Background="{DynamicResource PanelSurface2Brush}">
+        <Path Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center"
+              Stretch="Uniform" Stroke="{DynamicResource PanelMutedBrush}" StrokeThickness="1.8"
+              StrokeLineCap="Round"
+              Data="M10,2.4 A7.6,7.6 0 1 1 9.99,2.4 M10,9 V13.4 M10,6.4 H10.01" />
+      </Border>
 
-    <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Right">
-      <Button x:Name="LeaveButton" />
-      <Button x:Name="StayButton" IsCancel="True" />
+      <TextBlock x:Name="TitleText" TextWrapping="Wrap" VerticalAlignment="Center"
+                 FontSize="{DynamicResource PanelValueSize}" FontWeight="SemiBold" />
     </StackPanel>
-  </StackPanel>
+
+    <TextBlock x:Name="QuestionText" Grid.Row="2" TextWrapping="Wrap"
+               FontSize="{DynamicResource PanelBodySize}" />
+
+    <!-- РЯД КНОПОК — ПО ТЕЛУ МАКЕТА (t63): его .win 330 включает свою строку заголовка 32,
+         Margin 4 + Height 66: кнопки вверху ряда, низ ряда — 20 px от клиента. -->
+    <StackPanel Grid.Row="5" Orientation="Horizontal" Spacing="12" HorizontalAlignment="Right"
+                Height="66" Margin="0,0,0,4">
+      <Button x:Name="StayButton" Classes="panelSecondary" IsCancel="True"
+              VerticalAlignment="Top" />
+      <!-- ⚠️ Enter НЕ НАЗНАЧЕН НИ ОДНОЙ КНОПКЕ, и это условие безопасного ответа:
+           окно спрашивает „закрыть ли окно, пока идёт копия“, и случайный Enter не должен
+           решать за человека. «Остаться в окне» — ответ по умолчанию и по Esc (`IsCancel`). -->
+      <Button x:Name="LeaveButton" Classes="panelDialogPrimary" VerticalAlignment="Top" />
+    </StackPanel>
+  </Grid>
 </Window>

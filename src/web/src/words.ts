@@ -61,5 +61,18 @@ export function formatTime(ms: number, lang: Lang): string {
   }
 }
 
+/** Только часы:минуты — «последний отклик» значка связи (DEF-309). */
+export function formatClock(ms: number, lang: Lang): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "";
+  try {
+    return new Intl.DateTimeFormat(LOCALES[lang], {
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(new Date(ms));
+  } catch {
+    return "";
+  }
+}
+
 export { WORD_KEYS };
 export type { WordKey };

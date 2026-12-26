@@ -38,14 +38,31 @@ function sameRoute(left: Route, right: Route): boolean {
   return true;
 }
 
-export function App({ boot }: { boot: Boot }) {
+export function App({
+  boot,
+  onAuthedChange,
+}: {
+  boot: Boot;
+  onAuthedChange?: (authed: boolean) => void;
+}) {
   const t = useMemo(() => makeT(boot.words), [boot.words]);
   const [authed, setAuthed] = useState(boot.authed);
   const [route, setRoute] = useState<Route>(readRoute);
   const [focusSession, setFocusSession] = useState<string | null>(null);
+  const [wide, setWide] = useState(
+    () =>
+      window.matchMedia("(min-width: 820px) and (max-width: 840px), (min-width: 1280px)").matches,
+  );
   const visible = useVisible();
   const question = useQuestion(visible, authed);
   /** Маршрут на момент обработчика — чтобы `popstate` не анимировал ту же самую страницу. */
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 820px) and (max-width: 840px), (min-width: 1280px)");
+    const onChange = () => setWide(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
   const routeNow = useRef(route);
   routeNow.current = route;
   useEffect(() => {
@@ -65,7 +82,15 @@ export function App({ boot }: { boot: Boot }) {
   }, []);
 
   if (!authed) {
-    return <LoginScreen t={t} onAuthed={() => setAuthed(true)} />;
+    return (
+      <LoginScreen
+        t={t}
+        onAuthed={() => {
+          setAuthed(true);
+          onAuthedChange?.(true);
+        }}
+      />
+    );
   }
 
   const open = (sessionId: string) => {
@@ -101,10 +126,38 @@ export function App({ boot }: { boot: Boot }) {
     }, "forward");
   };
 
+  if (route.kind === "session" && wide) {
+    return (
+      <div className="dp-wide">
+        <div className="dp-wide-list">
+          <ListScreen
+            t={t}
+            lang={boot.lang}
+            onOpen={open}
+            onNew={openNew}
+            focusSessionId={route.session}
+            question={question}
+          />
+        </div>
+        <div className="dp-wide-session">
+          <SessionScreen
+            t={t}
+            lang={boot.lang}
+            sessionId={route.session}
+            onBack={back}
+            question={question}
+            onOpenSession={open}
+          />
+        </div>
+      </div>
+    );
+  }
+
   if (route.kind === "session") {
     return (
       <SessionScreen
         t={t}
+        lang={boot.lang}
         sessionId={route.session}
         onBack={back}
         question={question}

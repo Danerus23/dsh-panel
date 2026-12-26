@@ -764,4 +764,186 @@ public class IssueReportTests
         Assert.Contains(found, line => line.Contains("пример.рф", StringComparison.Ordinal));
         Assert.Contains(found, line => line.Contains("Привет", StringComparison.Ordinal));
     }
+    // ---- сводка, шапка запуска и честные числа (t19, круг 13) -------------------------
+
+    /// <summary>Факты с ШАПКОЙ ЗАПУСКА отдельно от хвоста — как их собирает App.</summary>
+    private static IssueFacts FactsWithStart(string panelStart, params string[] logTail) => new(
+        PanelVersion: "2.0.0",
+        Revision: "abc1234",
+        System: "Windows 11 (10.0.26100)",
+        EngineVersion: "0.1.5-rc.3",
+        NodeVersion: "26.0.0",
+        LaunchMode: "обычный запуск человеком",
+        ServerState: "сервер свой, работает",
+        ServerPort: 3080,
+        LogTail: logTail,
+        PanelStart: panelStart);
+
+    private static string Stamp(int second, char level, string code, string words) =>
+        $"2026-11-29 21:44:{second:00}.006 {level} {code} | {words}";
+
+    /// <summary>
+    /// СВОДКА СЧИТАЕТ ОШИБКИ И ВНИМАНИЕ ПО ТОМУ ЖЕ НАБОРУ СТРОК, КОТОРЫЙ УЙДЁТ (t19).
+    ///
+    /// Три вещи сразу, потому что порознь они бесполезны:
+    /// * числа — из строк отчёта, а не из файла (то есть сводка говорит о том, что человек видит);
+    /// * сами бедовые строки тут же, под сводкой — чтобы их не искать глазами в журнале;
+    /// * третье число — сколько строк в журнальном разделе (шапка входит в них).
+    ///
+    /// Мутация, которая обязана уронить: «считать сводку по всему файлу/по константе» — числа
+    /// разойдутся с тем, что ниже; «уронить счётчик сводки» (errors := 0) — тоже.
+    /// </summary>
+    [Fact]
+    public void Сводка_считает_ошибки_внимание_и_строки_по_тому_что_уйдёт()
+    {
+        var facts = FactsWithStart(
+            Stamp(0, 'I', "panel.start", "панель запущена"),
+            Stamp(1, 'E', "srv.start.fail", "сервер не поднялся"),
+            Stamp(2, 'I', "bal.ok", "баланс прочитан"),
+            Stamp(3, 'W', "update.late", "проверка обновления отложена"),
+            Stamp(4, 'E', "wd.stale", "сторож не ответил"));
+
+        var text = IssueReport.TextIn("ru", facts);
+        var summary = PanelStrings.IssueReportHeadingSummary + ": " +
+            string.Format(
+                CultureInfo.CurrentCulture,
+                PanelStrings.IssueReportSummaryFormat,
+                2,
+                1,
+                5);
+
+        Assert.Contains("### " + summary, text, StringComparison.Ordinal);
+
+        // Бедовые строки — под сводкой, ДО заголовка журнала.
+        var summaryAt = text.IndexOf(summary, StringComparison.Ordinal);
+        var logAt = text.IndexOf("### " + PanelStrings.IssueReportHeadingLog, StringComparison.Ordinal);
+
+        Assert.True(summaryAt > 0 && logAt > summaryAt, "сводка обязана стоять ДО журнала");
+
+        var между = text[summaryAt..logAt];
+
+        Assert.Contains("srv.start.fail", между, StringComparison.Ordinal);
+        Assert.Contains("wd.stale", между, StringComparison.Ordinal);
+        Assert.Contains("update.late", между, StringComparison.Ordinal);
+
+        // Сведения и шапка в сводку-список не попадают — они не беда.
+        Assert.DoesNotContain("bal.ok", между, StringComparison.Ordinal);
+        Assert.DoesNotContain("panel.start", между, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// СТРОКИ БЕЗ УРОВНЯ НЕ СЧИТАЮТСЯ (старый формат журнала, до t8): у них уровня нет, и приписать
+    /// его значило бы выдумать число в тексте, который уезжает наружу. Но сами строки остаются.
+    /// </summary>
+    [Fact]
+    public void Строки_старого_формата_не_приписываются_к_ошибкам()
+    {
+        var facts = Facts(
+            "2026-09-29 00:00:00 панель запущена",
+            "2026-09-29 00:00:01 ошибка: сервер не отвечает");
+
+        var text = IssueReport.TextIn("ru", facts);
+        var summary = PanelStrings.IssueReportHeadingSummary + ": " +
+            string.Format(
+                CultureInfo.CurrentCulture,
+                PanelStrings.IssueReportSummaryFormat,
+                0,
+                0,
+                2);
+
+        Assert.Contains("### " + summary, text, StringComparison.Ordinal);
+        Assert.Contains("ошибка: сервер не отвечает", text, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// ШАПКА ЗАПУСКА — ПЕРВАЯ СТРОКА ЖУРНАЛЬНОГО РАЗДЕЛА, И ОНА НЕ УДВАИВАЕТСЯ (t19, макет
+    /// `welcome/04-issue.html`). Приходит отдельным фактом: в хвосте из 60 строк её может не быть
+    /// вовсе, а выдёргивать из хвоста — значит терять её в длинном журнале.
+    /// </summary>
+    [Fact]
+    public void Шапка_запуска_стоит_первой_строкой_журнала_и_не_удваивается()
+    {
+        var start = Stamp(0, 'I', "panel.start", "панель запущена");
+        var facts = FactsWithStart(start, Stamp(1, 'E', "srv.start.fail", "сервер не поднялся"));
+
+        var text = IssueReport.TextIn("ru", facts);
+
+        Assert.True(
+            Regex.Matches(text, "panel.start", RegexOptions.None).Count == 1,
+            "шапка запуска встречается не один раз");
+
+        var logAt = text.IndexOf("### " + PanelStrings.IssueReportHeadingLog, StringComparison.Ordinal);
+        var fenceAt = text.IndexOf(IssueReport.LogFence, logAt, StringComparison.Ordinal);
+        var afterFence = fenceAt + IssueReport.LogFence.Length;
+        var first = text[afterFence..].TrimStart('\r', '\n').Split('\n')[0].TrimEnd('\r');
+
+        Assert.Equal(start, first);
+    }
+
+    /// <summary>
+    /// В ЖУРНАЛЬНОМ РАЗДЕЛЕ НЕ БОЛЬШЕ 60 СТРОК, И ШАПКА ВХОДИТ В НИХ (t19): иначе слова окна
+    /// «60 строк журнала» и отчёт разошлись бы на одну строку — а это ложь в самом отчёте.
+    /// </summary>
+    [Fact]
+    public void В_журнале_не_больше_шестидесяти_строк_вместе_с_шапкой()
+    {
+        // Строки — КОРОТКИЕ И ЛАТИНСКИЕ: так их 100 влезают в предел ссылки и проверка меряет
+        // именно ПОТОЛОК В 60 СТРОК, а не сокращение ради адреса (оно проверяется отдельно).
+        var tail = Enumerable.Range(0, 100)
+            .Select(i => Stamp(i % 60, 'I', "panel.tick", "line " + i.ToString(CultureInfo.InvariantCulture)))
+            .ToArray();
+
+        var facts = FactsWithStart(Stamp(0, 'I', "panel.start", "панель запущена"), tail);
+
+        var text = IssueReport.TextIn("ru", facts);
+
+        // Обещанное число строк — одно на код, слова окна и этот прогон.
+        Assert.True(IssueReport.MaxLogLines == 60, "обещано не 60 строк");
+
+        var logAt = text.IndexOf("### " + PanelStrings.IssueReportHeadingLog, StringComparison.Ordinal);
+        var fenceAt = text.IndexOf(IssueReport.LogFence, logAt, StringComparison.Ordinal);
+        var close = text.IndexOf(IssueReport.LogFence, fenceAt + IssueReport.LogFence.Length, StringComparison.Ordinal);
+
+        var block = text[(fenceAt + IssueReport.LogFence.Length)..close];
+        var lines = block.Split('\n').Select(line => line.TrimEnd('\r')).Where(line => line.Length > 0).ToArray();
+
+        // ПОТОЛОК — 60 ВМЕСТЕ С ШАПКОЙ, И САМОЕ СТАРОЕ ОТБРОШЕНО. Проверяется именно «не больше»:
+        // если ссылка не вмещает и часть строк сокращается ради адреса — это тоже верно (обрезка
+        // ради ссылки проверяется отдельным случаем выше), а вот 61-я строка уже ложь в обещании
+        // «60 строк журнала».
+        Assert.True(
+            lines.Length <= IssueReport.MaxLogLines,
+            $"строк в журнале {lines.Length}, а обещано не больше {IssueReport.MaxLogLines}");
+        Assert.Contains("panel.start", lines[0], StringComparison.Ordinal);
+        Assert.DoesNotContain("line 0", block, StringComparison.Ordinal);
+        Assert.Contains("line 99", block, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// В ОТЧЁТЕ НЕТ СУММЫ БАЛАНСА (t19; обещание окна и §7.6 аудита): после t8 суммы пишутся
+    /// только в журнал панели, а в отчёт идёт строка `bal.ok agent=…` без числа. Проверка сторожит
+    /// ОБЕ стороны: ни числа валюты, ни строки «Баланс: N» в тексте нет, а строка о самом событии
+    /// есть (слова о факте и агент — они человеку и нужны) — иначе она зеленела бы на отчёте,
+    /// из которого вычистили всё подряд.
+    ///
+    /// ## Пример строки после t8: `bal.ok agent=DeepSeek | баланс прочитан` — событие без суммы.
+    ///
+    /// Мутация, которая обязана уронить: «вернуть сумму баланса в отчёт» (строка «Баланс: … ₽»).
+    /// </summary>
+    [Fact]
+    public void В_отчёте_нет_суммы_баланса_но_есть_событие_баланса()
+    {
+        var facts = Facts(Stamp(2, 'I', "bal.ok", "agent=DeepSeek"));
+
+        var text = IssueReport.TextIn("ru", facts);
+
+        // СУММЫ НЕТ НИ В КАКОМ ВИДЕ: ни валюты, ни подписи «Баланс:» со числом.
+        Assert.DoesNotContain("₽", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("руб.", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("USD", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Баланс:", text, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("balance:", text, StringComparison.OrdinalIgnoreCase);
+
+        Assert.Contains("bal.ok", text, StringComparison.Ordinal);
+    }
 }

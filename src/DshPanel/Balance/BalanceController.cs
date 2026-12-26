@@ -73,6 +73,21 @@ public interface IBalanceControl
     /// <summary>Можно ли вообще читать ключ и ходить в сеть в этом прогоне.</summary>
     bool Allowed { get; }
 
+    /// <summary>
+    /// ПОРОГ ПРЕДУПРЕЖДЕНИЯ О НИЗКОМ БАЛАНСЕ из настроек (t45).
+    ///
+    /// Зачем в двери: окно показывает пометку «ниже порога 5.00 CNY» и строку «Порог» в подробностях,
+    /// а значение живёт в настройках. Спрашивать настройки из окна значило бы завести ВТОРУЮ дорогу
+    /// к ним (первая — <c>ISettingsControl</c>), поэтому порог отдаёт тот, кто уже его знает.
+    ///
+    /// ⚠️ **Умолчание — ноль**: подстановки в проверках настроек не имеют, и «порог 0» честно
+    /// означает «ниже нуля ничего не бывает», а не выдуманное число.
+    /// </summary>
+    decimal WarnThreshold => 0;
+
+    /// <summary>Предупреждение о низком балансе включено в настройках (та же дверь, что у порога).</summary>
+    bool WarnEnabled => false;
+
     /// <summary>Спросить баланс сейчас (в фоне). Повторный вызов во время запроса ничего не делает.</summary>
     void Refresh();
 
@@ -232,6 +247,12 @@ public sealed class BalanceController : IBalanceControl, IDisposable
     public bool Busy { get; private set; }
 
     public bool Allowed { get; }
+
+    /// <summary>Порог предупреждения о низком балансе — из настроек, а не выдуманный окном.</summary>
+    public decimal WarnThreshold => _settings().BalanceWarnThreshold;
+
+    /// <summary>Предупреждение о низком балансе включено в настройках.</summary>
+    public bool WarnEnabled => _settings().BalanceWarnEnabled;
 
     public event Action? Changed;
 
@@ -487,6 +508,10 @@ public sealed class BalanceController : IBalanceControl, IDisposable
         Busy = true;
         Changed?.Invoke();
 
+        // МОМЕНТ ПОПЫТКИ — ОДНИМ ЧИСЛОМ (t8): из него считается длительность, и она же уходит
+        // в строку bal.ok/bal.fail. Часы те же, что у панели, — второго «сейчас» здесь нет.
+        var askedAt = _clock();
+
         var credentialsPath = _credentialsPath;
         var client = _client;
 
@@ -494,9 +519,18 @@ public sealed class BalanceController : IBalanceControl, IDisposable
         {
             var lookup = CredentialsKey.Read(credentialsPath, agent.KeyName);
 
+            // ПОПЫТКА — СТРОКОЙ ДО ЗАПРОСА (t8): видно агента, откуда ключ и есть ли он. Без суммы:
+            // деньги в журнал не пишутся вовсе, потому и уезжать в отчёт им нечем (DEF-241).
+            _log(LogEvent.Info(LogCode.BalanceTry, "спрашиваю баланс")
+                .With("agent", agent.Id)
+                .With("source", "credentials")
+                .With("key", lookup.Found ? "found" : "missing")
+                .Format(_clock()));
+            // КЛЮЧА НЕТ — ЭТО ОТДЕЛЬНЫЙ ФАКТ (t45): окно говорит «ключ модели не найден»,
+            // а не «запрос не удался». Признак ставит тот, кто разбирал файл ключей.
             return lookup.Found
                 ? client.Query(agent, lookup.Value, now)
-                : BalanceResult.Failed(lookup.Problem, agent.Id, now);
+                : BalanceResult.Failed(lookup.Problem, agent.Id, now) with { KeyMissing = true };
         })
         .ContinueWith(task => _dispatch(() =>
         {
@@ -510,16 +544,32 @@ public sealed class BalanceController : IBalanceControl, IDisposable
 
                 _lastCheck = now;
 
+                // ИТОГ — БЕЗ СУММЫ (t8, аудит §7.3): агент, источник, код ответа и время.
+                // Сумма остаётся в окне и в шарике — там она и нужна человеку.
+                var took = _clock() - askedAt;
+
                 if (Result.Ok)
                 {
-                    _log(string.Format(
-                        CultureInfo.CurrentCulture, PanelStrings.BalanceLogFormat,
-                        Result.Available ? Result.Summary : PanelStrings.BalanceUnavailable));
+                    _log(LogEvent.Info(LogCode.BalanceOk, "баланс получен")
+                        .With("agent", Result.AgentId)
+                        .With("source", "credentials")
+                        .With("key", Result.KeyMissing ? "missing" : "found")
+                        .With("http", Result.HttpStatus)
+                        .With("available", Result.Available)
+                        .With("dur", took)
+                        .Format(_clock()));
                 }
                 else
                 {
-                    _log(string.Format(
-                        CultureInfo.CurrentCulture, PanelStrings.BalanceLogFormat, Result.Error));
+                    _log(LogEvent.Warning(LogCode.BalanceFail, "баланс не получен")
+                        .With("agent", Result.AgentId)
+                        .With("source", "credentials")
+                        .With("key", Result.KeyMissing ? "missing" : "found")
+                        .With("http", Result.HttpStatus)
+                        .With("rejected", Result.Rejected)
+                        .With("reason", Result.Error)
+                        .With("dur", took)
+                        .Format(_clock()));
                 }
 
                 WarnAboutLowBalance(_settings());
@@ -557,7 +607,12 @@ public sealed class BalanceController : IBalanceControl, IDisposable
         }
 
         if (!BalanceDecisions.ShouldWarnLow(true, Result.Total, settings.BalanceWarnThreshold, _lowWarned)) return;
-
+        // ПРЕДУПРЕЖДЕНИЕ — С ТОЛКОМ, А НЕ С СУММОЙ (t8): порог — настройка человека, его можно
+        // назвать; сама сумма в журнал не идёт никогда.
+        _log(LogEvent.Warning(LogCode.BalanceLow, "баланс ниже порога — предупредил один раз")
+            .With("agent", Result.AgentId)
+            .With("threshold", settings.BalanceWarnThreshold.ToString(CultureInfo.InvariantCulture))
+            .Format(_clock()));
         _lowWarned = true;
 
         var currency = Result.Currency.Length > 0 ? Result.Currency : string.Empty;

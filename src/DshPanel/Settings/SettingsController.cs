@@ -23,6 +23,28 @@ public interface ISettingsControl
     IReadOnlyList<WorkDirSuggestion> Suggestions();
 
     bool Save(PanelSettings settings);
+    // ---- t46: настройки S1 — что окну нужно сверх галочек -----------------------------------
+
+    /// <summary>
+    /// ПОДРОБНОСТИ СЕРВЕРА DSH ДЛЯ КАРТОЧКИ ЗНАЧЕНИЙ (t46): версия, путь, здоровье, набор.
+    ///
+    /// ⚠️ Значения показываются ТЕКСТОМ (слово владельца 22:47:10), и берутся они у двери сервера,
+    /// а не собираются окном: «версия», «здоровье» и «проверенный набор» — один ответ домена
+    /// (<see cref="Server.ServerDetails"/>). Двери нет — <c>null</c>, и окно говорит «не подключён».
+    /// </summary>
+    Server.ServerDetails? ServerDetails() => null;
+
+    /// <summary>ВЕРДИКТЫ УМЕНИЙ как есть (домен решает, окно только раскладывает). Пусто — пробы не было.</summary>
+    IReadOnlyList<Server.SkillVerdict> Skills() => Array.Empty<Server.SkillVerdict>();
+
+    /// <summary>ИДЁТ ЛИ ЖИВАЯ ПРОБА УМЕНИЙ прямо сейчас — занятость кнопки от операции, не от таймера.</summary>
+    bool SkillsRunning => false;
+
+    /// <summary>МОМЕНТ ПОСЛЕДНЕЙ ПРОБЫ (пусто — не проверяли): «проверено 14.10.2026, 12:40».</summary>
+    DateTimeOffset? SkillsMeasuredAt() => null;
+
+    /// <summary>ЗАКАЗАТЬ ЖИВУЮ ПРОБУ. <c>false</c> — заказывать нечем (живого сервера DSH нет).</summary>
+    bool CheckSkills() => false;
 
     /// <summary>
     /// Изменить ОДНО решение настроек и сохранить его — тем же путём, что и кнопка «Сохранить».
@@ -392,6 +414,27 @@ public sealed class SettingsController : ISettingsControl
             .ToArray();
     }
 
+    /// <summary>Подробности сервера для карточки значений (t46): один ответ дома, не сборка в окне.</summary>
+    public Server.ServerDetails? ServerDetails() => _server?.Invoke()?.Details;
+
+    /// <summary>Вердикты умений: считает домен (EngineSkills.Measure), окно только раскладывает.</summary>
+    public IReadOnlyList<Server.SkillVerdict> Skills() =>
+        Server.EngineSkills.Measure(SkillProbe.Facts());
+
+    /// <summary>Живая проба идёт прямо сейчас — занятость кнопки «Проверить умения».</summary>
+    public bool SkillsRunning => SkillProbe.Busy?.Invoke() ?? false;
+
+    /// <summary>Момент последней пробы — строка «проверено» под списком умений.</summary>
+    public DateTimeOffset? SkillsMeasuredAt() => SkillProbe.Facts().MeasuredAt;
+
+    /// <summary>Заказать живую пробу умений. Нечем (двери нет, живого сервера нет) — отказ.</summary>
+    public bool CheckSkills()
+    {
+        if (ReferenceEquals(SkillProbe, Server.SkillProbeDoor.None)) return false;
+
+        SkillProbe.Refresh();
+        return true;
+    }
     public bool Save(PanelSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
@@ -409,7 +452,16 @@ public sealed class SettingsController : ISettingsControl
             return false;
         }
 
+        // ЧТО ИМЕННО ИЗМЕНИЛОСЬ — СЧИТАЕТСЯ ДО ЗАМЕНЫ (t8): имена полей, без значений.
+        // Секретов в настройках нет по устройству, и в журнал идут только ИМЕНА — их можно
+        // показать и в отчёте, не разбирая, что за число в поле.
+        var changed = ChangedNames(Settings, clean);
+
         Settings = clean;
+
+        _log(LogEvent.Info(LogCode.SettingsSaved, "настройки сохранены")
+            .With("changed", changed.Length > 0 ? changed : "none")
+            .Format(DateTimeOffset.Now));
 
         _log(string.Format(
             System.Globalization.CultureInfo.CurrentCulture,
@@ -425,6 +477,38 @@ public sealed class SettingsController : ISettingsControl
         ApplyThemeSafely(Settings.Theme);
 
         return true;
+    }
+
+    /// <summary>
+    /// ИМЕНА ИЗМЕНИВШИХСЯ ПОЛЕЙ — без значений (t8). Список нужен журналу: «настройки сохранены»
+    /// без него не отвечает на вопрос «что я поменял и когда».
+    ///
+    /// Списки сравниваются ПО СОДЕРЖИМОМУ, а не по ссылке: две одинаковые строки с разными
+    /// адресами в памяти — не изменение.
+    /// </summary>
+    private static string ChangedNames(PanelSettings before, PanelSettings after)
+    {
+        var names = new List<string>(8);
+
+        foreach (var property in typeof(PanelSettings).GetProperties(
+                     System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
+        {
+            if (!property.CanRead) continue;
+
+            var was = property.GetValue(before);
+            var now = property.GetValue(after);
+
+            if (was is System.Collections.IEnumerable left and not string
+                && now is System.Collections.IEnumerable right and not string)
+            {
+                if (!left.Cast<object?>().SequenceEqual(right.Cast<object?>())) names.Add(property.Name);
+                continue;
+            }
+
+            if (!Equals(was, now)) names.Add(property.Name);
+        }
+
+        return string.Join(",", names);
     }
 
     /// <summary>

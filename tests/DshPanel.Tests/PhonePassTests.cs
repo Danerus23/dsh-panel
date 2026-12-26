@@ -223,6 +223,65 @@ public sealed class PhonePassTests : IDisposable
         Assert.Contains("192.168.0.10", pass.ToJson(), StringComparison.Ordinal);
     }
 
+    /// <summary>DEF-271: display-only строка обрезается ≤64 и чистится от небезопасных символов.</summary>
+    [Fact]
+    public void DEF271_SanitizeDisplay_обрезает_и_чистит()
+    {
+        Assert.Equal("SM-F926B", PhoneDecisions.SanitizeDisplay("  SM-F926B  "));
+        Assert.Equal(string.Empty, PhoneDecisions.SanitizeDisplay(null));
+        Assert.Equal(string.Empty, PhoneDecisions.SanitizeDisplay("   "));
+        Assert.Equal("abcd", PhoneDecisions.SanitizeDisplay("a<b>c\"d"));
+        Assert.Equal(64, PhoneDecisions.SanitizeDisplay(new string('A', 70)).Length);
+    }
+
+    /// <summary>DEF-271: модель/браузер/описание — DISPLAY-ONLY и НЕ меняют подпись устройства (auth).</summary>
+    [Fact]
+    public void DEF271_DisplayOnly_не_меняет_подпись()
+    {
+        var basis = PhonePass.Create();
+        var without = basis.WithDevice("phone-1", "192.168.0.10", "2026-12-13T10:00:00.0000000+00:00", "Pixel 8");
+        var with = basis.WithDevice("phone-1", "192.168.0.10", "2026-12-13T10:00:00.0000000+00:00", "Pixel 8",
+            "SM-F926B", "chrome", "Samsung · Android 15 · SM-F926B");
+
+        Assert.Equal(without.DeviceSignature("phone-1"), with.DeviceSignature("phone-1"));
+        var view = Assert.Single(with.SafeDevices);
+        Assert.Equal("SM-F926B", view.Model);
+        Assert.Equal("chrome", view.Browser);
+        Assert.Equal("Samsung · Android 15 · SM-F926B", view.Description);
+    }
+
+    /// <summary>DEF-271: старый пропуск без model/browser/description читается и показывается честно (пусто).</summary>
+    [Fact]
+    public void DEF271_Старый_пропуск_без_model_читается_честно()
+    {
+        var modern = PhonePass.Create().WithDevice("phone-1", "192.168.0.10", "2026-12-13T10:00:00.0000000+00:00",
+            "Pixel 8", "SM-F926B", "chrome", "Samsung · Android 15");
+        var old = System.Text.RegularExpressions.Regex.Replace(
+            modern.ToJson(), @",?""(model|browser|description)"":""[^""]*""", string.Empty);
+        var parsed = PhonePass.Parse(old);
+        var view = Assert.Single(parsed.SafeDevices);
+        Assert.Equal(string.Empty, view.Model);
+        Assert.Equal(string.Empty, view.Browser);
+        Assert.Equal(string.Empty, view.Description);
+        Assert.Equal("Pixel 8", view.Name);
+    }
+
+    /// <summary>DEF-271: группировка по (Model, имя телефона), НЕ по IP/адресу; мутация removal падает здесь.</summary>
+    [Fact]
+    public void DEF271_Группировка_по_модели_и_имени_не_по_IP()
+    {
+        var views = new[]
+        {
+            new PhoneDeviceView("phone-1", "t1", "t1", "SM-F926B", "SM-F926B", "yandex-inapp"),
+            new PhoneDeviceView("phone-2", "t2", "t2", "SM-F926B", "SM-F926B", "chrome"),
+            new PhoneDeviceView("phone-3", "t3", "t3", "Pixel 8", "Pixel 8", "chrome"),
+        };
+        var groups = DshPanel.Views.SettingsWindow.GroupPhones(views);
+        Assert.Equal(2, groups.Count);
+        Assert.Equal(2, groups[0].Count);
+        Assert.Single(groups[1]);
+    }
+
     /// <summary>
     /// СРАВНЕНИЕ ПРОПУСКА — ТОЛЬКО «СОВПАЛО ИЛИ НЕТ», И НИЧЕГО БОЛЬШЕ: пустой, чужой и обрезанный
     /// пропуск не совпадают, а точный — совпадает. Ловит правку «сравниваем через ==» вместе
@@ -425,7 +484,7 @@ public sealed class PhonePassTests : IDisposable
         var paths = Paths;
 
         Assert.Contains(paths.PhonePassFile, paths.AllPaths);
-        Assert.Equal(18, paths.AllPaths.Count);
+        Assert.Equal(23, paths.AllPaths.Count);
         Assert.EndsWith(Path.Combine("state", "phone-pass.txt"), paths.PhonePassFile, StringComparison.OrdinalIgnoreCase);
 
         var prefix = Path.TrimEndingDirectorySeparator(_root) + Path.DirectorySeparatorChar;

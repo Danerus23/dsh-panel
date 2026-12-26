@@ -39,7 +39,18 @@ public sealed record IssueFacts(
     string LaunchMode,
     string ServerState,
     int ServerPort,
-    IReadOnlyList<string> LogTail);
+    IReadOnlyList<string> LogTail,
+
+    /// <summary>
+    /// СТРОКА ЗАПУСКА ПАНЕЛИ (`panel.start`) — ОТДЕЛЬНО ОТ ХВОСТА (t19, круг 13).
+    ///
+    /// **Зачем.** Слово владельца 29.11.2026 и макет `welcome/04-issue.html`: журнальный раздел
+    /// отчёта начинается шапкой запуска — с неё видно, какой именно запуск пострадал. В хвосте
+    /// из 60 строк её может не быть вовсе (длинный журнал), а выдёргивать её из хвоста — значить
+    /// молча потерять шапку. Поэтому она приходит отдельным фактом: пустая строка — шапки нет
+    /// (журнал новый или недоступен), и отчёт честно начинает сразу с хвоста.
+    /// </summary>
+    string PanelStart = "");
 
 /// <summary>
 /// ОТЧЁТ О ПРОБЛЕМЕ: собрать, вычистить, показать, отправить по нажатию.
@@ -203,6 +214,36 @@ public static class IssueReport
                     facts.ServerPort)
                 : string.Empty));
 
+        // === СВОДКА (t19, круг 13) ==========================================================
+        //
+        // **Зачем.** Аудит `LOGGING-AUDIT.md` §7.6: разбирающему нужно за одну строку видеть,
+        // сколько в отчёте беды и сколько строк он смотрит, а не считать это глазами по хвосту.
+        // Макет `welcome/04-issue.html`: «### Сводка: ошибок 1, внимания 0, строк 60» и сразу
+        // под ней — САМИ бедовые строки (E и W), чтобы не искать их в журнале.
+        //
+        // ⚠️ ЧИСЛА СЧИТАЮТСЯ ПО ТОМУ ЖЕ НАБОРУ СТРОК, КОТОРЫЙ УЙДЁТ (`lines` ниже), а не по файлу
+        // на диске: сводка — это ответ на вопрос «что в отчёте», а не «что в журнале». Отсюда и
+        // требование владельца «никаких чисел, которых нет в домене»: другого источника чисел нет.
+        //
+        // ⚠️ СТРОКИ СТАРОГО ФОРМАТА (до t8) уровня не несут — они не считаются ни ошибкой,
+        // ни вниманием. Это не потеря: в сводке стоит ровно то, у чего уровень ЕСТЬ, и «строк K»
+        // говорит, сколько строк человек всё равно видит ниже.
+        var lines = JournalLines(facts, take);
+        var errors = lines.Count(line => LevelOf(line) == 'E');
+        var warnings = lines.Count(line => LevelOf(line) == 'W');
+
+        text.AppendLine("### " + S(language, nameof(PanelStrings.IssueReportHeadingSummary)) + ": " +
+            string.Format(
+                CultureInfo.CurrentCulture,
+                S(language, nameof(PanelStrings.IssueReportSummaryFormat)),
+                errors,
+                warnings,
+                lines.Count));
+
+        var notable = lines.Where(line => LevelOf(line) is 'E' or 'W').ToList();
+
+        foreach (var line in notable) text.AppendLine(line);
+
         text.AppendLine();
         text.AppendLine("### " + S(language, nameof(PanelStrings.IssueReportHeadingLog)));
         text.AppendLine();
@@ -212,10 +253,9 @@ public static class IssueReport
         // в Markdown открывает ВСТРОЕННЫЙ код: он не переносит строки, и журнал на GitHub
         // склеивался в один абзац. Три — это настоящий блок кода, и он же ровно то, что уходит.
         text.AppendLine(LogFence);
+        var shownCount = lines.Count - (Clean(facts.PanelStart).Length > 0 ? 1 : 0);
 
-        var shown = facts.LogTail.Skip(Math.Max(0, facts.LogTail.Count - take)).ToList();
-
-        if (shown.Count == 0)
+        if (lines.Count == 0)
         {
             // Пустой блок ` ` читается как поломка окна. Слова нужны и здесь: «журнал пуст
             // или недоступен» — это ответ, а пустое место — нет. Нашлось на кадре.
@@ -223,15 +263,15 @@ public static class IssueReport
         }
         else
         {
-            foreach (var line in shown) text.AppendLine(Clean(line));
+            foreach (var line in lines) text.AppendLine(line);
         }
 
-        if (shown.Count < facts.LogTail.Count)
+        if (shownCount < facts.LogTail.Count)
         {
             text.AppendLine(string.Format(
                 CultureInfo.CurrentCulture,
                 S(language, nameof(PanelStrings.IssueLogTrimmedFormat)),
-                shown.Count,
+                shownCount,
                 facts.LogTail.Count));
         }
 
@@ -248,6 +288,59 @@ public static class IssueReport
 
         return text.ToString();
     }
+    /// <summary>
+    /// СКОЛЬКО СТРОК ЖУРНАЛА В ОТЧЁТЕ — 60, И ЭТО ЖЕ ЧИСЛО СТОИТ В СЛОВАХ ОКНА
+    /// (`IssueComposePanel`: «60 строк журнала»). Одно число на два места: разойдясь, они
+    /// пообещали бы одно, а показали другое.
+    /// </summary>
+    public const int MaxLogLines = 60;
+
+    /// <summary>
+    /// СТРОКИ ЖУРНАЛЬНОГО РАЗДЕЛА — ШАПКА ЗАПУСКА ПЕРВОЙ, ЗАТЕМ ХВОСТ (t19, круг 13).
+    ///
+    /// Всего НЕ БОЛЬШЕ <see cref="MaxLogLines"/>: шапка входит в те же 60, а не добавляется сверх
+    /// обещанного — иначе «60 строк» в словах окна и 61 строка в отчёте. Хвост режется С САМОГО
+    /// СТАРОГО конца, тем же порядком, что и раньше: причину называют последние строки.
+    /// </summary>
+    private static List<string> JournalLines(IssueFacts facts, int take)
+    {
+        var start = Clean(facts.PanelStart);
+        var capacity = MaxLogLines - (start.Length > 0 ? 1 : 0);
+        var wanted = Math.Min(Math.Max(take, 0), capacity);
+
+        var tail = facts.LogTail;
+        var shown = tail.Skip(Math.Max(0, tail.Count - wanted)).ToList();
+
+        var lines = new List<string>(capacity);
+
+        if (start.Length > 0) lines.Add(start);
+
+        lines.AddRange(shown.Select(Clean));
+
+        return lines;
+    }
+
+    /// <summary>
+    /// УРОВЕНЬ СТРОКИ ЖУРНАЛА — ОДНА БУКВА ИЗ ШАПКИ ФОРМАТА t8 (`дата время.мс уровень код …`).
+    ///
+    /// `E` — ошибка, `W` — внимание, `I` — сведения; `\0` — строка БЕЗ уровня (старый формат,
+    /// до 29.11.2026, или вовсе не строка журнала). Такие не считаются: приписать им уровень
+    /// значило бы выдумать число в отчёте, который уезжает наружу.
+    /// </summary>
+    private static char LevelOf(string line)
+    {
+        var match = StampWithLevel.Match(line);
+
+        return match.Success ? match.Groups[1].Value[0] : '\0';
+    }
+
+    /// <summary>
+    /// ШАПКА СТРОКИ ЖУРНАЛА С УРОВНЕМ. Один шаблон на обе задачи — счёт сводки и (в проверках)
+    /// раскладку строки: разойдясь, они дали бы разные ответы на один вопрос.
+    /// </summary>
+    private static readonly System.Text.RegularExpressions.Regex StampWithLevel = new(
+        @"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} ([IWE]) ",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     /// <summary>
     /// Ссылка на страницу НОВОГО выпуска проблемы с заполненным текстом. Адрес — тот же
@@ -263,74 +356,15 @@ public static class IssueReport
         ProductLinks.IssuesNewUrl + "?body=" + Uri.EscapeDataString(body);
 
     /// <summary>
-    /// Вычистить ОДНУ строку: путь замаскировать, токен заменить. Отдельной дверью, потому что
-    /// чистить надо и хвост журнала, и любое поле — а второй реализации чистки быть не должно.
-    /// </summary>
-    public static string Clean(string? line)
-    {
-        var text = line ?? string.Empty;
-        if (text.Length == 0) return string.Empty;
-
-        text = MaskPaths(text);
-        text = Token(text);
-
-        return text;
-    }
-
-    /// <summary>
-    /// Замаскировать каталоги пользователя ВНУТРИ строки, а не только в её начале.
+    /// ВЫЧИСТИТЬ ОДНУ СТРОКУ — ЗДЕСЬ ТЕПЕРЬ ТОЛЬКО ДВЕРЬ (t8). Реализация переехала в
+    /// <see cref="LogMask"/>: та же маска работает НА ЗАПИСИ в журнал (DEF-241), и второй
+    /// реализации чистки быть не должно — разойдясь, они дали бы две правды об одном.
     ///
-    /// ⚠️ Здесь была ДЫРА, и нашла её проверка, а не глаз: <see cref="DisplayMask.Path"/> заменяет
-    /// каталог, только если строка НАЧИНАЕТСЯ с него (или равна ему) — а журнал панели полон строк
-    /// вида «рабочая папка сервера: C:\Users\кто-то\работа». Такие пути ушли бы в отчёт целыми,
-    /// вместе с именем пользователя, то есть ровно то, что красная линия 7 запрещает.
-    ///
-    /// Своих шаблонов два, и оба нужны: каталог ПОЛЬЗОВАТЕЛЯ этой машины (его знает
-    /// <see cref="Environment.SpecialFolder.UserProfile"/>) и каталог ЛЮБОГО другого пользователя
-    /// (<c>диск:\Users\имя</c>) — второй остаётся в журнале от чужой копии или из отчёта движка.
+    /// ⚠️ С 29.11.2026 файл на диске уже без имён и токенов, но чистка ОСТАЁТСЯ: старые журналы
+    /// (до этой правки) лежат с путями, и отчёт собирается и из них тоже.
     /// </summary>
-    private static string MaskPaths(string text)
-    {
-        var masked = text;
+    public static string Clean(string? line) => LogMask.Line(line);
 
-        var profile = System.IO.Path.TrimEndingDirectorySeparator(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
-
-        if (!string.IsNullOrWhiteSpace(profile))
-        {
-            masked = System.Text.RegularExpressions.Regex.Replace(
-                masked,
-                System.Text.RegularExpressions.Regex.Escape(profile) + @"[\\/]?",
-                "~",
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-        }
-
-        return System.Text.RegularExpressions.Regex.Replace(
-            masked,
-            @"[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s""']+[\\/]?",
-            "~",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-    }
-
-    /// <summary>
-    /// Заменить секреты на <c>***</c>. Шаблоны узкие и с ПРИЧИНОЙ на каждом:
-    /// <c>token</c> и <c>key</c> со знаком «=» или «:» — так их пишет и панель, и движок;
-    /// <c>sk-</c> и <c>gh[pousr]_</c> — узнаваемые начала ключей. Широкое «любые 20 знаков
-    /// подряд» вычистило бы половину журнала и сделало отчёт бесполезным.
-    /// </summary>
-    private static string Token(string text)
-    {
-        var withPairs = System.Text.RegularExpressions.Regex.Replace(
-            text,
-            @"((?:token|key|secret|password)\s*[=:]\s*)([^\s,;""']+)",
-            "$1***",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-
-        return System.Text.RegularExpressions.Regex.Replace(
-            withPairs,
-            @"\b(sk-[A-Za-z0-9_\-]{8,}|gh[pousr]_[A-Za-z0-9]{8,})\b",
-            "***");
-    }
 
     /// <summary>Версия панели с ревизией, если ревизия известна.</summary>
     private static string Version(string language, IssueFacts facts) =>

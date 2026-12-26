@@ -31,6 +31,11 @@ namespace DshPanel.Tests;
 /// </summary>
 public class OwnServerTests
 {
+    /// <summary>
+    /// СВОЙ ПОРТ ПРОБЫ — СВОБОДНЫЙ (t53): прежде здесь стоял фиксированный 3097, и чужой DSH
+    /// (design-lab) на нём краснил полный прогон. Система выдаёт свободный порт; 3080 и 3097 — никогда.
+    /// </summary>
+    private static readonly int TestPort = TestPorts.Next();
     private const long Ticks = 63_812_345_678_901_234;
 
     private const string RealDshCommandLine =
@@ -111,7 +116,7 @@ public class OwnServerTests
     /// </summary>
     private sealed class World
     {
-        public int Port { get; init; } = 3097;
+        public int Port { get; init; } = TestPort;
         public int Listener { get; set; } = 4242;
         public long ListenerTicks { get; set; } = Ticks;
         public bool Fingerprint { get; set; } = true;
@@ -221,8 +226,8 @@ public class OwnServerTests
     [Fact]
     public void Свой_сервер_узнаётся_по_записи_после_перезапуска()
     {
-        var world = new World { Port = 3097, Listener = 4242, ListenerTicks = Ticks };
-        var record = new OwnServerRecord(3097, 4242, Ticks);
+        var world = new World { Port = TestPort, Listener = 4242, ListenerTicks = Ticks };
+        var record = new OwnServerRecord(TestPort, 4242, Ticks);
         var files = new Files { Own = record.Format() };
         var log = new List<string>();
 
@@ -235,7 +240,7 @@ public class OwnServerTests
 
         Assert.Equal(ServerOwner.Panel, controller.Owner);
         Assert.True(state.IsRunning);
-        Assert.Equal(3097, state.Port);
+        Assert.Equal(TestPort, state.Port);
         Assert.Equal(4242, state.Pid);
 
         // Запись НЕ снята: сервер жив, и запись про него верна.
@@ -259,10 +264,10 @@ public class OwnServerTests
         const string engineDir = @"C:\Temp\dsh-own-home\engine";
         var ownBin = OwnEngine.BinPath(engineDir, "0.2.0-rc.2");
 
-        var world = new World { Port = 3097, Listener = 5000, ListenerTicks = Ticks + 7 };
+        var world = new World { Port = TestPort, Listener = 5000, ListenerTicks = Ticks + 7 };
         world.CommandLineTemplate = $"\"node.exe\" {ownBin} web --no-open --port ";
 
-        var saved = new OwnServerRecord(3097, 4242, Ticks, OwnEngine.BinPath(engineDir, "0.1.5-rc.2"), "0.1.5-rc.2");
+        var saved = new OwnServerRecord(TestPort, 4242, Ticks, OwnEngine.BinPath(engineDir, "0.1.5-rc.2"), "0.1.5-rc.2");
         var files = new Files { Own = saved.Format(), EngineDir = engineDir };
         var log = new List<string>();
 
@@ -270,7 +275,7 @@ public class OwnServerTests
         var state = controller.Refresh();
 
         Assert.Equal(ServerOwner.Panel, controller.Owner);
-        Assert.Equal(3097, state.Port);
+        Assert.Equal(TestPort, state.Port);
         Assert.Equal(5000, state.Pid);
 
         Assert.Contains(log, line => line.Contains("ПО ПУТИ СЕРВЕРА DSH", StringComparison.Ordinal));
@@ -295,10 +300,10 @@ public class OwnServerTests
     {
         const string engineDir = @"C:\Temp\dsh-own-home\engine";
 
-        var world = new World { Port = 3097, Listener = 5000, ListenerTicks = Ticks + 7 };
+        var world = new World { Port = TestPort, Listener = 5000, ListenerTicks = Ticks + 7 };
         world.CommandLineTemplate = RealDshCommandLine;
 
-        var saved = new OwnServerRecord(3097, 4242, Ticks, OwnEngine.BinPath(engineDir, "0.1.5-rc.2"), "0.1.5-rc.2");
+        var saved = new OwnServerRecord(TestPort, 4242, Ticks, OwnEngine.BinPath(engineDir, "0.1.5-rc.2"), "0.1.5-rc.2");
         var files = new Files { Own = saved.Format(), EngineDir = engineDir };
         var log = new List<string>();
 
@@ -324,13 +329,13 @@ public class OwnServerTests
     {
         const string engineDir = @"C:\Temp\dsh-own-home\engine";
 
-        var world = new World { Port = 3097, Listener = 5000, ListenerTicks = Ticks + 7 };
+        var world = new World { Port = TestPort, Listener = 5000, ListenerTicks = Ticks + 7 };
         world.CommandLineTemplate =
             "\"node.exe\" C:\\Temp\\dsh-own-home\\engine-чужой\\0.2.0-rc.2\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js web --no-open --port ";
 
         var files = new Files
         {
-            Own = new OwnServerRecord(3097, 4242, Ticks).Format(),
+            Own = new OwnServerRecord(TestPort, 4242, Ticks).Format(),
             EngineDir = engineDir,
         };
 
@@ -366,7 +371,7 @@ public class OwnServerTests
         var files = new Files { EngineDir = engineDir };
         var log = new List<string>();
 
-        using var controller = Controller(world, files, log: log, requestedPort: () => 3097);
+        using var controller = Controller(world, files, log: log, requestedPort: () => TestPort);
 
         // 1. Разведка называет находку НАШЕЙ и называет версию.
         var found = controller.Scan().First;
@@ -406,7 +411,7 @@ public class OwnServerTests
 
         var files = new Files { EngineDir = engineDir };
 
-        using var controller = Controller(world, files, requestedPort: () => 3097);
+        using var controller = Controller(world, files, requestedPort: () => TestPort);
 
         var found = controller.Scan().First;
 
@@ -431,8 +436,8 @@ public class OwnServerTests
     [Fact]
     public void Номер_совпал_а_процесс_другой_значит_не_свой()
     {
-        var world = new World { Port = 3097, Listener = 4242, ListenerTicks = Ticks + 1 };
-        var files = new Files { Own = new OwnServerRecord(3097, 4242, Ticks).Format() };
+        var world = new World { Port = TestPort, Listener = 4242, ListenerTicks = Ticks + 1 };
+        var files = new Files { Own = new OwnServerRecord(TestPort, 4242, Ticks).Format() };
 
         using var controller = Controller(world, files);
         var state = controller.Refresh();
@@ -452,8 +457,8 @@ public class OwnServerTests
     {
         // ПОРТ МОЛЧИТ: сервера нет и ответить некому. Иначе это был бы уже другой случай —
         // «слушателя не назвать, а порт отвечает», и запись тогда НЕ снимается (DEF-074, §4.2).
-        var world = new World { Port = 3097, Listener = 0, Fingerprint = false };
-        var files = new Files { Own = new OwnServerRecord(3097, 4242, Ticks).Format() };
+        var world = new World { Port = TestPort, Listener = 0, Fingerprint = false };
+        var files = new Files { Own = new OwnServerRecord(TestPort, 4242, Ticks).Format() };
 
         using var controller = Controller(world, files);
         controller.Refresh();
@@ -469,8 +474,8 @@ public class OwnServerTests
     [Fact]
     public void Непрочитанная_таблица_портов_запись_не_снимает()
     {
-        var world = new World { Port = 3097, Listener = -1 };
-        var files = new Files { Own = new OwnServerRecord(3097, 4242, Ticks).Format() };
+        var world = new World { Port = TestPort, Listener = -1 };
+        var files = new Files { Own = new OwnServerRecord(TestPort, 4242, Ticks).Format() };
 
         using var controller = Controller(world, files);
         controller.Refresh();
@@ -504,16 +509,16 @@ public class OwnServerTests
         const string engineDir = @"C:\Temp\dsh-own-home\engine";
         var ownBin = OwnEngine.BinPath(engineDir, "0.2.0-rc.2");
 
-        var world = new World { Port = 3097, Listener = 5000, ListenerTicks = Ticks + 7 };
+        var world = new World { Port = TestPort, Listener = 5000, ListenerTicks = Ticks + 7 };
         world.CommandLineTemplate = $"\"node.exe\" {ownBin} web --no-open --port ";
 
         // ЗАПИСЬ — ПРО ДРУГОЙ ПРОЦЕСС: 4242 против живого 5000, и время другое.
-        var saved = new OwnServerRecord(3097, 4242, Ticks, ownBin, "0.2.0-rc.2");
+        var saved = new OwnServerRecord(TestPort, 4242, Ticks, ownBin, "0.2.0-rc.2");
 
         var files = new Files
         {
             Own = saved.Format(),
-            Entry = "http://127.0.0.1:3097/?token=SECRET",
+            Entry = $"http://127.0.0.1:{TestPort}/?token=SECRET",
             EngineDir = engineDir,
         };
 
@@ -524,7 +529,7 @@ public class OwnServerTests
 
         Assert.Equal(ServerOwner.Panel, controller.Owner);
         Assert.True(state.IsRunning);
-        Assert.Equal(3097, state.Port);
+        Assert.Equal(TestPort, state.Port);
         Assert.Equal(5000, state.Pid);
 
         // ЗАПИСЬ ПЕРЕПИСАНА ЖИВОЙ ПАРОЙ, а не снята: следующий перезапуск панели узнает сервер.
@@ -536,7 +541,7 @@ public class OwnServerTests
         Assert.Equal(0, files.OwnClears);
 
         // ССЫЛКА ВХОДА ЦЕЛА: сервер жив, лечить её незачем.
-        Assert.Equal("http://127.0.0.1:3097/?token=SECRET", files.Entry);
+        Assert.Equal($"http://127.0.0.1:{TestPort}/?token=SECRET", files.Entry);
         Assert.Equal(0, files.EntryClears);
 
         Assert.DoesNotContain(log, line => line.Contains("устарела", StringComparison.Ordinal));
@@ -558,13 +563,13 @@ public class OwnServerTests
     [Fact]
     public void Слушателя_не_узнать_но_порт_отвечает_запись_и_ссылка_целы()
     {
-        var world = new World { Port = 3097, Listener = 0 };
+        var world = new World { Port = TestPort, Listener = 0 };
 
-        var saved = new OwnServerRecord(3097, 4242, Ticks);
+        var saved = new OwnServerRecord(TestPort, 4242, Ticks);
         var files = new Files
         {
             Own = saved.Format(),
-            Entry = "http://127.0.0.1:3097/?token=SECRET",
+            Entry = $"http://127.0.0.1:{TestPort}/?token=SECRET",
         };
 
         var log = new List<string>();
@@ -575,23 +580,23 @@ public class OwnServerTests
         // ВЛАДЕНИЕ НЕ ПРИСВОЕНО: назвать процесс нечем, а гадать панель не имеет права.
         Assert.Equal(ServerOwner.None, controller.Owner);
         Assert.False(state.IsRunning);
-        Assert.Equal(3097, state.Port);
+        Assert.Equal(TestPort, state.Port);
         Assert.Equal(
-            string.Format(CultureInfo.InvariantCulture, PanelStrings.SrvListenerUnknownFormat, 3097),
+            string.Format(CultureInfo.InvariantCulture, PanelStrings.SrvListenerUnknownFormat, TestPort),
             state.Detail);
 
         // ЗАПИСЬ И ССЫЛКА ЦЕЛЫ — сервер жив.
         Assert.Equal(saved.Format(), files.Own);
         Assert.Equal(0, files.OwnClears);
-        Assert.Equal("http://127.0.0.1:3097/?token=SECRET", files.Entry);
+        Assert.Equal($"http://127.0.0.1:{TestPort}/?token=SECRET", files.Entry);
         Assert.Equal(0, files.EntryClears);
 
         // СЛОВО ОБ ЭТОМ — ОДНО на порт, а не каждую секунду: осмотр идёт раз в секунду.
-        Assert.Equal(1, log.Count(line => line.Contains("кто слушает порт 3097", StringComparison.Ordinal)));
+        Assert.Equal(1, log.Count(line => line.Contains($"кто слушает порт {TestPort}", StringComparison.Ordinal)));
 
         controller.Refresh();
 
-        Assert.Equal(1, log.Count(line => line.Contains("кто слушает порт 3097", StringComparison.Ordinal)));
+        Assert.Equal(1, log.Count(line => line.Contains($"кто слушает порт {TestPort}", StringComparison.Ordinal)));
     }
 
     /// <summary>
@@ -782,14 +787,14 @@ public class OwnServerTests
     {
         var world = new World
         {
-            Port = 3097,
+            Port = TestPort,
             Listener = 4242,
             ListenerTicks = Ticks,
             OtherPort = 3098,
             OtherPid = 5150,
         };
 
-        var files = new Files { Own = new OwnServerRecord(3097, 4242, Ticks).Format() };
+        var files = new Files { Own = new OwnServerRecord(TestPort, 4242, Ticks).Format() };
 
         using var controller = Controller(world, files);
         controller.Refresh();
@@ -815,11 +820,11 @@ public class OwnServerTests
     [Fact]
     public void Свой_сервер_гасится_по_записи_и_запись_снимается()
     {
-        var world = new World { Port = 3097, Listener = 4242, ListenerTicks = Ticks };
+        var world = new World { Port = TestPort, Listener = 4242, ListenerTicks = Ticks };
         var files = new Files
         {
-            Own = new OwnServerRecord(3097, 4242, Ticks).Format(),
-            Entry = "http://127.0.0.1:3097/?token=SECRET",
+            Own = new OwnServerRecord(TestPort, 4242, Ticks).Format(),
+            Entry = $"http://127.0.0.1:{TestPort}/?token=SECRET",
         };
 
         // Убийца «освобождает» порт: после него слушать перестают.
@@ -860,8 +865,8 @@ public class OwnServerTests
     [Fact]
     public void Отказ_гашения_по_записи_называется_словами()
     {
-        var world = new World { Port = 3097, Listener = 4242, ListenerTicks = Ticks };
-        var files = new Files { Own = new OwnServerRecord(3097, 4242, Ticks).Format() };
+        var world = new World { Port = TestPort, Listener = 4242, ListenerTicks = Ticks };
+        var files = new Files { Own = new OwnServerRecord(TestPort, 4242, Ticks).Format() };
 
         var killer = new Killer { Fail = true, Error = "номер успел достаться другому" };
         var log = new List<string>();
@@ -889,8 +894,8 @@ public class OwnServerTests
     [Fact]
     public void Без_ссылки_журнал_о_ней_не_говорит()
     {
-        var world = new World { Port = 3097, Listener = 4242, ListenerTicks = Ticks };
-        var files = new Files { Own = new OwnServerRecord(3097, 4242, Ticks).Format() };
+        var world = new World { Port = TestPort, Listener = 4242, ListenerTicks = Ticks };
+        var files = new Files { Own = new OwnServerRecord(TestPort, 4242, Ticks).Format() };
 
         var killer = new Killer(() => world.Listener = 0);
         var log = new List<string>();
@@ -953,7 +958,7 @@ public class OwnServerTests
     [Fact]
     public void Без_записи_панель_чужой_сервер_не_гасит()
     {
-        var world = new World { Port = 3097, Listener = 4242, ListenerTicks = Ticks };
+        var world = new World { Port = TestPort, Listener = 4242, ListenerTicks = Ticks };
         var files = new Files();
         var killer = new Killer();
         var log = new List<string>();
@@ -985,13 +990,13 @@ public class OwnServerTests
     [Fact]
     public void Ссылка_входа_сохраняется_а_в_журнал_уходит_без_токена()
     {
-        var world = new World { Port = 3097, Listener = 4242, ListenerTicks = Ticks };
+        var world = new World { Port = TestPort, Listener = 4242, ListenerTicks = Ticks };
         var files = new Files();
         var log = new List<string>();
 
         using var controller = Controller(world, files, log: log);
 
-        controller.Remember("dsh web: http://127.0.0.1:3097/?token=SECRET-TOKEN-42 хвост");
+        controller.Remember($"dsh web: http://127.0.0.1:{TestPort}/?token=SECRET-TOKEN-42 хвост");
 
         // До подъёма панель ничем не управляет — ссылку она не присваивает.
         Assert.Equal(string.Empty, files.Entry);
@@ -1008,7 +1013,7 @@ public class OwnServerTests
     [Fact]
     public void Ссылка_про_чужой_порт_не_принимается()
     {
-        var world = new World { Port = 3097, Listener = 4242, ListenerTicks = Ticks };
+        var world = new World { Port = TestPort, Listener = 4242, ListenerTicks = Ticks };
         var files = new Files();
         var log = new List<string>();
 
@@ -1427,10 +1432,10 @@ public class OwnServerTests
     {
         // ПОРТ МОЛЧИТ (Fingerprint = false): речь о записи в мёртвый сервер, а не о живом порте,
         // слушателя которого не удалось назвать (DEF-074, §4.2).
-        var world = new World { Port = 3097, Listener = 0, Fingerprint = false };
+        var world = new World { Port = TestPort, Listener = 0, Fingerprint = false };
         var files = new Files
         {
-            Own = new OwnServerRecord(3097, 4242, Ticks).Format(),
+            Own = new OwnServerRecord(TestPort, 4242, Ticks).Format(),
             ClearFails = true,
         };
 
@@ -1473,10 +1478,10 @@ public class OwnServerTests
     public void После_лимита_панель_говорит_словами_и_замолкает()
     {
         // ПОРТ МОЛЧИТ (Fingerprint = false): запись в мёртвый сервер, а не живой порт без имени.
-        var world = new World { Port = 3097, Listener = 0, Fingerprint = false };
+        var world = new World { Port = TestPort, Listener = 0, Fingerprint = false };
         var files = new Files
         {
-            Own = new OwnServerRecord(3097, 4242, Ticks).Format(),
+            Own = new OwnServerRecord(TestPort, 4242, Ticks).Format(),
             ClearFails = true,
         };
 
@@ -1536,10 +1541,10 @@ public class OwnServerTests
     public void Убранная_запись_отказа_не_оставляет()
     {
         // ПОРТ МОЛЧИТ (Fingerprint = false): запись в мёртвый сервер, а не живой порт без имени.
-        var world = new World { Port = 3097, Listener = 0, Fingerprint = false };
+        var world = new World { Port = TestPort, Listener = 0, Fingerprint = false };
         var files = new Files
         {
-            Own = new OwnServerRecord(3097, 4242, Ticks).Format(),
+            Own = new OwnServerRecord(TestPort, 4242, Ticks).Format(),
             ClearFails = true,
         };
 

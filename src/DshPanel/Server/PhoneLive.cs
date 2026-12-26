@@ -68,6 +68,19 @@ public static class PhoneMasks
     /// <summary>Предел одного текста в кадре: 20 000 знаков (событие SSE ≤ 64 КиБ).</summary>
     public const int MaxText = 20000;
 
+    /// <summary>
+    /// ПРЕДЕЛ ОДНОГО РАЗМЫШЛЕНИЯ — 4000 знаков (DEF-279, слово владельца 13.12).
+    ///
+    /// **Почему отдельная константа, а не <see cref="MaxText"/>, и почему 4000.** Размышление —
+    /// тот же чувствительный текст модели, что и слово агента (маскируется тем же
+    /// <see cref="Mask"/>), но рассказывать его целиком незачем: блок на телефоне ВСЕГДА свёрнут,
+    /// по нему не ищут и не копируют, а длинное рассуждение — это плата памятью и разбором на
+    /// каждом кадре. 4000 знаков держат запись далеко под потолком события 64 КиБ даже в худшем
+    /// случае `\u0001` (шесть байт на знак) и оставляют человеку суть шага, а не поток сознания;
+    /// обрезка честно помечается многоточием и счётом `Trimmed`.
+    /// </summary>
+    public const int MaxReasoning = 4000;
+
     private static string Replace(string value, string needle)
     {
         if (needle.Length < 2) return value;
@@ -145,6 +158,18 @@ public static class PhoneList
         public bool Ok => Error.Length == 0 && Shape.Length == 0;
     }
 
+    /// <summary>
+    /// ЧЕТЫРЕ ЧИСЛА ГРУППЫ — одни и те же у пространства и у «Без группы» (S6, ADR-4).
+    ///
+    /// **Считаются ПО СТРОКАМ, КОТОРЫЕ ТЕЛЕФОН ПОЛУЧИЛ И ПОКАЗЫВАЕТ** — так сказал владелец
+    /// 16.11.2026: число не больше видимых строк. Это же число клиент получил бы сам, поэтому
+    /// расхождения между сводкой и строками быть не может (§11 проекта — поправка к ADR-4).
+    /// </summary>
+    public sealed record GroupCounts(int Sessions, int Running, int Waiting, int Queued);
+
+    /// <summary>Пространство в ответе: адрес, ЗАМАСКИРОВАННОЕ название, <c>createdAt</c> и четыре числа.</summary>
+    public sealed record SpaceLine(string Id, string Title, long Since, GroupCounts Counts);
+
     /// <summary>Одна строка в том виде, в каком её собираем (свои поля, не движка).</summary>
     private sealed record Row(
         string SessionId,
@@ -155,11 +180,15 @@ public static class PhoneList
         bool Question,
         string? Stats,
         IReadOnlyList<string> Outline,
-        string? Inbox);
-
+        string? Inbox,
+        string? WorkspaceId = null);
     /// <summary>
     /// СОБРАТЬ СПИСОК ИЗ ОТВЕТА <c>session/list</c>. <paramref name="hasQuestion"/> — «ждёт ли ответа
     /// эта сессия» (у калитки один висящий вопрос; вопрос подчинённого к корневой — дело S2).
+    ///
+    /// <paramref name="spaces"/> и <paramref name="membership"/> — S6: записи реестра и карта
+    /// `sessionId → workspaceId`. Оба <c>null</c> — знания нет: ответ плоский, как до S6
+    /// (<c>grouping:"unread"</c>), без групп и без <c>workspaceId</c> у строк.
     /// </summary>
     public static Built Build(
         string? body,
@@ -167,7 +196,9 @@ public static class PhoneList
         Func<string, bool>? archived = null,
         bool stale = false,
         int maxRows = MaxRows,
-        int maxBytes = MaxBytes)
+        int maxBytes = MaxBytes,
+        IReadOnlyList<PhoneSpace>? spaces = null,
+        IReadOnlyDictionary<string, string>? membership = null)
     {
         ArgumentNullException.ThrowIfNull(hasQuestion);
 
@@ -271,6 +302,12 @@ public static class PhoneList
                         continue;
                     }
 
+                    // ПРОСТРАНСТВО СТРОКИ — ИЗ КАРТЫ, А НЕ ИЗ СТРОКИ ДВИЖКА: членство знает только
+                    // реестр (`items[].sessionIds`), и карту строит калитка. Нет карты — нет и поля
+                    // `workspaceId`: врать строке про группу нельзя.
+                    if (membership is not null && membership.TryGetValue(row.SessionId, out var spaceId))
+                        row = row with { WorkspaceId = spaceId };
+
                     total++;
 
                     if (rows.Count < maxRows) rows.Add(row);
@@ -292,8 +329,12 @@ public static class PhoneList
                 }
             }
 
-            var json = Render(rows, total, stale, out var bytes);
+            // ЧЕТЫРЕ ЧИСЛА ГРУПП И САМ БЛОК ПРОСТРАНСТВ — ПО ТЕМ ЖЕ СТРОКАМ, ЧТО УЖЕ ОТОБРАНЫ
+            // (владелец: «число не больше видимых строк»). Считаются ДО первого рендера, чтобы
+            // блок вошёл в предел байтов ответа, а не приписался сверх него (F-10).
+            var lines = GroupLines(spaces, rows, out var ungrouped);
 
+            var json = Render(rows, total, stale, lines, ungrouped, out var bytes);
             // ПРЕДЕЛ ОТВЕТА: сперва снимаем очерки у САМЫХ СТАРЫХ строк (движок отсортировал
             // по updatedAt убыв., значит старые — в конце), потом у всех, и только потом режем
             // названия. 500 не отдаём: список — не повод остаться без списка.
@@ -305,10 +346,9 @@ public static class PhoneList
 
                     rows[index] = rows[index] with { Outline = Array.Empty<string>() };
                     trimmed++;
-                    json = Render(rows, total, stale, out bytes);
+                    json = Render(rows, total, stale, lines, ungrouped, out bytes);
                 }
             }
-
             if (bytes > maxBytes)
             {
                 for (var index = 0; index < rows.Count && bytes > maxBytes; index++)
@@ -317,7 +357,7 @@ public static class PhoneList
 
                     rows[index] = rows[index] with { Title = PhoneMasks.Cut(rows[index].Title, ShortTitle) };
                     trimmed++;
-                    json = Render(rows, total, stale, out bytes);
+                    json = Render(rows, total, stale, lines, ungrouped, out bytes);
                 }
             }
 
@@ -422,8 +462,101 @@ public static class PhoneList
         return builder.ToString();
     }
 
-    /// <summary>СОБРАТЬ ОТВЕТ ЦЕЛИКОМ: <c>{"ok":true,"total":N,"shown":M,"items":[…]}</c>.</summary>
-    private static string Render(IReadOnlyList<Row> rows, int total, bool stale, out int bytes)
+    /// <summary>
+    /// ЧЕТЫРЕ ЧИСЛА НА КАЖДОЕ ПРОСТРАНСТВО И НА «БЕЗ ГРУППЫ» — ОДНИМ ПРОХОДОМ ПО ОТОБРАННЫМ СТРОКАМ.
+    ///
+    /// <paramref name="spaces"/> <c>null</c> — знания нет: возвращаются <c>null</c>, и ответ
+    /// остаётся плоским (<c>grouping:"unread"</c>). Строка с НЕИЗВЕСТНЫМ адресом идёт в «Без группы»:
+    /// иначе она бы ПРОПАЛА с экрана (реестр без записи — не повод терять строку).
+    /// </summary>
+    private static IReadOnlyList<SpaceLine>? GroupLines(
+        IReadOnlyList<PhoneSpace>? spaces,
+        IReadOnlyList<Row> rows,
+        out GroupCounts ungrouped)
+    {
+        ungrouped = new GroupCounts(0, 0, 0, 0);
+
+        if (spaces is null) return null;
+
+        var seats = new Dictionary<string, int>(StringComparer.Ordinal);
+        var running = new Dictionary<string, int>(StringComparer.Ordinal);
+        var waiting = new Dictionary<string, int>(StringComparer.Ordinal);
+        var queued = new Dictionary<string, int>(StringComparer.Ordinal);
+
+        var known = new HashSet<string>(spaces.Select(space => space.Id), StringComparer.Ordinal);
+        var loose = new int[4];
+
+        foreach (var row in rows)
+        {
+            // СТРОКА, КОТОРУЮ ТЕЛЕФОН НЕ ПОКАЗЫВАЕТ, В ЧИСЛА НЕ ИДЁТ (S6d; дефект владельца
+            // 18.11.2026 на сборке `accept-s6-9726646`: «Сессий: 2», группа и ПУСТАЯ «Без группы»
+            // под ней). `blank` без вопроса клиент скрывает (`list.ts` `visibleItems`); пока такие
+            // строки считались, `ungrouped.sessions` было 1 при нуле видимых строк — и клиент
+            // рисовал группу по числу от калитки (`groupRows`: `looseCounts.sessions > 0`).
+            // СТРОКУ ИЗ `items` НЕ УБИРАЕМ: прячет её клиент, одно правило на двоих, а не два.
+            if (row.Blank && !row.Question) continue;
+
+            var id = row.WorkspaceId is not null && known.Contains(row.WorkspaceId) ? row.WorkspaceId : string.Empty;
+            var next = row.Inbox is null ? 0 : NextTurn(row.Inbox);
+
+            if (id.Length == 0)
+            {
+                loose[0]++;
+                if (row.Running) loose[1]++;
+                if (row.Question) loose[2]++;
+                loose[3] += next;
+                continue;
+            }
+
+            seats[id] = seats.GetValueOrDefault(id) + 1;
+            if (row.Running) running[id] = running.GetValueOrDefault(id) + 1;
+            if (row.Question) waiting[id] = waiting.GetValueOrDefault(id) + 1;
+            queued[id] = queued.GetValueOrDefault(id) + next;
+        }
+
+        ungrouped = new GroupCounts(loose[0], loose[1], loose[2], loose[3]);
+
+        return spaces
+            .Select(space => new SpaceLine(
+                space.Id,
+                PhoneMasks.Cut(PhoneMasks.Mask(space.Title), PhoneRename.MaxWorkspaceTitle),
+                space.Since,
+                new GroupCounts(
+                    seats.GetValueOrDefault(space.Id),
+                    running.GetValueOrDefault(space.Id),
+                    waiting.GetValueOrDefault(space.Id),
+                    queued.GetValueOrDefault(space.Id))))
+            .ToList();
+    }
+
+    /// <summary>Сколько пунктов очереди у строки (`nextTurn` — то, что показывает бейдж телефона).</summary>
+    private static int NextTurn(string inbox)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(inbox);
+
+            return document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty("nextTurn", out var value)
+                && value.ValueKind == JsonValueKind.Number
+                && value.TryGetInt32(out var number)
+                    ? Math.Max(0, number)
+                    : 0;
+        }
+        catch (JsonException)
+        {
+            return 0;
+        }
+    }
+
+    /// <summary>СОБРАТЬ ОТВЕТ ЦЕЛИКОМ: <c>{"ok":true,"total":N,"shown":M,[grouping,workspaces,ungrouped,]items:[…]}</c>.</summary>
+    private static string Render(
+        IReadOnlyList<Row> rows,
+        int total,
+        bool stale,
+        IReadOnlyList<SpaceLine>? lines,
+        GroupCounts ungrouped,
+        out int bytes)
     {
         using var stream = new MemoryStream();
 
@@ -439,6 +572,35 @@ public static class PhoneList
             // ни «идёт ли ход» здесь нет — только «перечитай».
             if (stale) writer.WriteBoolean("stale", true);
 
+            // S6: ЗНАНИЕ О ПРОСТРАНСТВАХ — ДВА СОСТОЯНИЯ, А НЕ ДВА ВИДА ОШИБКИ.
+            // `unread` = плоский список, как до S6: клиент рисует его без заголовков и НЕ выдумывает
+            // «всё без группы» (K4). Блок пространств входит в тот же предел байтов, что и строки (F-10).
+            if (lines is null)
+            {
+                writer.WriteString("grouping", "unread");
+            }
+            else
+            {
+                writer.WriteString("grouping", "ok");
+                writer.WriteStartArray("workspaces");
+
+                foreach (var line in lines)
+                {
+                    writer.WriteStartObject();
+                    writer.WriteString("id", line.Id);
+                    writer.WriteString("title", line.Title);
+                    writer.WriteNumber("since", line.Since);
+                    WriteCounts(writer, line.Counts);
+                    writer.WriteEndObject();
+                }
+
+                writer.WriteEndArray();
+
+                writer.WriteStartObject("ungrouped");
+                WriteCounts(writer, ungrouped);
+                writer.WriteEndObject();
+            }
+
             writer.WriteStartArray("items");
 
             foreach (var row in rows)
@@ -451,6 +613,9 @@ public static class PhoneList
                 writer.WriteBoolean("blank", row.Blank);
                 writer.WriteBoolean("question", row.Question);
 
+                // ПРОСТРАНСТВО СТРОКИ — ОДНО ПОЛЕ, А НЕ СПИСКИ ЧЛЕНСТВА (ADR-2): клиенту нужно
+                // знать, под каким заголовком рисовать строку, а не кто в какой группе состоит.
+                if (row.WorkspaceId is not null) writer.WriteString("workspaceId", row.WorkspaceId);
                 // ⚠️ СЫРОЕ ЗНАЧЕНИЕ — ВСЁ РАВНО ЗНАЧЕНИЕ: имя свойства пишется ДО него, иначе
                 // `Utf8JsonWriter` падает «cannot write a value within an object without a property name»
                 // (найдено проверкой белого списка: у строки с `sessionStats` и `inbox` ответ рвался).
@@ -486,6 +651,15 @@ public static class PhoneList
         bytes = (int)stream.Length;
 
         return json;
+    }
+
+    /// <summary>Четыре числа группы в JSON — ОДНИМ местом: у пространства и у «Без группы» они одинаковы.</summary>
+    private static void WriteCounts(Utf8JsonWriter writer, GroupCounts counts)
+    {
+        writer.WriteNumber("sessions", counts.Sessions);
+        writer.WriteNumber("running", counts.Running);
+        writer.WriteNumber("waiting", counts.Waiting);
+        writer.WriteNumber("queued", counts.Queued);
     }
 
     private static Built Broken(string shape, string reason) =>
@@ -563,9 +737,15 @@ public sealed record PhoneLiveFrame(
 /// **Чего здесь НЕТ и не появится:** `cwd`, `workingDirectory`, `parentSession`, `origin`,
 /// `isSeeded`, `delegationDepth`, `agentPreset` из заголовка; `system/message`,
 /// `developer/message`, `request/header`, `request/context`, `compaction/*`, `assistant/attempt`,
-/// `step/*` — из журнала; `arguments` и `message/meta` — из инструментов; `reasoning`,
-/// `replayState`, `usage`, `tool-call-delta` — из процессных кадров. Всё это отбрасывается
-/// и считается (<see cref="PhoneLiveFrame.Dropped"/>), а не «проходит, потому что мы забыли».
+/// `step/*` — из журнала; `arguments` и `message/meta` — из инструментов; `replayState`, `usage`,
+/// `tool-call-delta` и `reasoning` — из ПРОЦЕССНЫХ кадров (`assistant-stream`). Всё это
+/// отбрасывается и считается (<see cref="PhoneLiveFrame.Dropped"/>), а не «проходит, потому
+/// что мы забыли».
+///
+/// ⚠️ **DEF-279:** размышление шага при этом НЕ потеряно. Оно было не нужно только из
+/// процессного потока (недописанный ответ); готовое сообщение шага — `assistant/message` — несёт
+/// блок `reasoning` в том же `message.content`, и оттуда оно уезжает ОТДЕЛЬНОЙ записью
+/// `reasoning` того же потока (см. <see cref="RecordJsons"/>). Ни новой двери, ни метода нет.
 /// </summary>
 public static class PhoneLiveFrames
 {
@@ -601,7 +781,27 @@ public static class PhoneLiveFrames
     /// </summary>
     public static PhoneLiveFrame Translate(string? text)
     {
-        if (string.IsNullOrWhiteSpace(text)) return new PhoneLiveFrame(PhoneLiveKind.Ignored, string.Empty, string.Empty);
+        var frames = TranslateAll(text);
+
+        return frames.Count == 0
+            ? new PhoneLiveFrame(PhoneLiveKind.Ignored, string.Empty, string.Empty)
+            : frames[0];
+    }
+
+    /// <summary>
+    /// ВСЕ КАДРЫ ОДНОГО КАДРА ДВИЖКА (DEF-279). Обычно кадр один; их ДВА, когда
+    /// <c>assistant/message</c> несёт и слово агента, и размышление шага: телефону едут две записи
+    /// ТОГО ЖЕ потока — <c>assistant</c> (готовый текст, он же отчёт хода) и <c>reasoning</c>
+    /// (свёрнутый блок). Ни новой двери, ни нового метода у калитки от этого не заводится: тот же
+    /// `session/follow`, та же форма <c>event</c>, тот же белый список.
+    ///
+    /// <see cref="Translate"/> остаётся для тех, кому нужен один кадр (самопроверка): он отдаёт
+    /// ПЕРВЫЙ — то есть слово агента; размышление не теряется, потому что отдельный кадр этой же
+    /// пары получают все, кто читает поток (калитка), и кто разбирает снимок (окно и догон).
+    /// </summary>
+    public static IReadOnlyList<PhoneLiveFrame> TranslateAll(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return Array.Empty<PhoneLiveFrame>();
 
         JsonElement root;
 
@@ -609,45 +809,53 @@ public static class PhoneLiveFrames
         {
             using var document = JsonDocument.Parse(text!);
 
-            if (document.RootElement.ValueKind != JsonValueKind.Object) return Ignored("не объект");
+            if (document.RootElement.ValueKind != JsonValueKind.Object) return One(Ignored("не объект"));
 
             root = document.RootElement.Clone();
         }
         catch (JsonException)
         {
-            return Ignored("не разобран");
+            return One(Ignored("не разобран"));
         }
 
         var type = Text(root, "type");
 
-        if (string.Equals(type, "error", StringComparison.Ordinal)) return new PhoneLiveFrame(PhoneLiveKind.Failed, string.Empty, string.Empty, Detail: ErrorCode(root));
+        if (string.Equals(type, "error", StringComparison.Ordinal))
+            return One(new PhoneLiveFrame(PhoneLiveKind.Failed, string.Empty, string.Empty, Detail: ErrorCode(root)));
 
-        if (string.Equals(type, "end", StringComparison.Ordinal)) return new PhoneLiveFrame(PhoneLiveKind.Ended, string.Empty, string.Empty);
+        if (string.Equals(type, "end", StringComparison.Ordinal))
+            return One(new PhoneLiveFrame(PhoneLiveKind.Ended, string.Empty, string.Empty));
 
         // РАЗВЁРНУТЫЙ КАДР (без обёртки `item`) принимается тоже: дверь потока может отдать
         // и сам `value` — форма транспорта не должна решать, показывать ли человеку ленту.
         if (string.Equals(type, "item", StringComparison.Ordinal))
         {
             if (!root.TryGetProperty("value", out var value) || value.ValueKind != JsonValueKind.Object)
-                return Ignored("кадр без value");
+                return One(Ignored("кадр без value"));
 
             root = value;
             type = Text(root, "type");
         }
 
-        // ПОТОЛОК ОДНОГО СОБЫТИЯ — НА ЛЮБОМ КАДРЕ (DEF-071). Обрезка делается там, где текст
-        // попадает в JSON (<see cref="TextJson"/>), а это — последняя дверь: кадр больше 64 КиБ
-        // не уедет ни при какой правке выше.
-        var frame = type switch
+        // ПОТОЛОК ОДНОГО СОБЫТИЯ — НА КАЖДОМ КАДРЕ (DEF-071). Обрезка делается там, где текст
+        // попадает в JSON (<see cref="TextJson"/>), а это — последняя дверь.
+        IReadOnlyList<PhoneLiveFrame> frames = type switch
         {
-            "snapshot" => Snapshot(root),
-            "event" => Record(root),
-            "assistant-stream" => Assistant(root),
-            _ => Ignored(type.Length > 0 ? type : "без вида"),
+            "snapshot" => One(Snapshot(root)),
+            "event" => Event(root),
+            "assistant-stream" => One(Assistant(root)),
+            _ => One(Ignored(type.Length > 0 ? type : "без вида")),
         };
 
-        return Fit(frame);
+        var fitted = new List<PhoneLiveFrame>(frames.Count);
+
+        foreach (var frame in frames) fitted.Add(Fit(frame));
+
+        return fitted;
     }
+
+    /// <summary>Один кадр — в той же форме, что и пачка: вызывающему нечего различать.</summary>
+    private static IReadOnlyList<PhoneLiveFrame> One(PhoneLiveFrame frame) => new[] { frame };
 
     /// <summary>
     /// ПОТОЛОК ОДНОГО СОБЫТИЯ — 64 КиБ, И ЭТО НЕ ПОЖЕЛАНИЕ (DEF-071).
@@ -738,9 +946,9 @@ public static class PhoneLiveFrames
                     && inner.ValueKind == JsonValueKind.Object)
                     wire = inner;
 
-                var json = RecordJson(wire, out var trimmedText);
+                var normalized = RecordJsons(wire, out var trimmedText);
 
-                if (json is null)
+                if (normalized.Count == 0)
                 {
                     dropped++;
 
@@ -750,7 +958,9 @@ public static class PhoneLiveFrames
                 // ОБРЕЗКА ТЕКСТА ВНУТРИ ЗАПИСИ — тоже счёт (DEF-071): обрезка молча — тихая потеря.
                 if (trimmedText) trimmedTexts++;
 
-                records.Add(json);
+                // DEF-279: одно событие журнала может дать ДВЕ записи (слово агента + размышление).
+                // В окне они обе — иначе свёрнутый блок пропадал бы после каждого переподключения.
+                foreach (var json in normalized) records.Add(json);
             }
         }
 
@@ -820,41 +1030,57 @@ public static class PhoneLiveFrames
     }
 
     /// <summary>ОДНА ЖУРНАЛЬНАЯ ЗАПИСЬ: телефону — нормализованный вид, а не событие движка.</summary>
-    private static PhoneLiveFrame Record(JsonElement root)
+    private static IReadOnlyList<PhoneLiveFrame> Event(JsonElement root)
     {
         if (!root.TryGetProperty("event", out var wire) || wire.ValueKind != JsonValueKind.Object)
-            return Ignored("event без события");
+            return One(Ignored("event без события"));
 
-        var json = RecordJson(wire, out var trimmed);
+        var normalized = RecordJsons(wire, out var trimmed);
 
-        return json is null
-            ? new PhoneLiveFrame(PhoneLiveKind.Ignored, string.Empty, string.Empty, 1, Text(wire, "type"))
-            : new PhoneLiveFrame(
-                PhoneLiveKind.Record, "event", "{\"record\":" + json + "}", Trimmed: trimmed ? 1 : 0);
+        if (normalized.Count == 0)
+            return One(new PhoneLiveFrame(PhoneLiveKind.Ignored, string.Empty, string.Empty, 1, Text(wire, "type")));
+
+        // DEF-279: и слово агента, и размышление — ОТДЕЛЬНЫЕ кадры `event` того же потока.
+        // Счёт обрезки ставим один раз (на первый), чтобы не удвоить его в журнале.
+        var frames = new List<PhoneLiveFrame>(normalized.Count);
+
+        for (var index = 0; index < normalized.Count; index++)
+        {
+            frames.Add(new PhoneLiveFrame(
+                PhoneLiveKind.Record, "event", "{\"record\":" + normalized[index] + "}",
+                Trimmed: trimmed && index == 0 ? 1 : 0));
+        }
+
+        return frames;
     }
 
     /// <summary>
-    /// ОДНА ЗАПИСЬ В ВИДЕ ТЕЛЕФОНА. `null` — вид не из белого списка.
+    /// ОДНА ЖУРНАЛЬНАЯ ЗАПИСЬ — ИЛИ ДВЕ — В ВИДЕ ТЕЛЕФОНА (DEF-279).
     ///
     /// Виды ровно эти (контракт §2.2): ход, слово человека (только `source.kind = user`),
-    /// слово агента (только текстовые блоки), вызов инструмента (без доводов), исход инструмента
-    /// (без текста и `meta`), конец хода (с причиной — её <c>kind</c>).
+    /// слово агента (только текстовые блоки), размышление шага (только блоки `reasoning`),
+    /// вызов инструмента (без доводов), исход инструмента (без текста и `meta`), конец хода
+    /// (с причиной — её <c>kind</c>). Пусто — вид не из белого списка или в нём нечего показать.
     /// </summary>
-    private static string? RecordJson(JsonElement wire, out bool trimmed)
+    private static IReadOnlyList<string> RecordJsons(JsonElement wire, out bool trimmed)
     {
         trimmed = false;
-        if (wire.ValueKind != JsonValueKind.Object) return null;
+
+        if (wire.ValueKind != JsonValueKind.Object) return Array.Empty<string>();
 
         var type = Text(wire, "type");
         var seq = Number(wire, "seq");
-        var time = Number(wire, "time");
+        // ВРЕМЯ — ЭПОХА МС, А НЕ INT (находка t6): прежний `Number` читал `TryGetInt32`, и настоящее
+        // время (`1794678691416`) не влезало — запись уезжала с `time:-1`, то есть с ЛОЖЬЮ о времени.
+        var time = Millis(wire, "time");
 
-        if (!wire.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object) return null;
+        if (!wire.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object)
+            return Array.Empty<string>();
 
         switch (type)
         {
             case "turn/start":
-                return "{\"type\":\"turn\",\"seq\":" + seq + ",\"time\":" + time + ",\"turn\":" + Number(data, "turn") + "}";
+                return new[] { "{\"type\":\"turn\",\"seq\":" + seq + ",\"time\":" + time + ",\"turn\":" + Number(data, "turn") + "}" };
 
             case "user/message":
             {
@@ -863,34 +1089,64 @@ public static class PhoneLiveFrames
                 if (!data.TryGetProperty("source", out var source)
                     || source.ValueKind != JsonValueKind.Object
                     || !string.Equals(Text(source, "kind"), "user", StringComparison.Ordinal))
-                    return null;
+                    return Array.Empty<string>();
 
                 // ПОТОЛОК ПО БАЙТАМ (DEF-071): длинный текст режется ЗДЕСЬ, до сборки кадра, —
                 // иначе 20 000 управляющих знаков дали бы событие вдвое больше потолка.
-                return "{\"type\":\"user\",\"seq\":" + seq + ",\"time\":" + time + ",\"text\":"
-                    + TextJson(PhoneMasks.Cut(PhoneMasks.Mask(Content(data)), PhoneMasks.MaxText), out trimmed) + "}";
+                // ВЛОЖЕНИЯ — МАССИВОМ id (по одному на фото, замер t2 §5): без них в ленте нечего
+                // показать, кроме подписи. Годным считается только id в форме двери вложения.
+                var photos = AttachmentIds(data);
+
+                return new[]
+                {
+                    "{\"type\":\"user\",\"seq\":" + seq + ",\"time\":" + time + ",\"text\":"
+                    + TextJson(PhoneMasks.Cut(PhoneMasks.Mask(Content(data)), PhoneMasks.MaxText), out trimmed)
+                    + ",\"attachments\":[" + string.Join(",", photos.Select(Quote)) + "]}",
+                };
             }
 
-                case "assistant/message":
+            case "assistant/message":
+            {
+                if (!data.TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.Object)
+                    return Array.Empty<string>();
+
+                // DEF-093: ШАГ БЕЗ ТЕКСТА — НЕ СЛОВО АГЕНТА. Пустая строка — это не слово,
+                // а его отсутствие: такому место в счёте отброшенного, а не в ленте.
+                var words = PhoneMasks.Cut(PhoneMasks.Mask(Content(message)), PhoneMasks.MaxText);
+
+                // DEF-279: РАЗМЫШЛЕНИЕ — ОТДЕЛЬНАЯ ЗАПИСЬ ТОГО ЖЕ ПОТОКА, а не часть слова агента.
+                // Чувствительность у него та же, что у слова агента: маскируем тем же Mask и режем
+                // названной константой MaxReasoning; новых полей (доводов, путей, meta) не берём.
+                var thinking = PhoneMasks.Cut(
+                    PhoneMasks.Mask(ReasoningText(message)), PhoneMasks.MaxReasoning);
+
+                var records = new List<string>(2);
+
+                if (words.Trim().Length > 0)
                 {
-                    if (!data.TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.Object)
-                        return null;
+                    records.Add("{\"type\":\"assistant\",\"seq\":" + seq + ",\"time\":" + time + ",\"text\":"
+                        + TextJson(words, out var cutWords) + "}");
 
-                    // DEF-093: ШАГ БЕЗ ТЕКСТА — НЕ ЗАПИСЬ. Размышление (Think) приходит без текстовых
-                    // блоков, и раньше телефону уезжала запись с `text:""`: на экране рисовался
-                    // ПУСТОЙ пузырь. Пустая строка — это не слово агента, а отсутствие слова, и
-                    // место ей — в счёте отброшенного (журнал), а не в ленте человека.
-                    var words = PhoneMasks.Cut(PhoneMasks.Mask(Content(message)), PhoneMasks.MaxText);
-
-                    if (words.Trim().Length == 0) return null;
-
-                    return "{\"type\":\"assistant\",\"seq\":" + seq + ",\"time\":" + time + ",\"text\":"
-                        + TextJson(words, out trimmed) + "}";
+                    trimmed |= cutWords;
                 }
+
+                if (thinking.Trim().Length > 0)
+                {
+                    records.Add("{\"type\":\"reasoning\",\"seq\":" + seq + ",\"time\":" + time + ",\"text\":"
+                        + TextJson(thinking, out var cutThinking) + "}");
+
+                    trimmed |= cutThinking;
+                }
+
+                return records;
+            }
             case "tool/call":
-                return "{\"type\":\"tool-call\",\"seq\":" + seq + ",\"time\":" + time
+                return new[]
+                {
+                    "{\"type\":\"tool-call\",\"seq\":" + seq + ",\"time\":" + time
                     + ",\"name\":" + Quote(PhoneMasks.Cut(PhoneMasks.Mask(Text(data, "name")), 200))
-                    + ",\"callId\":" + Quote(Text(data, "callId")) + "}";
+                    + ",\"callId\":" + Quote(Text(data, "callId")) + "}",
+                };
 
             case "tool/result":
             {
@@ -905,8 +1161,11 @@ public static class PhoneLiveFrames
 
                 if (callId.Length == 0) callId = Text(data, "callId");
 
-                return "{\"type\":\"tool-result\",\"seq\":" + seq + ",\"time\":" + time
-                    + ",\"callId\":" + Quote(callId) + ",\"failed\":" + (failed ? "true" : "false") + "}";
+                return new[]
+                {
+                    "{\"type\":\"tool-result\",\"seq\":" + seq + ",\"time\":" + time
+                    + ",\"callId\":" + Quote(callId) + ",\"failed\":" + (failed ? "true" : "false") + "}",
+                };
             }
 
             case "turn/end":
@@ -918,14 +1177,17 @@ public static class PhoneLiveFrames
 
                 var ok = string.Equals(reason, "completed", StringComparison.Ordinal);
 
-                return "{\"type\":\"turn-end\",\"seq\":" + seq + ",\"time\":" + time + ",\"turn\":" + Number(data, "turn")
-                    + ",\"ok\":" + (ok ? "true" : "false") + ",\"reason\":" + Quote(reason) + "}";
+                return new[]
+                {
+                    "{\"type\":\"turn-end\",\"seq\":" + seq + ",\"time\":" + time + ",\"turn\":" + Number(data, "turn")
+                    + ",\"ok\":" + (ok ? "true" : "false") + ",\"reason\":" + Quote(reason) + "}",
+                };
             }
 
             default:
                 // system/message, developer/message, request/header, request/context, compaction/*,
                 // assistant/attempt, step/start, step/end, tool/… прочее — телефону не нужны.
-                return null;
+                return Array.Empty<string>();
         }
     }
 
@@ -1048,6 +1310,141 @@ public static class PhoneLiveFrames
         return text.ToString();
     }
 
+    /// <summary>
+    /// РАЗМЫШЛЕНИЕ ШАГА — БЛОКИ <c>type = reasoning</c> ОДНОГО СООБЩЕНИЯ (DEF-279, слово владельца
+    /// 13.12 «согласен с рекомендациями»: расширяем калитку).
+    ///
+    /// **Что берётся и что нет.** Только <c>text</c> блоков рассуждения, в порядке сообщения, через
+    /// пустую строку между блоками. Ни <c>stream</c> события, ни доводы инструментов, ни
+    /// <c>meta</c> отсюда не читаются — это та же строгость, что у <see cref="Content"/>. Цена
+    /// входа — как у слова агента (того же автора модели), обрабатывает её вызывающий тем же
+    /// <see cref="PhoneMasks.Mask"/> и константой <see cref="PhoneMasks.MaxReasoning"/>.
+    /// </summary>
+    private static string ReasoningText(JsonElement message)
+    {
+        if (!message.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.Array)
+            return string.Empty;
+
+        var text = new StringBuilder();
+
+        foreach (var block in content.EnumerateArray())
+        {
+            if (block.ValueKind != JsonValueKind.Object) continue;
+
+            if (!string.Equals(Text(block, "type"), "reasoning", StringComparison.Ordinal)) continue;
+
+            var piece = Text(block, "text");
+
+            if (piece.Trim().Length == 0) continue;
+
+            if (text.Length > 0) text.Append("\n\n");
+
+            text.Append(piece);
+        }
+
+        return text.ToString();
+    }
+
+    /// <summary>
+    /// ID ВЛОЖЕНИЙ СЛОВА ЧЕЛОВЕКА — ПО ОДНОМУ НА ФОТО, В ПОРЯДКЕ ЛЕНТЫ (замер t2 §5).
+    ///
+    /// ⚠️ **Это id, а не байты и не base64:** телефон сам решит, тянуть ли миниатюру или полный кадр
+    /// (дверь вложения — `GET /api/phone/attachment`). В кадр ленты ни байт, ни пути файла не едет —
+    /// потолок события 64 КиБ, и он держится даже у серии из пяти фото.
+    /// </summary>
+    public static IReadOnlyList<string> AttachmentIds(JsonElement message)
+    {
+        var ids = new List<string>();
+
+        if (!message.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.Array)
+            return ids;
+
+        foreach (var block in content.EnumerateArray())
+        {
+            if (block.ValueKind != JsonValueKind.Object) continue;
+            if (!string.Equals(Text(block, "type"), "image", StringComparison.Ordinal)) continue;
+
+            if (!block.TryGetProperty("attachment", out var attachment) || attachment.ValueKind != JsonValueKind.Object)
+                continue;
+
+            var id = Text(attachment, "attachmentId");
+
+            if (PhoneAttachment.ValidId(id)) ids.Add(id);
+        }
+
+        return ids;
+    }
+
+    /// <summary>
+    /// ВРЕМЯ ПОСТАНОВКИ ПУНКТОВ ИЗ ЖИВОГО КАДРА — событие <c>agent/inbox/spliced</c> (замер t2 §4).
+    ///
+    /// **Зачем отдельная функция, а не разбор в ленте.** Лента этого события телефону не показывает
+    /// (пункт очереди живёт в проекции `inbox`), но именно оно несёт <c>time</c> и <c>inserted[]</c>.
+    /// Калитка берёт из него ТОЛЬКО числа и id — и кладёт в карту времени пунктов; текстов и адресов
+    /// здесь не читается вовсе, поэтому и утечь из этого пути нечему.
+    /// </summary>
+    public static bool Splice(string? frame, out long time, out IReadOnlyList<string> ids)
+    {
+        time = 0;
+        ids = Array.Empty<string>();
+
+        if (string.IsNullOrWhiteSpace(frame)) return false;
+
+        JsonDocument document;
+
+        try
+        {
+            document = JsonDocument.Parse(frame!);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+
+        using (document)
+        {
+            var root = document.RootElement;
+
+            if (root.ValueKind != JsonValueKind.Object) return false;
+
+            // Развернуть транспорт: кадр потока — `{type:'item', value:{…}}`.
+            if (string.Equals(Text(root, "type"), "item", StringComparison.Ordinal)
+                && root.TryGetProperty("value", out var value) && value.ValueKind == JsonValueKind.Object)
+                root = value;
+
+            if (!string.Equals(Text(root, "type"), "event", StringComparison.Ordinal)) return false;
+
+            if (!root.TryGetProperty("event", out var wire) || wire.ValueKind != JsonValueKind.Object) return false;
+
+            if (!string.Equals(Text(wire, "type"), "agent/inbox/spliced", StringComparison.Ordinal)) return false;
+
+            var at = Millis(wire, "time");
+
+            if (at <= 0) return false;
+
+            if (!wire.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object) return false;
+
+            if (!data.TryGetProperty("inserted", out var inserted) || inserted.ValueKind != JsonValueKind.Array)
+                return false;
+
+            var found = new List<string>();
+
+            foreach (var message in inserted.EnumerateArray())
+            {
+                var id = Text(message, "id");
+
+                if (id.Length > 0) found.Add(id);
+            }
+
+            if (found.Count == 0) return false;
+
+            time = at;
+            ids = found;
+
+            return true;
+        }
+    }
+
     private static string ErrorCode(JsonElement root)
     {
         if (!root.TryGetProperty("error", out var error) || error.ValueKind != JsonValueKind.Object) return "ошибка потока";
@@ -1058,6 +1455,20 @@ public static class PhoneLiveFrames
     }
 
     private static PhoneLiveFrame Ignored(string detail) => new(PhoneLiveKind.Ignored, string.Empty, string.Empty, 1, detail);
+    /// <summary>
+    /// ЭПОХА МС ИЗ ОБЪЕКТА — ДЛЯ ВРЕМЕНИ, А НЕ ДЛЯ НОМЕРОВ СЧЁТЧИКОВ. <c>0</c> — нет поля или не число.
+    ///
+    /// Отдельно от `Number` нарочно: там <c>TryGetInt32</c> и глубина счётчика (`seq`, `turn`),
+    /// а здесь миллисекунды (1,79e12) — другой диапазон и другой смысл. Один общий помощник на оба
+    /// значил бы, что однажды время снова уедет числом −1 (так и было до t6).
+    /// </summary>
+    private static long Millis(JsonElement element, string name) =>
+        element.ValueKind == JsonValueKind.Object
+        && element.TryGetProperty(name, out var value)
+        && value.ValueKind == JsonValueKind.Number
+        && value.TryGetInt64(out var number)
+            ? number
+            : 0L;
 
     private static string Quote(string? text) => JsonSerializer.Serialize(text ?? string.Empty, Readable);
 
@@ -1081,9 +1492,20 @@ public static class PhoneLiveFrames
     /// <summary>
     /// ОДНА ЖУРНАЛЬНАЯ ЗАПИСЬ В ВИДЕ ТЕЛЕФОНА — для догона (`session/page`), которому нужен тот же
     /// белый список, что и живой ленте. `null` — вид не из списка (и тогда он не едет телефону).
+    ///
+    /// **DEF-279, почему берётся ПЕРВАЯ из двух.** Дверь догона отдаёт по ОДНОЙ записи на событие,
+    /// и её форма в этой задаче не менялась (чужой файл — вне скоупа). Первая — всегда слово агента
+    /// (если оно есть), поэтому готовый отчёт догона не теряется; размышление шага едет отдельной
+    /// записью там, где дверь это умеет (живой поток и снимок окна), а в догоне его увидит только
+    /// шаг без текста (тогда первая запись — само размышление). Расширение двери догона — названный
+    /// остаток, а не тихая потеря: в окне снимка (50 записей) блок есть.
     /// </summary>
-    public static string? Normalize(JsonElement wireEvent) => RecordJson(wireEvent, out _);
+    public static string? Normalize(JsonElement wireEvent)
+    {
+        var records = RecordJsons(wireEvent, out _);
 
+        return records.Count == 0 ? null : records[0];
+    }
     /// <summary>Доводы открытия <c>session/follow</c> — ОДНОЙ строкой и одним местом.</summary>
     public static string FollowArgs(string sessionId) =>
         "{\"request\":{\"address\":{\"kind\":\"session\",\"sessionId\":" + JsonSerializer.Serialize(sessionId, Readable)

@@ -1,17 +1,17 @@
-/* Смысловые переменные пульта. Значения — из Semi 2.104.0 (`_design-library\31-web-semi.md` §1.2)
-   и наших ролей (§2), с одной поправкой: акцент и «тихий» текст взяты такими, чтобы КОНТРАСТ
-   проходил в обеих темах (банк 31 §3.2: белый текст на `primary #54A9FF` в тёмной — 2,47 и не
-   проходит; поэтому текст на акценте в тёмной теме тёмный, а не белый).
-
-   Единственный источник чисел для проверки `src/test/contrast.test.ts`: она разбирает ЭТОТ файл.
-   Ни один цвет в `app.css` не задаётся литералом — только `var(--dp-*)`. */
+/* Дизайн-переменные макетов волны 2 (06.12.2026, дизайн-лид).
+   Палитра — ИЗ НАШЕГО `dsh-panel-v2\src\web\src\styles\tokens.css` (наш акцент #0064fa), НЕ палитра Telegram.
+   Производные нейтральные (canvas/elev/ washes) — свои, подписаны как производные: без них белое на белом
+   не даёт слоёв, а брать чужие цвета запрещено. Ничего внешнего: шрифты системные, картинок нет. */
 
 :root {
-  /* Светлая тема — по умолчанию, чтобы строка загрузки была читаемой до запуска скрипта. */
+  /* Смысловые роли — 1:1 из tokens.css панели (светлая тема). */
   --dp-page: #ffffff;
   --dp-card: #ffffff;
   --dp-ink: #1c1f23;
   --dp-ink-2: #565a60;
+  /* Утверждённые макеты композера (15.12) используют `--dp-ink-soft` — подсказки/погашенные кнопки;
+     в макете он был, в панели отсутствовал. Значение — из `_design-lab/connection-composer/tokens.css`. */
+  --dp-ink-soft: #8a8f96;
   --dp-line: #6e7175;
   --dp-line-soft: rgba(28, 31, 35, 0.12);
   --dp-accent: #0064fa;
@@ -22,11 +22,55 @@
   --dp-danger-ink: #ffffff;
   --dp-danger-wash: #fdecea;
   --dp-warn: #8a6508;
-  /* Тон «хорошо» (10-foundations §3.1) — состояние «закончила». Значения из банка:
-     #14682F: 6,88 на белом (#fff) и 8,09 на карточке (#232429); #6FCF8B — 9,43 на тёмном #16161a.
-     Числа сняты V1 на дереве S3e и сторожатся contrast.test.ts — здесь только для справки. */
   --dp-good: #14682f;
   --dp-user: #eef4ff;
+
+  /* Производные (наши): фон приложения, мягкие тона, тень, скрим. */
+  --dp-canvas: #f4f5f7;
+  --dp-good-wash: #e7f4ec;
+  --dp-warn-wash: #fdf3dd;
+  --dp-scrim: rgba(14, 17, 20, 0.42);
+  --dp-elev-1: 0 1px 2px rgba(20, 26, 38, 0.06), 0 8px 24px rgba(20, 26, 38, 0.08);
+  --dp-elev-2: 0 -8px 28px rgba(20, 26, 38, 0.14);
+
+  /* Шкала 8 px (Carbon, mini unit 8; отступы кратны 4). */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+
+  /* Кегли: лестница 12 / 13 / 15 / 17 / 19 / 22 (≤4 кегля на экран). */
+  --fs-micro: 12px;
+  --fs-meta: 13px;
+  --fs-body: 15px;
+  --fs-title: 17px;
+  --fs-h2: 19px;
+  --fs-h1: 22px;
+  --lh-body: 1.45;
+  --lh-title: 1.25;
+  --font:
+    -apple-system, "Segoe UI Variable Text", "Segoe UI", Roboto, "Helvetica Neue", Arial,
+    "Noto Sans", system-ui, sans-serif;
+  --font-num: ui-monospace, "Cascadia Mono", "SF Mono", Consolas, monospace;
+
+  /* Радиусы: 8 / 12 / 14 / 16 / 999 — вложенный = внешний − отступ. */
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-bubble: 14px;
+  --r-card: 16px;
+  --r-pill: 999px;
+
+  /* Движение: 150–250 мс, только transform/opacity. */
+  --t-fast: 150ms;
+  --t-base: 200ms;
+  --t-slow: 240ms;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  /* Замеренная высота нижнего стека в коде — зацеп 44 + зазор 8. */
+  --handle: 44px;
+  --gap: 8px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -35,6 +79,7 @@
     --dp-card: #232429;
     --dp-ink: #f9f9f9;
     --dp-ink-2: #c9cbcf;
+    --dp-ink-soft: #8a8f96;
     --dp-line: #8a8f96;
     --dp-line-soft: rgba(255, 255, 255, 0.16);
     --dp-accent: #54a9ff;
@@ -47,14 +92,23 @@
     --dp-warn: #e8b84b;
     --dp-good: #6fcf8b;
     --dp-user: #1f2a36;
+    --dp-canvas: #101013;
+    --dp-good-wash: #16281c;
+    --dp-warn-wash: #2c2313;
+    --dp-scrim: rgba(14, 17, 20, 0.42);
+    --dp-elev-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+    --dp-elev-2: 0 -8px 28px rgba(0, 0, 0, 0.5);
   }
 }
 
+/* Явная тема (`data-dp-theme`) — та же палитра, что выше: проверка контраста требует, чтобы
+   блоки совпадали с базовым и системным один в один (история — `src/test/contrast.test.ts`). */
 :root[data-dp-theme="light"] {
   --dp-page: #ffffff;
   --dp-card: #ffffff;
   --dp-ink: #1c1f23;
   --dp-ink-2: #565a60;
+  --dp-ink-soft: #8a8f96;
   --dp-line: #6e7175;
   --dp-line-soft: rgba(28, 31, 35, 0.12);
   --dp-accent: #0064fa;
@@ -67,6 +121,12 @@
   --dp-warn: #8a6508;
   --dp-good: #14682f;
   --dp-user: #eef4ff;
+  --dp-canvas: #f4f5f7;
+  --dp-good-wash: #e7f4ec;
+  --dp-warn-wash: #fdf3dd;
+  --dp-scrim: rgba(14, 17, 20, 0.42);
+  --dp-elev-1: 0 1px 2px rgba(20, 26, 38, 0.06), 0 8px 24px rgba(20, 26, 38, 0.08);
+  --dp-elev-2: 0 -8px 28px rgba(20, 26, 38, 0.14);
 }
 
 :root[data-dp-theme="dark"] {
@@ -74,6 +134,7 @@
   --dp-card: #232429;
   --dp-ink: #f9f9f9;
   --dp-ink-2: #c9cbcf;
+  --dp-ink-soft: #8a8f96;
   --dp-line: #8a8f96;
   --dp-line-soft: rgba(255, 255, 255, 0.16);
   --dp-accent: #54a9ff;
@@ -86,4 +147,10 @@
   --dp-warn: #e8b84b;
   --dp-good: #6fcf8b;
   --dp-user: #1f2a36;
+  --dp-canvas: #101013;
+  --dp-good-wash: #16281c;
+  --dp-warn-wash: #2c2313;
+  --dp-scrim: rgba(14, 17, 20, 0.42);
+  --dp-elev-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --dp-elev-2: 0 -8px 28px rgba(0, 0, 0, 0.5);
 }

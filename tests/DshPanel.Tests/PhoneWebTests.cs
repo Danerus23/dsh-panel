@@ -111,6 +111,7 @@ public class PhoneWebTests
     {
         Assert.Contains("default-src 'none'", PhoneWeb.Csp, StringComparison.Ordinal);
         Assert.Contains("script-src 'self'", PhoneWeb.Csp, StringComparison.Ordinal);
+        Assert.Contains("img-src 'self' data: blob:", PhoneWeb.Csp, StringComparison.Ordinal);
         Assert.Contains("connect-src 'self'", PhoneWeb.Csp, StringComparison.Ordinal);
         Assert.Contains("frame-ancestors 'none'", PhoneWeb.Csp, StringComparison.Ordinal);
         Assert.DoesNotContain("http", PhoneWeb.Csp, StringComparison.OrdinalIgnoreCase);

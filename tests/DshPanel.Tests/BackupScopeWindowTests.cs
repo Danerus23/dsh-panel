@@ -246,11 +246,12 @@ public class BackupScopeWindowTests
 
     /// <summary>
     /// Окно настроек пишет файл целиком, поэтому режим объёма и лишние имена обязаны пройти через
-    /// его сохранение НЕТРОНУТЫМИ. Иначе человек, выбравший режим в окне копий, потерял бы его,
-    /// зайдя в настройки, — ровно та беда, что была с запомненным согласием на сервер.
+    /// его сохранение НЕТРОНУТЫМИ. И то же — про снятые из формы поля копий (расписание, часы, свои
+    /// каталоги ключей): по k4=B (t51) их в разделе больше нет, и «Сохранить» не должно их обнулять.
+    /// Иначе человек, выбравший режим в окне копий, потерял бы его, зайдя в настройки.
     /// </summary>
     [AvaloniaFact]
-    public void Окно_настроек_не_забывает_режим_и_лишние_имена()
+    public void Окно_настроек_не_забывает_режим_лишние_имена_и_снятые_поля()
     {
         var (settings, backups, paths, file) = Stand();
 
@@ -260,12 +261,29 @@ public class BackupScopeWindowTests
             Assert.True(backups.SetScope(BackupScope.Custom));
             Assert.True(backups.SetExtraExclusions(new[] { "vendor", "target" }));
 
-            // Пришёл в настройки и поменял расписание.
-            var window = new SettingsWindow();
-            window.Attach(settings, autostart: null);
+            // А в файле уже стоят поля, которых в разделе больше нет: окно обязано их не трогать.
+            // Затравка идёт ПОСЛЕ решений окна копий — иначе его контроллер записал бы свою копию.
+            var store = new SettingsStore(file);
+            var seeded = store.Load().Settings;
+            seeded.BackupScheduleEnabled = true;
+            seeded.BackupEveryHours = 6;
+            seeded.BackupKeyDirs = new List<string> { "Мои ключи" };
+            Assert.True(store.Save(seeded));
 
-            window.FindControl<CheckBox>("BackupScheduleCheck")!.IsChecked = false;
-            window.FindControl<NumericUpDown>("BackupEveryBox")!.Value = 6;
+            // Контроллер читает файл при создании — берём его ПОСЛЕ всех затравок, иначе окно
+            // сохранит свою (прежнюю) копию и проверка мерила бы не то.
+            var fresh = new SettingsController(
+                new SettingsStore(file), paths, allowed: true, canReadOwnerEnvironment: false,
+                locateEngine: () => null, server: () => null, applyTheme: _ => { }, log: _ => { });
+
+            // Пришёл в настройки: в разделе остались папка, «хранить N» и права на ключи.
+            var window = new SettingsWindow();
+            window.Attach(fresh, autostart: null);
+
+            Assert.Null(window.FindControl<CheckBox>("BackupScheduleCheck"));
+            Assert.Null(window.FindControl<NumericUpDown>("BackupEveryBox"));
+            Assert.Null(window.FindControl<TextBox>("BackupKeysDirsBox"));
+
             window.FindControl<NumericUpDown>("BackupKeepBox")!.Value = 5;
 
             Нажать(window, "SaveButton");
@@ -273,13 +291,14 @@ public class BackupScopeWindowTests
 
             var saved = new SettingsStore(file).Load().Settings;
 
-            Assert.False(saved.BackupScheduleEnabled);
-            Assert.Equal(6, saved.BackupEveryHours);
             Assert.Equal(5, saved.BackupKeepCount);
 
-            // А это — то, ради чего проверка написана: чужое решение не затёрто.
+            // А это — то, ради чего проверка написана: чужие решения и снятые поля не затёрты.
             Assert.Equal(BackupScopeDecisions.Custom, saved.BackupScope);
             Assert.Equal(new[] { "vendor", "target" }, saved.BackupExtraExclusions);
+            Assert.True(saved.BackupScheduleEnabled);
+            Assert.Equal(6, saved.BackupEveryHours);
+            Assert.Equal(new[] { "Мои ключи" }, saved.BackupKeyDirs);
         }
         finally
         {
@@ -287,33 +306,35 @@ public class BackupScopeWindowTests
         }
     }
 
-    /// <summary>Мусор в часах приводится к границам в том же нажатии, а не «когда-нибудь потом».</summary>
+    /// <summary>
+    /// Мусор в пределе хранения приводится к границам в том же нажатии, а не «когда-нибудь потом»;
+    /// снятые из формы часы расписания при этом НЕ ПЕРЕПИСЫВАЮТСЯ (k4=B, t51).
+    /// </summary>
     [AvaloniaFact]
-    public void Мусор_в_часах_приводится_к_границам_при_сохранении()
+    public void Мусор_в_пределе_хранения_приводится_к_границам_при_сохранении()
     {
         var (settings, _, paths, file) = Stand();
 
         try
         {
+            var before = new SettingsStore(file).Load().Settings;
+
             var window = new SettingsWindow();
             window.Attach(settings, autostart: null);
 
-            var every = window.FindControl<NumericUpDown>("BackupEveryBox")!;
             var keep = window.FindControl<NumericUpDown>("BackupKeepBox")!;
 
-            // В поле стоит УЖЕ приведённое значение: файл правят руками, и «100000 часов» в окне
-            // выглядело бы как принятое, хотя панель возьмёт неделю.
-            every.Value = 100000;
+            // В поле стоит УЖЕ приведённое значение: файл правят руками, и «0» в окне
+            // выглядело бы как принятое, хотя панель возьмёт минимум.
             keep.Value = 0;
 
             Нажать(window, "SaveButton");
 
             var saved = new SettingsStore(file).Load().Settings;
 
-            Assert.Equal(PanelSettings.BackupHoursMax, saved.BackupEveryHours);
             Assert.Equal(PanelSettings.BackupKeepMin, saved.BackupKeepCount);
-            Assert.Equal(PanelSettings.BackupHoursMax, (int)every.Value!);
             Assert.Equal(PanelSettings.BackupKeepMin, (int)keep.Value!);
+            Assert.Equal(before.BackupEveryHours, saved.BackupEveryHours);
         }
         finally
         {
@@ -324,9 +345,10 @@ public class BackupScopeWindowTests
     // --- слова человека о копии на ходу -------------------------------------
 
     /// <summary>
-    /// Довод владельца (26.09.2026) обязан читаться на экране ТЕМИ ЖЕ словами: копия по расписанию
-    /// снимается НА ХОДУ, работающий агент не прерывается, а для целостной копии её снимают ВРУЧНУЮ,
-    /// когда работа не идёт. Сказано и там, где расписание включают, и там, где копию снимают.
+    /// Довод владельца (26.09.2026) обязан читаться на экране ТЕМИ ЖЕ словами: копия снимается
+    /// НА ХОДУ, работающий агент не прерывается, а для целостной копии её снимают ВРУЧНУЮ, когда
+    /// работа не идёт. Сказано ТАМ, ГДЕ КОПИЮ СНИМАЮТ — в окне копий (из настроек подпись ушла
+    /// вместе с расписанием, k4=B, t51).
     /// </summary>
     [AvaloniaFact]
     public void Строка_о_копии_на_ходу_читается_словами_владельца()
@@ -338,13 +360,8 @@ public class BackupScopeWindowTests
             var settingsWindow = new SettingsWindow();
             settingsWindow.Attach(settings, autostart: null);
 
-            var note = Text(settingsWindow, "BackupLiveNoteText");
-
-            Assert.Equal(PanelStrings.SettingsBackupLiveNote, note);
-            Assert.Contains("на ходу", note, StringComparison.Ordinal);
-            Assert.Contains("не прерыва", note, StringComparison.Ordinal);
-            Assert.Contains("вручную", note, StringComparison.Ordinal);
-            Assert.Contains("работа не идёт", note, StringComparison.Ordinal);
+            // В настройках этой подписи больше нет: расписание из раздела убрано.
+            Assert.Null(settingsWindow.FindControl<TextBlock>("BackupLiveNoteText"));
 
             var backupWindow = new BackupWindow();
             backupWindow.Attach(backups);

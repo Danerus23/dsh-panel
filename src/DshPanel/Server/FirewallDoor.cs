@@ -47,9 +47,17 @@ public interface IFirewallDoor
 {
     /// <summary>Что с нашим правилом сейчас. Чтение — без прав.</summary>
     FirewallState Read(int port);
-
     /// <summary>Поставить узкое правило на этот порт. Возвращает, ЧТО СКАЗАТЬ (проверка — в <see cref="FirewallWork"/>).</summary>
     FirewallChange Add(int port);
+
+    /// <summary>
+    /// ПОЧИНИТЬ: убрать правила с НАШИМ именем и поставить одно на этот путь и порт (DEF-163).
+    ///
+    /// ⚠️ Отдельным членом, а не «убрать и добавить снаружи», по двум причинам: уборка и
+    /// постановка — ОДНО действие человека (D1 П-3, одно подтверждение Windows), и порядок
+    /// «сначала убрать» обязан держаться в двери, а не в окне.
+    /// </summary>
+    FirewallChange Repair(int port);
 
     /// <summary>Убрать СВОЁ правило (по имени панели).</summary>
     FirewallChange Remove();
@@ -110,7 +118,7 @@ public sealed class ElevatedFirewallDoor : IFirewallDoor
 
         if (!command.Ok) return FirewallChange.No(command.Refusal);
 
-        var run = Elevate(command.Line);
+        var run = Elevate(NetshPath(), command.Line);
 
         if (run.Kind == FirewallElevation.Refused)
         {
@@ -133,7 +141,7 @@ public sealed class ElevatedFirewallDoor : IFirewallDoor
     {
         if (!Allowed()) return FirewallChange.No(Loc.T(PanelStrings.FirewallNoDoor));
 
-        var run = Elevate(FirewallDecisions.Remove());
+        var run = Elevate(NetshPath(), FirewallDecisions.Remove());
 
         if (run.Kind == FirewallElevation.Refused)
         {
@@ -148,6 +156,65 @@ public sealed class ElevatedFirewallDoor : IFirewallDoor
 
         return FirewallChange.Yes(string.Empty);
     }
+
+    /// <summary>
+    /// ПОЧИНКА ОДНИМ ПОВЫШЕНИЕМ (DEF-163, D1 П-3).
+    ///
+    /// **Что именно выполняется.** ОДНО повышение и ДВА <c>netsh</c> внутри него — уборка по имени
+    /// панели, потом постановка на ТЕКУЩИЙ путь и порт. Оба запроса уходят ОДНОЙ командой
+    /// (<c>cmd.exe /c "… & …"</c>): второй запрос Windows на одну беду человека учил бы слепому
+    /// согласию, а после первого «Нет» оставил бы машину без правила.
+    ///
+    /// ⚠️ Путь к <c>cmd.exe</c> берётся из System32, как и путь к <c>netsh</c>: запуск с повышением
+    /// по имени из PATH — это запуск с правами того, кого первым найдёт PATH.
+    /// ⚠️ Код возврата — код ПОСЛЕДНЕЙ команды (так работает cmd), и это верно: «уборка не нашла
+    /// правила» — не беда (её и не было), а важно, встало ли новое. И всё равно успех не выводится
+    /// из кода: его подтверждает чтение в <see cref="FirewallWork"/>.
+    /// </summary>
+    public FirewallChange Repair(int port)
+    {
+        if (!Allowed()) return FirewallChange.No(Loc.T(PanelStrings.FirewallNoDoor));
+
+        var command = FirewallDecisions.Repair(port, _exePath);
+
+        if (!command.Ok) return FirewallChange.No(command.Refusal);
+
+        var run = Elevate(CmdPath(), Chained(command.RemoveLine, command.AddLine));
+
+        if (run.Kind == FirewallElevation.Refused)
+        {
+            _log(Loc.T(PanelStrings.FirewallRefusedLog));
+
+            return FirewallChange.Refusal();
+        }
+
+        if (run.Kind != FirewallElevation.Done) return FirewallChange.No(FirewallDecisions.Failed(run.Reason));
+
+        _log(Loc.T(PanelStrings.FirewallRemovedLog));
+        _log(string.Format(
+            System.Globalization.CultureInfo.CurrentCulture, PanelStrings.FirewallAddedLogFormat, port));
+
+        return FirewallChange.Yes(string.Empty);
+    }
+
+    /// <summary>
+    /// ДВЕ КОМАНДЫ netsh ОДНОЙ СТРОКОЙ ДЛЯ cmd: «убрать & поставить».
+    ///
+    /// ⚠️ Путь к netsh — в кавычках и ПОЛНЫЙ, в каждой из двух команд: внутри cmd PATH — уже
+    /// чужая среда, а с повышением это означало бы запуск чужого netsh с правами.
+    /// </summary>
+    private static string Chained(string removeLine, string addLine)
+    {
+        var netsh = "\"" + NetshPath() + "\"";
+
+        return "/c \"" + netsh + " " + removeLine + " & " + netsh + " " + addLine + "\"";
+    }
+
+    /// <summary>ПУТЬ К cmd.exe — ТОЖЕ ИЗ СИСТЕМНОГО КАТАЛОГА, по той же причине, что и к netsh.</summary>
+    public static string CmdPath() => Path.Combine(Environment.SystemDirectory, CmdFile);
+
+    /// <summary>Имя cmd.exe. Путь к нему собирает <see cref="CmdPath"/> — из System32, а не из PATH.</summary>
+    public const string CmdFile = "cmd.exe";
 
     /// <summary>
     /// ПРАВО: менять правила машины может только обычный запуск панели человеком. Спрашивается
@@ -202,14 +269,14 @@ public sealed class ElevatedFirewallDoor : IFirewallDoor
     /// ⚠️ Исход решает <see cref="FirewallDecisions.Elevated"/> — по НОМЕРУ ошибки, а не по
     /// «не ноль»: иначе «человек нажал Нет» и «netsh сломался» сказались бы одинаково.
     /// </summary>
-    private static (FirewallElevation Kind, string Reason) Elevate(string line)
+    private static (FirewallElevation Kind, string Reason) Elevate(string fileName, string arguments)
     {
         try
         {
             using var process = Process.Start(new ProcessStartInfo
             {
-                FileName = NetshPath(),
-                Arguments = line,
+                FileName = fileName,
+                Arguments = arguments,
                 UseShellExecute = true,
                 Verb = "runas",
                 CreateNoWindow = true,

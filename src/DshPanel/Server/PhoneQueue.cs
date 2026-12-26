@@ -115,14 +115,38 @@ public static class EngineControl
 /// ОДИН ПУНКТ ОЧЕРЕДИ В ТОМ ВИДЕ, В КАКОМ ЕГО ВИДИТ ТЕЛЕФОН (контракт §5.2):
 /// <c>id</c> (адрес пункта для «убрать»), превью текста, полная длина и место.
 /// </summary>
-public sealed record PhoneQueueItem(string Id, string Text, int Chars, string Placement)
+public sealed record PhoneQueueItem(
+    string Id,
+    string Text,
+    int Chars,
+    string Placement,
+    IReadOnlyList<PhoneQueueAttachment> Attachments,
+    string RequestId,
+    long? CreatedAt)
 {
-    /// <summary>Место «пойдёт в текущий ход» (движок: <c>next-step</c>, <c>steer()</c>).</summary>
-    public const string Steering = "steering";
-
-    /// <summary>Место «ждёт следующего хода» (движок: <c>next-turn</c>, <c>followup()</c>).</summary>
+    /// <summary>
+    /// Место пункта: ОДНО — «ждёт следующего хода» (движок: <c>next-turn</c>, <c>followup()</c>).
+    ///
+    /// ⚠️ «Пойдёт в текущий ход» (<c>next-step</c>, после <c>steer()</c>) телефону НЕ ОТДАЁТСЯ ВОВСЕ:
+    /// пункт уже ушёл в текущий ход, и показывать его в очереди значило бы обещать несуществующее.
+    /// Раньше группа читалась как <c>steering</c> — после «вклинить» пункт возвращался на экран
+    /// (находка приёмки 15.11.2026).
+    /// </summary>
     public const string Queued = "queued";
 }
+
+/// <summary>
+/// ВЛОЖЕНИЕ ПУНКТА ОЧЕРЕДИ — ровно то, что нужно телефону, чтобы нарисовать миниатюру и открыть
+/// полный кадр: id (он же адрес двери чтения), тип и байты.
+///
+/// **Один объект на ФОТО, а не на сообщение** (замер t2 §5): серия из пяти — это пять ссылок и пять
+/// чтений двери вложения. <see cref="Bytes"/> — вес ХРАНИМОГО объекта; телефон им не решает ничего,
+/// но он есть в ответе движка, и врать о нём нечестно.
+/// </summary>
+public sealed record PhoneQueueAttachment(string Id, string MediaType, int Bytes);
+
+/// <summary>ПУНКТ, У КОТОРОГО ВРЕМЯ НЕ ИЗВЕСТНО: id пункта и <c>source.rpcId</c> — по нему его ищет карта.</summary>
+public readonly record struct PhoneQueueTime(string Id, string RequestId);
 
 /// <summary>
 /// ЧТО ПРОЧИТАЛОСЬ ИЗ BASELINE. <see cref="State"/> — <c>ok</c>, <c>no-live</c> или <c>error</c>;
@@ -139,7 +163,10 @@ public sealed record PhoneQueueView(
     int DroppedShape,
     int DroppedService,
     int Trimmed,
-    string Error)
+    string Error,
+    long AsOfSeq,
+    IReadOnlyList<PhoneQueueTime> Unknown,
+    int DroppedAttachment)
 {
     public bool Ok => State is "ok" or "no-live";
 }
@@ -153,8 +180,10 @@ public sealed record PhoneQueueView(
 /// <c>baseline.value.projections[&lt;sessionId&gt;].values.inbox</c> =
 /// <c>{"next-turn":[…],"next-step":[…]}</c>.
 ///
-/// **Место пункта ВЫЧИСЛЯЕТСЯ:** <c>next-turn</c> → <c>queued</c>, <c>next-step</c> → <c>steering</c>
-/// (§0.1). Порядок ответа — <c>steering</c> первой (внутри группы — порядок движка).
+/// **ЧТО ОТДАЁТСЯ: ТОЛЬКО <c>next-turn</c>** → место <c>queued</c> (S3b-UI, находка приёмки
+/// 15.11.2026). Группа <c>next-step</c> — это пункты, УЖЕ ушедшие в текущий ход (после «вклинить»);
+/// они не очередь, и отдавать их обратно значило бы показывать владельцу вернувшийся пункт.
+/// Порядок — порядок движка внутри группы.
 ///
 /// **Только слова человека:** <c>source.kind == "user"</c> (§0.9). Служебные сообщения
 /// (<c>user-approval</c> и подобные) телефону не видны и их <c>id</c> наружу не уезжает — иначе
@@ -210,8 +239,14 @@ public static class PhoneQueue
     /// <summary>
     /// ПРОЧИТАТЬ ОЧЕРЕДЬ ИЗ BASELINE. <paramref name="noLiveWords"/> — слова для состояния
     /// <c>no-live</c> (их печатает калитка на языке телефона, а не этот файл).
+    ///
+    /// <paramref name="clock"/> — ОТКУДА БЕРЁТСЯ ВРЕМЯ ПУНКТА. В `inbox` времени нет вовсе (замер
+    /// t2 §4), и выдумывать его этот файл не имеет права: нет ответа — <c>createdAt: null</c>
+    /// и пункт попадает в <see cref="PhoneQueueView.Unknown"/> — по нему калитка и решает,
+    /// читать ли страницу ленты.
     /// </summary>
-    public static PhoneQueueView Read(string? frame, string sessionId, string noLiveWords, int maxBytes = MaxBytes)
+    public static PhoneQueueView Read(
+        string? frame, string sessionId, string noLiveWords, int maxBytes = MaxBytes, PhoneQueueClock? clock = null)
     {
         JsonElement root;
 
@@ -250,26 +285,31 @@ public static class PhoneQueue
         if (!box.TryGetProperty("values", out var values) || values.ValueKind != JsonValueKind.Object)
             return Failed("values");
 
+        // `asOfSeq` — НОМЕР ЖУРНАЛА, до которого проекция считается. Он же — `throughSeq` для
+        // `session/page`, когда калитка идёт за временем пунктов (замер t2 §4). Нет числа — 0,
+        // и страница не читается вовсе (лучше null времени, чем страница «до нуля»).
+        var asOfSeq = Number(box, "asOfSeq");
+
         JsonElement? inbox = null;
 
         if (values.TryGetProperty("inbox", out var inboxBox))
         {
-            // Базовая форма: `inbox` — объект. Ноль и отсутствие различить не нужно (оба — пусто),
+            // Базовая форма: `inbox` — объект. Ноль и отсутствие различать не нужно (оба — пусто),
             // а ЛЮБАЯ другая форма — это не очередь: молчаливая пустота была бы ложью.
             if (inboxBox.ValueKind == JsonValueKind.Object) inbox = inboxBox;
             else if (inboxBox.ValueKind != JsonValueKind.Null) return Failed("inbox");
         }
 
-        return Queue(inbox, sessionId, live, maxBytes);
+        return Queue(inbox, sessionId, live, maxBytes, asOfSeq, clock);
     }
-
     /// <summary>
     /// СОБРАТЬ ОТВЕТ ИЗ ПРОЕКЦИИ <c>inbox</c> — ОДНО МЕСТО НА ДВА ВХОДА: разовое чтение двери D4
     /// (<see cref="Read"/>) и живой кадр очереди в ленте (<see cref="Live"/>). Разойдись они —
     /// телефон читал бы одну форму с D4 и другую из SSE на одной и той же очереди.
     /// <paramref name="inbox"/> — <c>null</c>: очередь пуста (проекции нет или она нулевая).
     /// </summary>
-    private static PhoneQueueView Queue(JsonElement? inbox, string sessionId, int live, int maxBytes)
+    private static PhoneQueueView Queue(
+        JsonElement? inbox, string sessionId, int live, int maxBytes, long asOfSeq, PhoneQueueClock? clock)
     {
         if (maxBytes <= 0) maxBytes = MaxBytes;
 
@@ -277,13 +317,24 @@ public static class PhoneQueue
         var total = 0;
         var droppedShape = 0;
         var droppedService = 0;
+        var droppedAttachment = 0;
 
         if (inbox is { } box)
         {
-            // STEERING ПЕРВОЙ: «пойдёт в текущий ход» стоит выше «ждёт следующего хода» — это вид
-            // группировки, а не обещание порядка (контракт §5.2).
-            Collect(box, "next-step", PhoneQueueItem.Steering, items, ref total, ref droppedShape, ref droppedService);
-            Collect(box, "next-turn", PhoneQueueItem.Queued, items, ref total, ref droppedShape, ref droppedService);
+            // ТОЛЬКО next-turn: next-step — уже ушедшие в текущий ход, их в очереди нет
+            // (S3b-UI, находка приёмки 15.11.2026: после steer пункт возвращался на экран).
+            Collect(
+                box, "next-turn", PhoneQueueItem.Queued, items, clock,
+                ref total, ref droppedShape, ref droppedService, ref droppedAttachment);
+        }
+
+        // ЧЕГО ВРЕМЯ НЕ ЗНАЕТ НИКТО — НАЗВАНО СПИСКОМ, а НЕ ВЫДУМАНО ЧИСЛОМ (замер t2 §4):
+        // по этому списку калитка идёт за `session/page`, и только потом ставит null.
+        var unknown = new List<PhoneQueueTime>();
+
+        foreach (var item in items)
+        {
+            if (item.CreatedAt is null) unknown.Add(new PhoneQueueTime(item.Id, item.RequestId));
         }
 
         var shown = items.Count;
@@ -303,9 +354,18 @@ public static class PhoneQueue
             json = Render(sessionId, total, items, hasMore);
         }
 
-        return new PhoneQueueView(json, StateOk, total, items.Count, hasMore, live, droppedShape, droppedService, trimmed, string.Empty);
-    }
+        // ОТРЕЗАННЫЕ С ХВОСТА ТОЖЕ БЕЗ ВРЕМЕНИ — в списке их нет, и это верно: телефон их не увидел.
+        if (trimmed > 0)
+        {
+            var kept = new HashSet<string>(items.Select(item => item.Id), StringComparer.Ordinal);
 
+            unknown.RemoveAll(item => !kept.Contains(item.Id));
+        }
+
+        return new PhoneQueueView(
+            json, StateOk, total, items.Count, hasMore, live, droppedShape, droppedService, trimmed,
+            string.Empty, asOfSeq, unknown, droppedAttachment);
+    }
     /// <summary>
     /// ЧТО ПРИНЁС ЖИВОЙ КАДР: очередь этой сессии, чужая проекция или «не наше».
     /// <see cref="Projection"/> — кадр был проекцией (для счёта отброшенного по образцу белого списка).
@@ -328,7 +388,7 @@ public static class PhoneQueue
     /// не про этот ключ или не той формы. Ложного «пусто» здесь нет.
     /// </summary>
     public static PhoneQueueLive Live(
-        string? frame, string sessionId, string noLiveWords, int maxBytes = MaxBytes)
+        string? frame, string sessionId, string noLiveWords, int maxBytes = MaxBytes, PhoneQueueClock? clock = null)
     {
         if (string.IsNullOrWhiteSpace(frame)) return default;
 
@@ -372,7 +432,7 @@ public static class PhoneQueue
             if (!box.TryGetProperty("values", out var values) || values.ValueKind != JsonValueKind.Object)
                 return default;
 
-            return new PhoneQueueLive(Inbox(values, sessionId, live, maxBytes), false);
+            return new PhoneQueueLive(Inbox(values, sessionId, live, maxBytes, clock), false);
         }
 
         // КАДР ПРОЕКЦИИ: чужое — отброшено, но СЧИТАЕТСЯ (журнал говорит числом, без имён).
@@ -385,24 +445,25 @@ public static class PhoneQueue
         if (!value.TryGetProperty("value", out var inbox)) return new PhoneQueueLive(null, true);
 
         if (inbox.ValueKind == JsonValueKind.Object)
-            return new PhoneQueueLive(Queue(inbox, sessionId, 0, maxBytes), true);
+            return new PhoneQueueLive(Queue(inbox, sessionId, 0, maxBytes, 0, clock), true);
 
         // `inbox` стал нулём — очередь честно пуста.
         return inbox.ValueKind == JsonValueKind.Null
-            ? new PhoneQueueLive(Queue(null, sessionId, 0, maxBytes), true)
+            ? new PhoneQueueLive(Queue(null, sessionId, 0, maxBytes, 0, clock), true)
             : new PhoneQueueLive(null, true);
     }
 
     /// <summary>Проекция <c>inbox</c> ИЗ <c>values</c> — одна форма на baseline и на кадр изменения.
     /// <c>null</c> — проекция не той формы: очередь молчит, а не врёт пустотой.</summary>
-    private static PhoneQueueView? Inbox(JsonElement values, string sessionId, int live, int maxBytes)
+    private static PhoneQueueView? Inbox(
+        JsonElement values, string sessionId, int live, int maxBytes, PhoneQueueClock? clock)
     {
-        if (!values.TryGetProperty("inbox", out var inbox)) return Queue(null, sessionId, live, maxBytes);
+        if (!values.TryGetProperty("inbox", out var inbox)) return Queue(null, sessionId, live, maxBytes, 0, clock);
 
         return inbox.ValueKind switch
         {
-            JsonValueKind.Object => Queue(inbox, sessionId, live, maxBytes),
-            JsonValueKind.Null => Queue(null, sessionId, live, maxBytes),
+            JsonValueKind.Object => Queue(inbox, sessionId, live, maxBytes, 0, clock),
+            JsonValueKind.Null => Queue(null, sessionId, live, maxBytes, 0, clock),
             _ => null,
         };
     }
@@ -412,9 +473,11 @@ public static class PhoneQueue
         string group,
         string placement,
         List<PhoneQueueItem> items,
+        PhoneQueueClock? clock,
         ref int total,
         ref int droppedShape,
-        ref int droppedService)
+        ref int droppedService,
+        ref int droppedAttachment)
     {
         if (!inbox.TryGetProperty(group, out var list) || list.ValueKind != JsonValueKind.Array) return;
 
@@ -443,13 +506,72 @@ public static class PhoneQueue
 
             var text = Content(message);
 
+            // ВЛОЖЕНИЯ — ПО ОДНОМУ НА ФОТО (замер t2 §5). Ссылка без годного id фотографией
+            // не считается и считается отдельно: телефон не должен узнать id, который
+            // дверь вложения всё равно отвергнет.
+            var attachments = Attachments(message, ref droppedAttachment);
+
+            var request = Source(message, "rpcId");
+
             total++;
 
             if (items.Count < MaxItems)
-                items.Add(new PhoneQueueItem(id, PhoneMasks.Cut(PhoneMasks.Mask(text), MaxPreview), text.Length, placement));
+            {
+                items.Add(new PhoneQueueItem(
+                    id,
+                    PhoneMasks.Cut(PhoneMasks.Mask(text), MaxPreview),
+                    text.Length,
+                    placement,
+                    attachments,
+                    request,
+                    clock?.Invoke(id, request)));
+            }
         }
     }
 
+    /// <summary>
+    /// ФОТО ПУНКТА: блоки <c>content</c> вида <c>image</c> и их <c>attachment</c> (форма — одна и та же
+    /// в ленте и в inbox, замер t2 §5). Годным считается только <c>sha256:</c>-адрес в форме двери
+    /// вложения: иначе телефон получил бы ссылку, которую дверь отвергнет СВОИМ словом.
+    /// </summary>
+    private static IReadOnlyList<PhoneQueueAttachment> Attachments(JsonElement message, ref int dropped)
+    {
+        var found = new List<PhoneQueueAttachment>();
+
+        if (!message.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.Array)
+            return found;
+
+        foreach (var block in content.EnumerateArray())
+        {
+            if (block.ValueKind != JsonValueKind.Object) continue;
+            if (!string.Equals(Text(block, "type"), "image", StringComparison.Ordinal)) continue;
+
+            if (!block.TryGetProperty("attachment", out var attachment) || attachment.ValueKind != JsonValueKind.Object)
+            {
+                dropped++;
+                continue;
+            }
+
+            var id = Text(attachment, "attachmentId");
+
+            if (!PhoneAttachment.ValidId(id))
+            {
+                dropped++;
+                continue;
+            }
+
+            found.Add(new PhoneQueueAttachment(
+                id, Text(attachment, "mediaType"), (int)Math.Clamp(Number(attachment, "bytes"), 0L, int.MaxValue)));
+        }
+
+        return found;
+    }
+
+    /// <summary>Поле <c>source.&lt;name&gt;</c> сообщения — пусто, если источник не объект.</summary>
+    private static string Source(JsonElement message, string name) =>
+        message.TryGetProperty("source", out var source) && source.ValueKind == JsonValueKind.Object
+            ? Text(source, name)
+            : string.Empty;
     /// <summary>Слово человека или служебное сообщение движка. Нет <c>source.kind</c> — служебное.</summary>
     private static bool IsUser(JsonElement message) =>
         message.TryGetProperty("source", out var source)
@@ -501,6 +623,30 @@ public static class PhoneQueue
             json.Append(",\"text\":").Append(Quote(item.Text));
             json.Append(",\"chars\":").Append(item.Chars.ToString(CultureInfo.InvariantCulture));
             json.Append(",\"placement\":").Append(Quote(item.Placement));
+
+            // ВЛОЖЕНИЯ — МАССИВОМ (пустой, если фото нет): телефон рисует по ним ленту и группу «+N».
+            json.Append(",\"attachments\":[");
+
+            for (var photo = 0; photo < item.Attachments.Count; photo++)
+            {
+                if (photo > 0) json.Append(',');
+
+                var attachment = item.Attachments[photo];
+
+                json.Append("{\"id\":").Append(Quote(attachment.Id));
+                json.Append(",\"mediaType\":").Append(Quote(attachment.MediaType));
+                json.Append(",\"bytes\":").Append(attachment.Bytes.ToString(CultureInfo.InvariantCulture));
+                json.Append('}');
+            }
+
+            json.Append(']');
+
+            // ВРЕМЯ — ЧИСЛОМ ИЛИ null: NULL ЗНАЧИТ «НЕ ЗНАЕМ», а не «сейчас» (замер t2 §4).
+            json.Append(",\"createdAt\":");
+
+            if (item.CreatedAt is { } at) json.Append(at.ToString(CultureInfo.InvariantCulture));
+            else json.Append("null");
+
             json.Append('}');
         }
 
@@ -521,11 +667,12 @@ public static class PhoneQueue
             0,
             0,
             0,
-            string.Empty);
-
+            string.Empty,
+            0,
+            Array.Empty<PhoneQueueTime>(),
+            0);
     private static PhoneQueueView Failed(string problem) =>
-        new(string.Empty, StateError, 0, 0, false, 0, 0, 0, 0, problem);
-
+        new(string.Empty, StateError, 0, 0, false, 0, 0, 0, 0, problem, 0, Array.Empty<PhoneQueueTime>(), 0);
     /// <summary>Развернуть кадр потока: <c>{type:'item',value:{…}}</c> → <c>value</c>.</summary>
     private static JsonElement Unwrap(JsonElement root)
     {
@@ -536,6 +683,15 @@ public static class PhoneQueue
         return root;
     }
 
+    /// <summary>ЧИСЛО ИЗ ОБЪЕКТА: нет поля или не число — 0 (это подпись, а не решение).</summary>
+    private static long Number(JsonElement element, string name) =>
+        element.ValueKind == JsonValueKind.Object
+        && element.TryGetProperty(name, out var value)
+        && value.ValueKind == JsonValueKind.Number
+        && value.TryGetInt64(out var number)
+            ? number
+            : 0L;
+
     private static string Text(JsonElement element, string name) =>
         element.ValueKind == JsonValueKind.Object
         && element.TryGetProperty(name, out var value)
@@ -543,5 +699,391 @@ public static class PhoneQueue
             ? value.GetString() ?? string.Empty
             : string.Empty;
 
+    /// <summary>
+    /// ДОВОДЫ <c>session/page</c> — ТОЛЬКО НУЖНОЕ: адрес сессии, номер журнала и сколько записей просим.
+    /// Форма — замер <c>docs\PHONE-LIVE.md</c> §2: <c>{request:{address:{kind:'session',sessionId},
+    /// throughSeq, maxMessages}}</c>. <c>throughSeq</c> — это <c>asOfSeq</c> проекции `inbox`.
+    /// </summary>
+    public static string PageArguments(
+        string sessionId, long throughSeq, int maxMessages = PhoneQueueTimes.PageMessages)
+    {
+        var messages = Math.Clamp(maxMessages, 1, PhoneQueueTimes.PageMessages);
+
+        return "{\"request\":{\"address\":{\"kind\":\"session\",\"sessionId\":" + Quote(sessionId)
+            + "},\"throughSeq\":" + throughSeq.ToString(CultureInfo.InvariantCulture)
+            + ",\"maxMessages\":" + messages.ToString(CultureInfo.InvariantCulture) + "}}";
+    }
+
+    /// <summary>
+    /// ВРЕМЯ ПУНКТОВ ИЗ ОТВЕТА <c>session/page</c>: события <c>agent/inbox/spliced</c> несут <c>time</c>
+    /// (эпоха мс) и <c>inserted[]</c> — ровно туда движок кладёт новый пункт (замер t2 §4).
+    ///
+    /// **Время пункта — ПЕРВОЕ событие, где он появился:** steer/edit/remove пишут те же события с тем же
+    /// id, и брать последнее значило бы показывать время ПРАВКИ вместо времени постановки.
+    /// Записи принимаются и в обёртке <c>{type:'event',event:{…}}</c>, и без неё: форма транспорта —
+    /// не повод молча потерять время.
+    /// </summary>
+    public static IReadOnlyList<PhoneQueueMoment> PageTimes(string? body)
+    {
+        var moments = new List<PhoneQueueMoment>();
+
+        if (string.IsNullOrWhiteSpace(body)) return moments;
+
+        JsonDocument document;
+
+        try
+        {
+            document = JsonDocument.Parse(body!);
+        }
+        catch (JsonException)
+        {
+            return moments;
+        }
+
+        using (document)
+        {
+            var root = document.RootElement;
+
+            if (root.ValueKind != JsonValueKind.Object) return moments;
+
+            if (!root.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.Object)
+                return moments;
+
+            if (!result.TryGetProperty("value", out var value) || value.ValueKind != JsonValueKind.Object)
+                return moments;
+
+            if (!value.TryGetProperty("records", out var records) || records.ValueKind != JsonValueKind.Array)
+                return moments;
+
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+
+            foreach (var record in records.EnumerateArray())
+            {
+                if (record.ValueKind != JsonValueKind.Object) continue;
+
+                var wire = record;
+
+                if (record.TryGetProperty("event", out var inner) && inner.ValueKind == JsonValueKind.Object)
+                    wire = inner;
+
+                if (!string.Equals(Text(wire, "type"), "agent/inbox/spliced", StringComparison.Ordinal)) continue;
+
+                var time = Number(wire, "time");
+
+                if (time <= 0) continue;
+
+                if (!wire.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object) continue;
+
+                if (!data.TryGetProperty("inserted", out var inserted) || inserted.ValueKind != JsonValueKind.Array)
+                    continue;
+
+                foreach (var message in inserted.EnumerateArray())
+                {
+                    var id = Text(message, "id");
+
+                    if (id.Length == 0 || !seen.Add(id)) continue;
+
+                    moments.Add(new PhoneQueueMoment(id, time));
+                }
+            }
+        }
+
+        return moments;
+    }
+
+    /// <summary>
+    /// ФОТО ПУНКТА — ДЛЯ ДВЕРИ ПРАВКИ (вариант B, S3b-UI). <c>true</c> — пункт найден; он ищется
+    /// в ОБЕИХ группах: ушедший в «текущий ход» пункт тоже можно пересоздать — он ещё жив у движка.
+    ///
+    /// **Зачем калитке это знать.** <c>session/updateQueue edit</c> принимает ТОЛЬКО текст и ЗАМЕНЯЕТ
+    /// содержимое целиком (замер t2 §2): правка фото-пункта стёрла бы фотографии. Поэтому калитка
+    /// читает кадры сама (<c>session/attachment</c>) и пересоздаёт пункт через <c>session/prompt</c>
+    /// — «теми же фото» (решение владельца, вариант B).
+    ///
+    /// Ссылки годны ТОЛЬКО с <c>sha256:</c>-адресом — тот же отбор, что у очереди: калитка не должна
+    /// читать id, который дверь вложения отвергнет своим словом.
+    /// </summary>
+    public static bool ItemPhotos(
+        string? frame, string sessionId, string itemId, out IReadOnlyList<PhoneQueueAttachment> photos)
+    {
+        photos = Array.Empty<PhoneQueueAttachment>();
+
+        if (string.IsNullOrWhiteSpace(frame)) return false;
+
+        JsonDocument document;
+
+        try
+        {
+            document = JsonDocument.Parse(frame!);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+
+        using (document)
+        {
+            var root = Unwrap(document.RootElement);
+
+            if (root.ValueKind != JsonValueKind.Object) return false;
+
+            if (!root.TryGetProperty("value", out var payload) || payload.ValueKind != JsonValueKind.Object)
+                return false;
+
+            if (!payload.TryGetProperty("projections", out var projections) || projections.ValueKind != JsonValueKind.Object)
+                return false;
+
+            if (!projections.TryGetProperty(sessionId, out var box) || box.ValueKind != JsonValueKind.Object)
+                return false;
+
+            if (!box.TryGetProperty("values", out var values) || values.ValueKind != JsonValueKind.Object)
+                return false;
+
+            if (!values.TryGetProperty("inbox", out var inbox) || inbox.ValueKind != JsonValueKind.Object)
+                return false;
+
+            foreach (var group in new[] { "next-turn", "next-step" })
+            {
+                if (!inbox.TryGetProperty(group, out var list) || list.ValueKind != JsonValueKind.Array) continue;
+
+                foreach (var message in list.EnumerateArray())
+                {
+                    if (message.ValueKind != JsonValueKind.Object) continue;
+                    if (!string.Equals(Text(message, "id"), itemId, StringComparison.Ordinal)) continue;
+
+                    var dropped = 0;
+
+                    photos = Attachments(message, ref dropped);
+
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Строка JSON в читаемом виде: кириллица и китайский — СЛОВАМИ, а не \uXXXX.</summary>
     private static string Quote(string? text) => JsonSerializer.Serialize(text ?? string.Empty, Readable);
+}
+/// <summary>
+/// ФУНКЦИЯ ВРЕМЕНИ ПУНКТА: (id пункта, <c>source.rpcId</c>) → эпоха мс или <c>null</c>.
+///
+/// **Почему довод, а не поле в этом файле.** В проекции `inbox` времени нет вовсе (замер t2 §4),
+/// и откуда его взять — знает КАЛИТКА (карта своих `requestId`, живая лента, страница журнала).
+/// Очередь остаётся чистой функцией: ей дали карту — есть `createdAt`, не дали — честный `null`.
+/// </summary>
+public delegate long? PhoneQueueClock(string itemId, string requestId);
+
+/// <summary>ОДНО ВРЕМЯ ИЗ ЖУРНАЛА: id пункта и эпоха мс, когда он появился в ленте.</summary>
+public readonly record struct PhoneQueueMoment(string Id, long At);
+
+/// <summary>
+/// КАРТА ВРЕМЕНИ ПУНКТОВ — СВОЯ, В ПАМЯТИ КАЛИТКИ, С НАЗВАННЫМИ ПРЕДЕЛАМИ.
+///
+/// **Зачем.** В `inbox` времени нет (замер t2 §4), а экран показывает «14 нояб., 21:31:07». Три источника,
+/// все три живут здесь:
+///   1. **своё время отправки** (ключ `r:` — <c>requestId</c>): дверь prompt приняла и запомнила —
+///      мгновенно и точно, но теряется при перезапуске панели;
+///   2. **живая лента** (ключ `i:` — id пункта): событие `agent/inbox/spliced` несёт `time` и `inserted[]` —
+///      источник правды, но только пока лента открыта;
+///   3. **страница журнала** (`session/page`) — одно чтение при промахе, ≤ <see cref="PageMessages">
+///      записей, не чаще раза в <see cref="PageLifetime"> на сессию (D4 опрашивают часто).
+///
+/// ⚠️ **Чего здесь нет: выдуманного времени.** Нет ответа — `null` и счёт в журнале (не «сейчас» и
+/// не `updatedAt` сессии: замер показал, что `updatedAt` — время ПОСЛЕДНЕГО сообщения, а не пункта).
+/// </summary>
+public sealed class PhoneQueueTimes
+{
+    /// <summary>Сколько моментов помним: 4 экрана по 20 пунктов и «Следующее» в каждом — с запасом.</summary>
+    public const int MaxEntries = 256;
+
+    /// <summary>Сколько живёт момент — 30 минут: за это время пункт либо уехал, либо уже неактуален.</summary>
+    public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(30);
+
+    /// <summary>Сколько записей просим у `session/page` — как у догона ленты (<c>maxMessages</c>).</summary>
+    public const int PageMessages = 50;
+
+    /// <summary>Как часто можно читать страницу на одну сессию — 30 с, как кэш архива и индекса сессий.</summary>
+    public static readonly TimeSpan PageLifetime = TimeSpan.FromSeconds(30);
+
+    private readonly Dictionary<string, (long At, DateTimeOffset Seen)> _moments = new(StringComparer.Ordinal);
+
+    private readonly Dictionary<string, DateTimeOffset> _pages = new(StringComparer.Ordinal);
+
+    private readonly object _gate = new();
+
+    /// <summary>Сколько моментов лежит сейчас (для проверок и журнала).</summary>
+    public int Count
+    {
+        get { lock (_gate) return _moments.Count; }
+    }
+
+    /// <summary>Запомнить время СВОЕГО запроса: <c>requestId</c> → когда приняли (часы — довод).</summary>
+    public void PutRequest(string sessionId, string requestId, long atMs, DateTimeOffset now) =>
+        Put(Key(sessionId, "r:" + requestId), atMs, now);
+
+    /// <summary>Запомнить время ПУНКТОВ: id из <c>inserted[]</c> → время события.</summary>
+    public void PutItems(string sessionId, IEnumerable<string> itemIds, long atMs, DateTimeOffset now)
+    {
+        foreach (var id in itemIds)
+        {
+            if (id.Length > 0) Put(Key(sessionId, "i:" + id), atMs, now);
+        }
+    }
+
+    /// <summary>Время своего запроса — <c>false</c>, если не знаем или протухло.</summary>
+    public bool TryRequest(string sessionId, string requestId, DateTimeOffset now, out long atMs) =>
+        Try(Key(sessionId, "r:" + requestId), now, out atMs);
+
+    /// <summary>Время пункта из ленты — <c>false</c>, если не знаем или протухло.</summary>
+    public bool TryItem(string sessionId, string itemId, DateTimeOffset now, out long atMs) =>
+        Try(Key(sessionId, "i:" + itemId), now, out atMs);
+
+    /// <summary>
+    /// ПОРА ЛИ ЧИТАТЬ СТРАНИЦУ ЖУРНАЛА. <c>true</c> — и место считается занятым СРАЗУ: иначе два
+    /// одновременных чтения очереди сделали бы два чтения страницы по одному и тому же промаху.
+    /// </summary>
+    public bool TryTakePage(string sessionId, DateTimeOffset now)
+    {
+        lock (_gate)
+        {
+            if (_pages.TryGetValue(sessionId, out var was) && now - was < PageLifetime) return false;
+
+            Purge(now);
+
+            _pages[sessionId] = now;
+
+            return true;
+        }
+    }
+
+    private static string Key(string sessionId, string slot) => (sessionId ?? string.Empty) + "\n" + slot;
+
+    private void Put(string key, long atMs, DateTimeOffset now)
+    {
+        lock (_gate)
+        {
+            Purge(now);
+
+            if (_moments.Count >= MaxEntries)
+            {
+                // Вытесняем САМЫЙ СТАРЫЙ по времени записи — порядок словаря ничего не значит.
+                var oldest = default(string);
+                var seen = DateTimeOffset.MaxValue;
+
+                foreach (var pair in _moments)
+                {
+                    if (pair.Value.Seen >= seen) continue;
+
+                    seen = pair.Value.Seen;
+                    oldest = pair.Key;
+                }
+
+                if (oldest is not null) _moments.Remove(oldest);
+            }
+
+            _moments[key] = (atMs, now);
+        }
+    }
+
+    private bool Try(string key, DateTimeOffset now, out long atMs)
+    {
+        lock (_gate)
+        {
+            if (!_moments.TryGetValue(key, out var moment))
+            {
+                atMs = 0;
+                return false;
+            }
+
+            if (now - moment.Seen >= Lifetime)
+            {
+                _moments.Remove(key);
+                atMs = 0;
+                return false;
+            }
+
+            atMs = moment.At;
+            return true;
+        }
+    }
+
+    private void Purge(DateTimeOffset now)
+    {
+        if (_moments.Count == 0) return;
+
+        List<string>? stale = null;
+
+        foreach (var pair in _moments)
+        {
+            if (now - pair.Value.Seen < Lifetime) continue;
+
+            (stale ??= new List<string>()).Add(pair.Key);
+        }
+
+        if (stale is null) return;
+
+        foreach (var key in stale) _moments.Remove(key);
+    }
+}
+
+/// <summary>
+/// ЗАЩЁЛКА «ОДНО ДЕЙСТВИЕ ОЧЕРЕДИ В ПОЛЁТЕ» — ПО УСТРОЙСТВУ (F-1 ревью t11).
+///
+/// **Зачем она есть.** Спека §3 требует у `steer`/`edit` лимиты, а модель §9 называла проверку
+/// `Второе_действие_очереди_в_полёте_отказ_429` без кода — обещание без защиты. Дверь правки
+/// вдобавок на каждый вызов открывает поток `session/control` и ждёт baseline (до 3 с): без защёлки
+/// один телефон мог запустить десяток параллельных правок, каждая со своим потоком к движку.
+///
+/// **Ключ — УСТРОЙСТВО, и это важно.** Два сопряжённых телефона — два человека; чужое действие не
+/// должно запирать моё. А один телефон в двух вкладках — всё равно один человек и одно действие.
+///
+/// **Срок — страховка, а не норма:** дверь снимает защёлку в `finally` сразу, а <see cref="Lifetime"/>
+/// (24 с) нужен только чтобы исключение или оборванное соединение не заперли телефон навсегда.
+/// </summary>
+public sealed class PhoneQueueActionLatch
+{
+    /// <summary>Сколько действие держит защёлку, если не снялось само (дверь отвечает за 12 с).</summary>
+    public static readonly TimeSpan Lifetime = TimeSpan.FromSeconds(24);
+
+    private readonly object _gate = new();
+
+    private readonly Dictionary<string, DateTimeOffset> _taken = new(StringComparer.Ordinal);
+
+    /// <summary>Сколько устройств сейчас в действии — для проверок и журнала, не для решений.</summary>
+    public int Live
+    {
+        get
+        {
+            lock (_gate) return _taken.Count;
+        }
+    }
+
+    /// <summary>ВЗЯТЬ ЗАЩЁЛКУ. <c>false</c> — у этого устройства действие уже в полёте.</summary>
+    public bool TryTake(string deviceId, DateTimeOffset now)
+    {
+        if (string.IsNullOrWhiteSpace(deviceId)) return false;
+
+        lock (_gate)
+        {
+            if (_taken.TryGetValue(deviceId, out var taken) && now - taken < Lifetime) return false;
+
+            _taken[deviceId] = now;
+
+            return true;
+        }
+    }
+
+    /// <summary>СНЯТЬ ЗАЩЁЛКУ — зовётся в <c>finally</c>, чем бы дверь ни кончилась.</summary>
+    public void Release(string deviceId)
+    {
+        lock (_gate) _taken.Remove(deviceId);
+    }
+
+    /// <summary>«Отвязать всё» — снимает защёлки у всех: пропуска больше нет ни у кого.</summary>
+    public void Clear()
+    {
+        lock (_gate) _taken.Clear();
+    }
 }

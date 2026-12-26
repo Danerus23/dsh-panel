@@ -901,6 +901,13 @@ public static class PanelStrings
 
     public static string PeakDaysWeekend => Loc.T(nameof(PeakDaysWeekend));
 
+    /// <summary>
+    /// ПОДПИСЬ СТРОКИ ПЛИТКИ «ПИКИ»: «Пик: {0}» (t24, круг 13; слово владельца 23.11/28.11.2026,
+    /// макет `main-works`). Подстановка — день (`PeakDaysWorkWeek`/`PeakDaysWeekend`), а не
+    /// подпись целиком: слово одно, день меняется.
+    /// </summary>
+    public static string PeakRowFormat => Loc.T(nameof(PeakRowFormat));
+
     public static string PeakDaySunday => Loc.T(nameof(PeakDaySunday));
     public static string PeakDayMonday => Loc.T(nameof(PeakDayMonday));
     public static string PeakDayTuesday => Loc.T(nameof(PeakDayTuesday));
@@ -945,6 +952,25 @@ public static class PanelStrings
     /// <summary>Ответ есть, но суммы в нём нет: счёт недоступен, а назвать число нечем.</summary>
     public static string BalanceUnavailable => Loc.T(nameof(BalanceUnavailable));
 
+    /// <summary>
+    /// КОРОТКОЕ «Счёт недоступен» — для строки баланса, когда сервер ОТВЕРГ ключ модели.
+    ///
+    /// **Зачем отдельная строка** (t45, слово владельца R4: «„ключ не принят“ — красный шарик +
+    /// короткое „Счёт недоступен“»). Готовая <see cref="BalanceKeyRejected"/> — это ИНСТРУКЦИЯ
+    /// на две фразы («…впишите его там, панель его не хранит»), и в крупной строке она читалась бы
+    /// как абзац. Инструкция не потеряна: она осталась подсказкой и подробностью.
+    /// </summary>
+    public static string BalanceUnavailableShort => Loc.T(nameof(BalanceUnavailableShort));
+
+    /// <summary>
+    /// ЖЁЛТАЯ ПОМЕТКА «ниже порога» — числом и кодом валюты как отдал сервер (R4–R6).
+    /// Тон пометки — внимание (#A87A08/#FDF3DC по камере `t39-fix-broken.png`), не авария:
+    /// сумма есть, просто её мало.
+    /// </summary>
+    public static string BalanceBelowThresholdFormat => Loc.T(nameof(BalanceBelowThresholdFormat));
+
+    /// <summary>Строка хода «Обновить баланс»: операция идёт, и это ВИДНО, а не «кнопка погасла молча».</summary>
+    public static string BalanceRefreshRunning => Loc.T(nameof(BalanceRefreshRunning));
     /// <summary>Сервер ОТВЕРГ ключ (401/403) — это про ключ, а не про деньги.</summary>
     public static string BalanceKeyRejected => Loc.T(nameof(BalanceKeyRejected));
 
@@ -956,6 +982,14 @@ public static class PanelStrings
 
     public static string BalanceRefreshButton => Loc.T(nameof(BalanceRefreshButton));
 
+    /// <summary>
+    /// Дверь «Изменить в настройках» рядом с балансом (t45, слово владельца R5: «маленькая кнопка
+    /// с значком, чтобы было понятно, что ты откроешь окно более явно»).
+    ///
+    /// ⚠️ **Почему не готовая <see cref="BackupFolderSettingsButton"/></b>:** та говорит «СМЕНИТЬ
+    /// в настройках» про папку копий. Здесь меняют ключ и порог, и «сменить» без имени
+    /// было бы вторым именем для другого действия.
+    /// <summary>Подсказка этой двери: куда именно она уведёт (раздел «Баланс»).</summary>
     public static string BalanceToppedUpFormat => Loc.T(nameof(BalanceToppedUpFormat));
 
     public static string BalanceGrantedFormat => Loc.T(nameof(BalanceGrantedFormat));
@@ -970,8 +1004,6 @@ public static class PanelStrings
     /// <summary>Прогон проверки не читает ключ и не ходит в сеть.</summary>
     public static string BalanceLocked => Loc.T(nameof(BalanceLocked));
 
-    /// <summary>Строка журнала: чем кончился запрос баланса.</summary>
-    public static string BalanceLogFormat => Loc.T(nameof(BalanceLogFormat));
 
     /// <summary>
     /// Строка журнала: автоматическое сообщение НЕ показано, и вот причина (2.2.1). Подстановки:
@@ -1007,6 +1039,21 @@ public static class PanelStrings
 
     /// <summary>Подпись над текстом, который уйдёт.</summary>
     public static string IssuePreviewLabel => Loc.T(nameof(IssuePreviewLabel));
+
+    /// <summary>
+    /// Окно отчёта: чего панель НЕ знает и просит дописать словами (t19, макет `welcome/04-issue.html`).
+    /// Имени агента в журнале нет — об этом честно говорит само окно, а не догадка человека.
+    /// </summary>
+    public static string IssueMissingNote => Loc.T(nameof(IssueMissingNote));
+
+    /// <summary>
+    /// Окно отчёта: тихий список того, ЧТО ПАНЕЛЬ ПРИЛОЖИТ САМА (t19, аудит `LOGGING-AUDIT.md` §7.6).
+    /// Обещание поштучное: человек видит, из чего состоит отчёт, до того как нажмёт.
+    /// </summary>
+    public static string IssueComposePanel => Loc.T(nameof(IssueComposePanel));
+
+    /// <summary>Окно отчёта: единственное, что пишет человек — свои слова о случившемся.</summary>
+    public static string IssueComposeMe => Loc.T(nameof(IssueComposeMe));
 
     /// <summary>Кнопка: открыть страницу нового сообщения в браузере.</summary>
     public static string IssueOpenButton => Loc.T(nameof(IssueOpenButton));
@@ -1102,6 +1149,18 @@ public static class PanelStrings
     /// <summary>Отчёт: заголовок раздела с хвостом журнала панели.</summary>
     public static string IssueReportHeadingLog => Loc.T(nameof(IssueReportHeadingLog));
 
+    /// <summary>
+    /// Отчёт: заголовок раздела «Сводка» (t19). Печатается вместе с числами — строкой
+    /// «### Сводка: ошибок N, внимания M, строк K» — ровно как в макете `welcome/04-issue.html`.
+    /// </summary>
+    public static string IssueReportHeadingSummary => Loc.T(nameof(IssueReportHeadingSummary));
+
+    /// <summary>
+    /// Отчёт: числа сводки. Три подстановки — ошибки, внимание, строки в журнальном разделе.
+    /// Считаются по тому же хвосту, который уйдёт: чисел, которых нет в отчёте, здесь быть не может.
+    /// </summary>
+    public static string IssueReportSummaryFormat => Loc.T(nameof(IssueReportSummaryFormat));
+
     /// <summary>Отчёт: подпись строки «версия панели».</summary>
     public static string IssueReportVersion => Loc.T(nameof(IssueReportVersion));
 
@@ -1164,6 +1223,12 @@ public static class PanelStrings
 
     /// <summary>Заголовок окна: «что нужно для работы», а не «добро пожаловать».</summary>
     public static string FirstRunTitle => Loc.T(nameof(FirstRunTitle));
+
+    /// <summary>
+    /// КОРОТКИЙ ЗАГОЛОВОК СОДЕРЖИМОГО — слово владельца 28.11.2026: «Что нужно для работы»,
+    /// без «— DSH Panel». Заголовок ОКНА остаётся <see cref="FirstRunTitle"/>.
+    /// </summary>
+    public static string FirstRunHeading => Loc.T(nameof(FirstRunHeading));
 
     /// <summary>Первая строка тела: панель уже работает и живёт в трее, ниже — чего не хватает.</summary>
     public static string FirstRunIntro => Loc.T(nameof(FirstRunIntro));
@@ -1271,24 +1336,15 @@ public static class PanelStrings
 
     public static string SettingsActiveAgentNote => Loc.T(nameof(SettingsActiveAgentNote));
 
-    public static string SettingsBalanceAuto => Loc.T(nameof(SettingsBalanceAuto));
 
-    public static string SettingsBalancePeriodLabel => Loc.T(nameof(SettingsBalancePeriodLabel));
 
     public static string SettingsBalanceWarn => Loc.T(nameof(SettingsBalanceWarn));
 
     public static string SettingsBalanceThresholdLabel => Loc.T(nameof(SettingsBalanceThresholdLabel));
 
-    public static string SettingsPeakNotifyLabel => Loc.T(nameof(SettingsPeakNotifyLabel));
 
-    public static string SettingsPeakNotifyNote => Loc.T(nameof(SettingsPeakNotifyNote));
 
     /// <summary>
-    /// Куда уехали расписание пиков и таблица цен из раздела «Баланс и тариф» (решение владельца
-    /// 28.09.2026: у них своё окно). Сказано словами, а не пропажей: раздел, у которого что-то
-    /// исчезло молча, читается как сломанный.
-    /// </summary>
-    public static string SettingsPeakWhereNote => Loc.T(nameof(SettingsPeakWhereNote));
 
     /// <summary>
     /// РАЗДЕЛ «ОБНОВЛЕНИЕ» В НАСТРОЙКАХ (решение владельца 28.09.2026): «это будет просто
@@ -1331,6 +1387,9 @@ public static class PanelStrings
 
     /// <summary>Пояснение под ним: одна строка, что именно в этом списке.</summary>
     public static string EnvFoundSubtitle => Loc.T(nameof(EnvFoundSubtitle));
+
+    /// <summary>Заголовок карточки проверок в разделе «Сервер» — слово макета 04 (t72).</summary>
+    public static string EnvChecksTitle => Loc.T(nameof(EnvChecksTitle));
 
     /// <summary>Пояснение под списком умений: что панель уже спрашивала у сервера DSH.</summary>
     public static string EnvSkillsSubtitle => Loc.T(nameof(EnvSkillsSubtitle));
@@ -1418,32 +1477,29 @@ public static class PanelStrings
     /// <summary>Строка списка, когда время копии не удалось выяснить ни из описи, ни из файла.</summary>
     public static string BackupTimeUnknown => Loc.T(nameof(BackupTimeUnknown));
 
-    /// <summary>Вид копии в строке списка — те же слова, что были в v1.</summary>
-    public static string BackupKindFull => Loc.T(nameof(BackupKindFull));
-
-    public static string BackupKindThin => Loc.T(nameof(BackupKindThin));
-
     /// <summary>
     /// Подписи КОЛОНОК таблицы готовых копий (замечание владельца 28.09.2026: строки читались
     /// абзацем, и было непонятно, что по ним можно щёлкнуть). Колонок пять, и каждая отвечает
-    /// на свой вопрос: когда снята, какая, сколько весит, сколько в ней файлов, что в ней есть.
+    /// на свой вопрос: когда снята, что внутри, сколько весит, сколько в ней файлов, что в ней есть.
+    ///
+    /// ⚠️ «Как называется» из подписей УШЛО (t7, вид В): «Тип» читался как выбор человека, и его
+    /// место заняло «Что внутри» — тот же факт словами, а слова «полная/тонкая» живут объяснением
+    /// под таблицей (`BackupKindExplanation`).
+    ///
+    /// ⚠️ ЧТО УБРАНО ИЗ ЭТОГО БЛОКА В t7 (членов здесь больше нет):
+    /// • `BackupTableKind` («Тип») — его место у колонки «Что внутри»;
+    /// • `BackupWithEngine` («с сервером DSH») — тот же факт теперь называет `BackupInsideServerFormat`;
+    /// • `BackupWithSessions` («с сессиями») — пометка стояла в КАЖДОЙ строке и ничего не помечала,
+    ///   а «данные» в «Что внутри» говорят именно о них.
+    /// `BackupWithKey` («с ключом доступа») ОСТАЛОСЬ: оно про ДРУГУЮ вещь — файл ключа модели,
+    /// а не приватные ключи.
     /// </summary>
-    public static string BackupTableTime => Loc.T(nameof(BackupTableTime));
-
-    public static string BackupTableKind => Loc.T(nameof(BackupTableKind));
-
     public static string BackupTableSize => Loc.T(nameof(BackupTableSize));
 
-    public static string BackupTableFiles => Loc.T(nameof(BackupTableFiles));
 
     public static string BackupTableFeatures => Loc.T(nameof(BackupTableFeatures));
 
-    /// <summary>Особенность копии в таблице: в архиве есть движок (и Node) — копия полная.</summary>
-    public static string BackupWithEngine => Loc.T(nameof(BackupWithEngine));
-
     public static string BackupFilesFormat => Loc.T(nameof(BackupFilesFormat));
-
-    public static string BackupWithSessions => Loc.T(nameof(BackupWithSessions));
 
     public static string BackupWithKey => Loc.T(nameof(BackupWithKey));
 
@@ -1522,7 +1578,11 @@ public static class PanelStrings
 
     public static string BackupRunning => Loc.T(nameof(BackupRunning));
 
-    public static string BackupDoneFormat => Loc.T(nameof(BackupDoneFormat));
+    /// <summary>Итог снятия копии — заголовок плашки (макет backup/05).</summary>
+    public static string BackupResultDone => Loc.T(nameof(BackupResultDone));
+
+    /// <summary>Правда о копии на ходу — подпись под полосой хода (макет backup/04).</summary>
+    public static string BackupCopyLiveNote => Loc.T(nameof(BackupCopyLiveNote));
 
     public static string BackupFailedFormat => Loc.T(nameof(BackupFailedFormat));
 
@@ -1530,7 +1590,8 @@ public static class PanelStrings
 
     // --- накат из окна копий ------------------------------------------------
 
-    public static string RestorePlanHeadingFormat => Loc.T(nameof(RestorePlanHeadingFormat));
+    // ⚠️ `RestorePlanHeadingFormat` («Что вернёт копия «…»») ушёл в t7: его роль взяли
+    // заголовок вкладки (`RestorePageHeading`) и поле выбора копии.
 
     /// <summary>Панель читает архив заранее и ничего не меняет — и говорит это прямо.</summary>
     public static string RestoreReadOnlyNote => Loc.T(nameof(RestoreReadOnlyNote));
@@ -1699,9 +1760,7 @@ public static class PanelStrings
     /// <summary>Раздел настроек: состав копии.</summary>
     public static string SettingsKeysSection => Loc.T(nameof(SettingsKeysSection));
 
-    public static string SettingsKeysDirsLabel => Loc.T(nameof(SettingsKeysDirsLabel));
 
-    public static string SettingsKeysDirsNote => Loc.T(nameof(SettingsKeysDirsNote));
 
     // --- «эта копия — для передачи» (решения владельца 26.09.2026 и 27.09.2026) ---------------
     //
@@ -1915,16 +1974,13 @@ public static class PanelStrings
     // --- раздел настроек «Копии»: расписание и хранение (v2.2) ---------------
 
     /// <summary>Галочка: снимать копии автоматически (умолчание — включено, как было в v1).</summary>
-    public static string SettingsBackupScheduleCheck => Loc.T(nameof(SettingsBackupScheduleCheck));
 
     /// <summary>Подпись поля периодичности автокопии.</summary>
-    public static string SettingsBackupEveryLabel => Loc.T(nameof(SettingsBackupEveryLabel));
 
     /// <summary>Подпись поля, сколько копий хранить.</summary>
     public static string SettingsBackupKeepLabel => Loc.T(nameof(SettingsBackupKeepLabel));
 
     /// <summary>Как работает расписание: «каждые N часов» и догон пропущенного при запуске.</summary>
-    public static string SettingsBackupScheduleNote => Loc.T(nameof(SettingsBackupScheduleNote));
 
     /// <summary>Как работает хранение: лишние удаляются, свежая и предохранительные — нет.</summary>
     public static string SettingsBackupKeepNote => Loc.T(nameof(SettingsBackupKeepNote));
@@ -1934,7 +1990,6 @@ public static class PanelStrings
     /// прерываются; целостную копию снимают вручную, когда работа не идёт. Решение владельца
     /// 26.09.2026 — человек обязан узнать это там, где включает расписание.
     /// </summary>
-    public static string SettingsBackupLiveNote => Loc.T(nameof(SettingsBackupLiveNote));
 
     /// <summary>Та же правда в окне копий: копию можно снять на ходу, но целостной она не будет.</summary>
     public static string BackupLiveAdvice => Loc.T(nameof(BackupLiveAdvice));
@@ -2017,14 +2072,13 @@ public static class PanelStrings
     /// <summary>Имя продукта: заголовок главного окна. Не переводится.</summary>
     public static string AppName => Loc.T(nameof(AppName));
 
-    /// <summary>Заголовок в самом окне панели. Не переводится.</summary>
-    public static string AppTitle => Loc.T(nameof(AppTitle));
-
     /// <summary>
-    /// МОНОГРАММА ЗНАКА в шапке главного окна: буквы «DSH». Латинские во всех трёх языках —
-    /// имя изделия не переводят, а подпись рядом переводится (AppTitle).
+    /// ЗАГОЛОВОК ГЛАВНОГО ОКНА по утверждённому макету T3c: «DSH Panel 2.0» (t42). Имя
+    /// продукта в трее и уведомлениях остаётся <see cref="AppName"/> — там «2.0» не пишется.
     /// </summary>
-    public static string AppMonogram => Loc.T(nameof(AppMonogram));
+    public static string MainWindowTitle => Loc.T(nameof(MainWindowTitle));
+
+
 
     /// <summary>Заголовок окна настроек в разметке.</summary>
     public static string SettingsWindowTitle => Loc.T(nameof(SettingsWindowTitle));
@@ -2057,7 +2111,6 @@ public static class PanelStrings
     /// «при завершении»: запись идёт и при скрытии окна в трей — это не завершение работы панели.</summary>
     public static string PanelLogWindowPlacementSaved => Loc.T(nameof(PanelLogWindowPlacementSaved));
 
-    public static string PanelLogExit => Loc.T(nameof(PanelLogExit));
 
     /// <summary>Строка журнала: часы обновления баланса запущены.</summary>
     public static string PanelLogBalanceClock => Loc.T(nameof(PanelLogBalanceClock));
@@ -2193,6 +2246,7 @@ public static class PanelStrings
 
     /// <summary>Строка сервера: состояние, отказ или строка журнала панели.</summary>
     public static string SrvAnswersAdoptedFormat => Loc.T(nameof(SrvAnswersAdoptedFormat));
+
 
     /// <summary>Строка сервера: состояние, отказ или строка журнала панели.</summary>
     public static string SrvAnswersFormat => Loc.T(nameof(SrvAnswersFormat));
@@ -2416,6 +2470,13 @@ public static class PanelStrings
 
     /// <summary>Подпись кнопки и пункта меню: открыть работу агента в браузере.</summary>
     public static string OpenAgentButton => Loc.T(nameof(OpenAgentButton));
+
+    /// <summary>Кнопка «Открыть» в плитке «Адрес»: панель DSH в браузере (t74).</summary>
+    public static string MainOpenAddressButton => Loc.T(nameof(MainOpenAddressButton));
+
+    public static string TipMainOpenAddressButton => Loc.T(nameof(TipMainOpenAddressButton));
+
+    public static string MainOpenAddressFailedTitle => Loc.T(nameof(MainOpenAddressFailedTitle));
 
     /// <summary>Подсказка под доступной кнопкой: работа агента откроется в браузере по щелчку человека.</summary>
     public static string OpenAgentReadyNote => Loc.T(nameof(OpenAgentReadyNote));
@@ -2663,8 +2724,6 @@ public static class PanelStrings
     /// <summary>Дописано к отчёту: валидатор нашёл поломку.</summary>
     public static string BackupZipBroken => Loc.T(nameof(BackupZipBroken));
 
-    /// <summary>Дописано к отчёту: проверить архив нечем.</summary>
-    public static string BackupZipUnverifiable => Loc.T(nameof(BackupZipUnverifiable));
 
     /// <summary>Дописано к отчёту: сторонний валидатор архив принял.</summary>
     public static string BackupZipVerified => Loc.T(nameof(BackupZipVerified));
@@ -2856,17 +2915,11 @@ public static class PanelStrings
     // абзац. Подписи колонок называют то, что человек и спрашивает: что за группа, куда ляжет,
     // сколько в ней файлов и что с ней будет.
 
-    /// <summary>Заголовок колонки: имя группы в архиве.</summary>
-    public static string RestoreTableGroup => Loc.T(nameof(RestoreTableGroup));
+    /// <summary>Заголовок колонки: что за группа и что с ней будет — ДВЕ колонки плана (t7, вид В).</summary>
+    public static string RestoreTableWhat => Loc.T(nameof(RestoreTableWhat));
 
-    /// <summary>Заголовок колонки: куда ляжет (путь показывается через маску).</summary>
-    public static string RestoreTableTarget => Loc.T(nameof(RestoreTableTarget));
-
-    /// <summary>Заголовок колонки: сколько файлов вернётся — число из описи архива.</summary>
-    public static string RestoreTableFiles => Loc.T(nameof(RestoreTableFiles));
-
-    /// <summary>Заголовок колонки: что с группой — вернётся или почему нет.</summary>
-    public static string RestoreTableState => Loc.T(nameof(RestoreTableState));
+    /// <summary>Заголовок второй колонки: вернётся или почему нет.</summary>
+    public static string RestoreTableOutcome => Loc.T(nameof(RestoreTableOutcome));
 
     /// <summary>Состояние группы: она раскладывается.</summary>
     public static string RestoreTableLands => Loc.T(nameof(RestoreTableLands));
@@ -3266,8 +3319,6 @@ public static class PanelStrings
     /// <summary>Серый подзаголовок: про что это окно.</summary>
     public static string PeakWindowSubtitle => Loc.T(nameof(PeakWindowSubtitle));
 
-    /// <summary>Заголовок колонки таблицы: день недели.</summary>
-    public static string PeakTableColumnDay => Loc.T(nameof(PeakTableColumnDay));
 
     /// <summary>
     /// Заголовок ПЕРВОЙ таблицы — «График пиков»: по дням недели, где дорогое время, а где дешёвое.
@@ -3306,6 +3357,12 @@ public static class PanelStrings
     /// </summary>
     public static string PeakNowLineNoTimeFormat => Loc.T(nameof(PeakNowLineNoTimeFormat));
 
+    /// <summary>
+    /// ПЛАШКА НА ШКАЛЕ СУТОК: «сейчас 21:48» (макет `main-works`, круг 13; слово владельца
+    /// 29.11.2026). Подстановка — местное время суток, а не состояние: у `PeakNowLineNoTimeFormat`
+    /// подставляется пик/вне пика, и путать эти две строки нельзя.
+    /// </summary>
+    public static string PeakNowTimeFormat => Loc.T(nameof(PeakNowTimeFormat));
     /// <summary>Короткое слово состояния для строки «сейчас»: «пик».</summary>
     public static string PeakShortInPeak => Loc.T(nameof(PeakShortInPeak));
 
@@ -3394,11 +3451,7 @@ public static class PanelStrings
     // подсказка, а не подпись «Закрыть» от окна «О программе».
 
     /// <summary>Вторичная кнопка окна настроек: открыть каталог настроек панели.</summary>
-    public static string SettingsOpenFolderButton => Loc.T(nameof(SettingsOpenFolderButton));
-
     /// <summary>Подсказка вторичной кнопки: что откроется.</summary>
-    public static string TipSettingsOpenFolderButton => Loc.T(nameof(TipSettingsOpenFolderButton));
-
     /// <summary>Строка журнала: каталог настроек открыт по щелчку человека.</summary>
     public static string SettingsFolderOpenedLog => Loc.T(nameof(SettingsFolderOpenedLog));
 
@@ -4394,7 +4447,198 @@ public static class PanelStrings
     /// Печатает его веб-пульт (пара «вверх/вниз», W2); член нужен, чтобы у записи словаря был хозяин.
     /// </summary>
     public static string PhoneWebToTop => Loc.T(nameof(PhoneWebToTop));
+    /// <summary>Кнопка меню в шапке списка.</summary>
+    public static string PhoneWebMenu => Loc.T(nameof(PhoneWebMenu));
 
+    /// <summary>Приглашение установки PWA: заголовок.</summary>
+    public static string PhoneInstallWizTitle => Loc.T(nameof(PhoneInstallWizTitle));
+
+    public static string PhoneInstallWizStep1 => Loc.T(nameof(PhoneInstallWizStep1));
+
+    public static string PhoneInstallWizStep2 => Loc.T(nameof(PhoneInstallWizStep2));
+
+    public static string PhoneInstallWizStep3 => Loc.T(nameof(PhoneInstallWizStep3));
+
+    public static string PhoneInstallWizStepsAria => Loc.T(nameof(PhoneInstallWizStepsAria));
+
+    public static string PhoneInstallWizName1 => Loc.T(nameof(PhoneInstallWizName1));
+
+    public static string PhoneInstallWizName2 => Loc.T(nameof(PhoneInstallWizName2));
+
+    public static string PhoneInstallWizName3 => Loc.T(nameof(PhoneInstallWizName3));
+
+    public static string PhoneInstallWizBannerUnverified => Loc.T(nameof(PhoneInstallWizBannerUnverified));
+
+    public static string PhoneInstallWizBannerCert => Loc.T(nameof(PhoneInstallWizBannerCert));
+
+    public static string PhoneInstallWizBannerDone => Loc.T(nameof(PhoneInstallWizBannerDone));
+
+    public static string PhoneInstallWizCertTitle => Loc.T(nameof(PhoneInstallWizCertTitle));
+
+    public static string PhoneInstallWizCertBody => Loc.T(nameof(PhoneInstallWizCertBody));
+
+    public static string PhoneInstallWizFile => Loc.T(nameof(PhoneInstallWizFile));
+
+    public static string PhoneInstallWizAddr => Loc.T(nameof(PhoneInstallWizAddr));
+
+    public static string PhoneInstallWizDownload => Loc.T(nameof(PhoneInstallWizDownload));
+
+    public static string PhoneInstallWizOpenCert => Loc.T(nameof(PhoneInstallWizOpenCert));
+
+    public static string PhoneInstallWizOpenNote => Loc.T(nameof(PhoneInstallWizOpenNote));
+
+    public static string PhoneInstallWizAndroidWarnTitle => Loc.T(nameof(PhoneInstallWizAndroidWarnTitle));
+
+    public static string PhoneInstallWizAndroidWarnBody => Loc.T(nameof(PhoneInstallWizAndroidWarnBody));
+
+    public static string PhoneInstallWizCheckTitle => Loc.T(nameof(PhoneInstallWizCheckTitle));
+
+    public static string PhoneInstallWizCheck => Loc.T(nameof(PhoneInstallWizCheck));
+
+    public static string PhoneInstallWizCheckNote => Loc.T(nameof(PhoneInstallWizCheckNote));
+
+    public static string PhoneInstallWizChecking => Loc.T(nameof(PhoneInstallWizChecking));
+
+    public static string PhoneInstallWizCheckingSub => Loc.T(nameof(PhoneInstallWizCheckingSub));
+
+    public static string PhoneInstallWizTrusted => Loc.T(nameof(PhoneInstallWizTrusted));
+
+    public static string PhoneInstallWizTrustedNote => Loc.T(nameof(PhoneInstallWizTrustedNote));
+
+    public static string PhoneInstallWizNext => Loc.T(nameof(PhoneInstallWizNext));
+
+    public static string PhoneInstallWizFailTitle => Loc.T(nameof(PhoneInstallWizFailTitle));
+
+    public static string PhoneInstallWizFailIntro => Loc.T(nameof(PhoneInstallWizFailIntro));
+
+    public static string PhoneInstallWizFailReason1 => Loc.T(nameof(PhoneInstallWizFailReason1));
+
+    public static string PhoneInstallWizFailReason2 => Loc.T(nameof(PhoneInstallWizFailReason2));
+
+    public static string PhoneInstallWizFailReason3 => Loc.T(nameof(PhoneInstallWizFailReason3));
+
+    public static string PhoneInstallWizFailReason4 => Loc.T(nameof(PhoneInstallWizFailReason4));
+
+    public static string PhoneInstallWizRetry => Loc.T(nameof(PhoneInstallWizRetry));
+
+    public static string PhoneInstallWizHowInstall => Loc.T(nameof(PhoneInstallWizHowInstall));
+
+    public static string PhoneInstallWizOpenHttps => Loc.T(nameof(PhoneInstallWizOpenHttps));
+
+    public static string PhoneInstallWizHttpsNote => Loc.T(nameof(PhoneInstallWizHttpsNote));
+
+    public static string PhoneInstallWizFallbackTitle => Loc.T(nameof(PhoneInstallWizFallbackTitle));
+
+    public static string PhoneInstallWizFallback1 => Loc.T(nameof(PhoneInstallWizFallback1));
+
+    public static string PhoneInstallWizFallback2 => Loc.T(nameof(PhoneInstallWizFallback2));
+
+    public static string PhoneInstallWizFallback3 => Loc.T(nameof(PhoneInstallWizFallback3));
+
+    public static string PhoneInstallWizFallback4 => Loc.T(nameof(PhoneInstallWizFallback4));
+
+    public static string PhoneInstallWizFallback5 => Loc.T(nameof(PhoneInstallWizFallback5));
+
+    public static string PhoneInstallWizFallbackNote => Loc.T(nameof(PhoneInstallWizFallbackNote));
+
+    public static string PhoneInstallWizOnceNote => Loc.T(nameof(PhoneInstallWizOnceNote));
+
+    public static string PhoneInstallWizAppTitle => Loc.T(nameof(PhoneInstallWizAppTitle));
+
+    public static string PhoneInstallWizAppBody => Loc.T(nameof(PhoneInstallWizAppBody));
+
+    public static string PhoneInstallWizInstall => Loc.T(nameof(PhoneInstallWizInstall));
+
+    public static string PhoneInstallWizChromeNote => Loc.T(nameof(PhoneInstallWizChromeNote));
+
+    public static string PhoneInstallWizStandaloneWarnTitle => Loc.T(nameof(PhoneInstallWizStandaloneWarnTitle));
+
+    public static string PhoneInstallWizStandaloneWarnBody => Loc.T(nameof(PhoneInstallWizStandaloneWarnBody));
+
+    public static string PhoneInstallWizAfterTitle => Loc.T(nameof(PhoneInstallWizAfterTitle));
+
+    public static string PhoneInstallWizKvIcon => Loc.T(nameof(PhoneInstallWizKvIcon));
+
+    public static string PhoneInstallWizKvIconV => Loc.T(nameof(PhoneInstallWizKvIconV));
+
+    public static string PhoneInstallWizKvLaunch => Loc.T(nameof(PhoneInstallWizKvLaunch));
+
+    public static string PhoneInstallWizKvLaunchV => Loc.T(nameof(PhoneInstallWizKvLaunchV));
+
+    public static string PhoneInstallWizKvOffline => Loc.T(nameof(PhoneInstallWizKvOffline));
+
+    public static string PhoneInstallWizKvOfflineV => Loc.T(nameof(PhoneInstallWizKvOfflineV));
+
+    public static string PhoneInstallWizCacheNote => Loc.T(nameof(PhoneInstallWizCacheNote));
+
+    public static string PhoneInstallWizDone => Loc.T(nameof(PhoneInstallWizDone));
+
+    public static string PhoneInstallWizDoneTitle => Loc.T(nameof(PhoneInstallWizDoneTitle));
+
+    public static string PhoneInstallWizDoneBody => Loc.T(nameof(PhoneInstallWizDoneBody));
+
+    public static string PhoneInstallWizKvApp => Loc.T(nameof(PhoneInstallWizKvApp));
+
+    public static string PhoneInstallWizKvAppV => Loc.T(nameof(PhoneInstallWizKvAppV));
+
+    public static string PhoneInstallWizKvCache => Loc.T(nameof(PhoneInstallWizKvCache));
+
+    public static string PhoneInstallWizKvCacheV => Loc.T(nameof(PhoneInstallWizKvCacheV));
+
+    public static string PhoneInstallWizKvClear => Loc.T(nameof(PhoneInstallWizKvClear));
+
+    public static string PhoneInstallWizKvClearV => Loc.T(nameof(PhoneInstallWizKvClearV));
+
+    public static string PhoneInstallWizOpenSessions => Loc.T(nameof(PhoneInstallWizOpenSessions));
+
+    public static string PhoneInstallWizAgain => Loc.T(nameof(PhoneInstallWizAgain));
+
+    public static string PhoneInstallWizOnceNote2 => Loc.T(nameof(PhoneInstallWizOnceNote2));
+
+    public static string PhoneInstallWizBackLater => Loc.T(nameof(PhoneInstallWizBackLater));
+
+    public static string PhoneInstallWizBackCert => Loc.T(nameof(PhoneInstallWizBackCert));
+
+    public static string PhoneInstallWizPromptFailTitle => Loc.T(nameof(PhoneInstallWizPromptFailTitle));
+
+    public static string PhoneInstallWizPromptFailBody => Loc.T(nameof(PhoneInstallWizPromptFailBody));
+
+    public static string PhoneInstallWizNoEventTitle => Loc.T(nameof(PhoneInstallWizNoEventTitle));
+
+    public static string PhoneInstallWizNoEventBody => Loc.T(nameof(PhoneInstallWizNoEventBody));
+
+    public static string PhoneInstallWizYandexNote => Loc.T(nameof(PhoneInstallWizYandexNote));
+
+    // Встроенный браузер приложения Яндекс (DEF-267, вердикт владельца 13.12): note + no-event.
+    public static string PhoneInstallWizYandexInappNote => Loc.T(nameof(PhoneInstallWizYandexInappNote));
+
+    public static string PhoneInstallWizOtherNote => Loc.T(nameof(PhoneInstallWizOtherNote));
+
+    public static string PhoneInstallWizYandexNoEvent => Loc.T(nameof(PhoneInstallWizYandexNoEvent));
+
+    public static string PhoneInstallWizYandexInappNoEvent => Loc.T(nameof(PhoneInstallWizYandexInappNoEvent));
+
+    public static string PhoneInstallWizOtherNoEvent => Loc.T(nameof(PhoneInstallWizOtherNoEvent));
+
+    public static string PhoneInstallWizSamsungNote => Loc.T(nameof(PhoneInstallWizSamsungNote));
+
+    public static string PhoneInstallWizSamsungNoEvent => Loc.T(nameof(PhoneInstallWizSamsungNoEvent));
+
+    public static string PhoneInstallWizOperaNote => Loc.T(nameof(PhoneInstallWizOperaNote));
+
+    public static string PhoneInstallWizOperaNoEvent => Loc.T(nameof(PhoneInstallWizOperaNoEvent));
+
+    public static string PhoneInstallWizEdgeNote => Loc.T(nameof(PhoneInstallWizEdgeNote));
+
+    public static string PhoneInstallWizEdgeNoEvent => Loc.T(nameof(PhoneInstallWizEdgeNoEvent));
+
+    public static string PhoneInstallWizFirefoxNote => Loc.T(nameof(PhoneInstallWizFirefoxNote));
+
+    public static string PhoneInstallWizFirefoxNoEvent => Loc.T(nameof(PhoneInstallWizFirefoxNoEvent));
+
+    public static string PhoneInstallWizShortcutWarn => Loc.T(nameof(PhoneInstallWizShortcutWarn));
+
+    public static string PhoneWebQuestionLater => Loc.T(nameof(PhoneWebQuestionLater));
     /// <summary>Журнал: список сессий не прочитан («{0}» — код движка, без тела и путей).</summary>
     public static string PhoneListFailedLogFormat => Loc.T(nameof(PhoneListFailedLogFormat));
 
@@ -4473,6 +4717,9 @@ public static class PanelStrings
 
     /// <summary>Пульт: состояние строки — ещё не было задачи.</summary>
     public static string PhoneWebStateBlank => Loc.T(nameof(PhoneWebStateBlank));
+
+    /// <summary>Пульт: состояние строки без подтверждённой панели — «Работает» не факт (DEF-315).</summary>
+    public static string PhoneWebStateUnknown => Loc.T(nameof(PhoneWebStateUnknown));
 
     /// <summary>Пульт: сессия без названия.</summary>
     public static string PhoneWebUntitled => Loc.T(nameof(PhoneWebUntitled));
@@ -4598,41 +4845,39 @@ public static class PanelStrings
     // или `Shell\PhoneSection.cs`, и это стережёт
     // `SourceStringsTests.Каждая_строка_панели_где_то_используется`.
 
+    /// <summary>Заголовок карточки доступа (k1 = C): «Доступ с телефона», не «калитка».</summary>
+    public static string PhoneAccessTitle => Loc.T(nameof(PhoneAccessTitle));
+
+    /// <summary>Состояние доступа (k1 = C): «Доступ с телефона открыт».</summary>
+    public static string PhoneAccessOpen => Loc.T(nameof(PhoneAccessOpen));
+
     /// <summary>Рубильник: разрешить телефону подключаться к этой панели.</summary>
     public static string PhoneAllowedCheck => Loc.T(nameof(PhoneAllowedCheck));
 
-    /// <summary>Состояние телефона: РАЗРЕШЁН. «{0}» — что делает калитка, «{1}» — сколько устройств.</summary>
-    public static string PhoneStateAllowedFormat => Loc.T(nameof(PhoneStateAllowedFormat));
 
-    /// <summary>Состояние телефона: ВЫКЛЮЧЕН. «{0}» — что делает калитка, «{1}» — сколько устройств.</summary>
-    public static string PhoneStateOffFormat => Loc.T(nameof(PhoneStateOffFormat));
+    /// <summary>ОДНА строка доступа (t77): открыт и адрес:порт.</summary>
+    public static string PhoneAccessOpenFormat => Loc.T(nameof(PhoneAccessOpenFormat));
+
+    /// <summary>ОДНА строка доступа (t77): закрыт — без перечня причин на виду.</summary>
+    public static string PhoneAccessClosed => Loc.T(nameof(PhoneAccessClosed));
+
 
     /// <summary>Когда человек разрешил телефон: «{0}» — та же отметка времени, что у цен.</summary>
     public static string PhoneConsentFormat => Loc.T(nameof(PhoneConsentFormat));
 
-    /// <summary>Почему телефон разрешён, а калитка закрыта: её открывает только обычный запуск панели.</summary>
-    public static string PhoneRightNote => Loc.T(nameof(PhoneRightNote));
+    /// <summary>Причина закрытой двери: правило есть и оно наше, а подключение всё равно не открылось.</summary>
+    public static string PhoneClosedRuleReady => Loc.T(nameof(PhoneClosedRuleReady));
 
+    /// <summary>Причина закрытой двери: прочитать правило не удалось — и это НЕ «правила нет».</summary>
+    public static string PhoneClosedUnread => Loc.T(nameof(PhoneClosedUnread));
+
+    /// <summary>Причина закрытой двери: телефон вообще не разрешён — открывать нечего.</summary>
+    public static string PhoneClosedOff => Loc.T(nameof(PhoneClosedOff));
     /// <summary>Телефоном в этом прогоне не управляют: двери к калитке нет вовсе.</summary>
     public static string PhoneNoDoor => Loc.T(nameof(PhoneNoDoor));
 
-    /// <summary>Подпись поля порта калитки.</summary>
-    public static string PhonePortLabel => Loc.T(nameof(PhonePortLabel));
-
-    /// <summary>Подсказка под полем порта: на нём панель ждёт телефон.</summary>
-    public static string PhonePortNote => Loc.T(nameof(PhonePortNote));
-
-    /// <summary>Запрещённые порты названы словами: «{0}» — порт сервера панели, «{1}» — запасной.</summary>
-    public static string PhonePortForbiddenFormat => Loc.T(nameof(PhonePortForbiddenFormat));
-
-    /// <summary>Порт вне границ: «{0}» — что написано, «{1}» — что панель возьмёт вместо него.</summary>
-    public static string PhonePortWrongFormat => Loc.T(nameof(PhonePortWrongFormat));
-
-    /// <summary>Кнопка «Показать код» — живого кода ещё нет.</summary>
-    public static string PhoneShowCodeButton => Loc.T(nameof(PhoneShowCodeButton));
 
     /// <summary>Та же кнопка, когда код уже выпущен: показать его снова, а не взять новый.</summary>
-    public static string PhoneShowCodeAgainButton => Loc.T(nameof(PhoneShowCodeAgainButton));
 
     /// <summary>Заметка под кодом: код выпущен только что.</summary>
     public static string PhoneCodeFresh => Loc.T(nameof(PhoneCodeFresh));
@@ -4646,8 +4891,33 @@ public static class PanelStrings
     /// <summary>Заголовок списка подключённых.</summary>
     public static string PhoneDevicesTitle => Loc.T(nameof(PhoneDevicesTitle));
 
-    /// <summary>Сколько устройств подключено: «{0}».</summary>
-    public static string PhoneDevicesCountFormat => Loc.T(nameof(PhoneDevicesCountFormat));
+
+    /// <summary>DEF-271: «Подключено телефонов: {0} · сеансов браузеров: {1}».</summary>
+    public static string PhoneDevicesSummaryFormat => Loc.T(nameof(PhoneDevicesSummaryFormat));
+
+    /// <summary>DEF-271: «Отвязать телефон» — убирает все сеансы этого телефона.</summary>
+    public static string PhoneDevicesForgetPhoneButton => Loc.T(nameof(PhoneDevicesForgetPhoneButton));
+
+    /// <summary>DEF-271: note про cookie — сеанс внутри телефона, а не новый телефон.</summary>
+    public static string PhoneDevicesCookieNote => Loc.T(nameof(PhoneDevicesCookieNote));
+
+    /// <summary>DEF-271: имена сеансов браузеров внутри карточки телефона.</summary>
+    public static string PhoneDeviceSessionYandexInapp => Loc.T(nameof(PhoneDeviceSessionYandexInapp));
+
+    /// <summary>DEF-271: сеанс «Яндекс Браузер».</summary>
+    public static string PhoneDeviceSessionYandex => Loc.T(nameof(PhoneDeviceSessionYandex));
+
+    /// <summary>DEF-271: сеанс «Chrome».</summary>
+    public static string PhoneDeviceSessionChrome => Loc.T(nameof(PhoneDeviceSessionChrome));
+
+    /// <summary>DEF-271: сеанс нераспознанного браузера — честно «браузер телефона».</summary>
+    public static string PhoneDeviceSessionOther => Loc.T(nameof(PhoneDeviceSessionOther));
+
+    /// <summary>DEF-271: отметки сеанса, один миг: «подключился и уже виден: {0}».</summary>
+    public static string PhoneDeviceStampsOneMomentFormat => Loc.T(nameof(PhoneDeviceStampsOneMomentFormat));
+
+    /// <summary>DEF-271: отметки сеанса, два мига: «подключился: {0} · виден: {1}».</summary>
+    public static string PhoneDeviceStampsFormat => Loc.T(nameof(PhoneDeviceStampsFormat));
 
     /// <summary>Устройств нет вовсе: телефон ещё не подключался.</summary>
     public static string PhoneDevicesEmpty => Loc.T(nameof(PhoneDevicesEmpty));
@@ -4706,17 +4976,15 @@ public static class PanelStrings
     /// <summary>Журнал: при выключении телефона устройства отвязать не удалось.</summary>
     public static string PhoneForgetAllFailedLog => Loc.T(nameof(PhoneForgetAllFailedLog));
 
-    /// <summary>Подсказка кнопки «Показать код».</summary>
-    public static string TipPhoneShowCodeButton => Loc.T(nameof(TipPhoneShowCodeButton));
+
+    /// <summary>
+    /// Подсказка погашенной кнопки кода, когда дверь закрыта: кнопка остаётся на месте (орган либо
+    /// виден, либо объясняет, почему его нет), а причина сказана словами, а не отказом по нажатию.
+    /// </summary>
+    public static string TipPhoneShowCodeClosed => Loc.T(nameof(TipPhoneShowCodeClosed));
 
     /// <summary>Подсказка кнопки «Отвязать» у устройства.</summary>
     public static string TipPhoneForgetDeviceButton => Loc.T(nameof(TipPhoneForgetDeviceButton));
-
-    /// <summary>Заголовок раздела брандмауэра.</summary>
-    public static string FirewallTitle => Loc.T(nameof(FirewallTitle));
-
-    /// <summary>Объяснение, зачем брандмауэру узкое правило.</summary>
-    public static string FirewallNote => Loc.T(nameof(FirewallNote));
 
     /// <summary>Состояние: правило на порт есть.</summary>
     public static string FirewallStateReadyFormat => Loc.T(nameof(FirewallStateReadyFormat));
@@ -4724,8 +4992,11 @@ public static class PanelStrings
     /// <summary>Состояние: правила нет.</summary>
     public static string FirewallStateAbsent => Loc.T(nameof(FirewallStateAbsent));
 
-    /// <summary>Состояние: правило с именем панели, но чужое.</summary>
-    public static string FirewallStateOther => Loc.T(nameof(FirewallStateOther));
+    /// <summary>Состояние: правило с именем панели есть, но указывает на ДРУГУЮ копию панели.</summary>
+    public static string FirewallStateOtherPath => Loc.T(nameof(FirewallStateOtherPath));
+
+    /// <summary>Состояние: правило с именем панели есть, но открыто для ДРУГОГО порта.</summary>
+    public static string FirewallStateOtherPort => Loc.T(nameof(FirewallStateOtherPort));
 
     /// <summary>Состояние: правил с именем панели несколько.</summary>
     public static string FirewallStateSeveral => Loc.T(nameof(FirewallStateSeveral));
@@ -4742,11 +5013,14 @@ public static class PanelStrings
     /// <summary>Кнопка «Разрешить подключение с телефона».</summary>
     public static string FirewallAllowButton => Loc.T(nameof(FirewallAllowButton));
 
-    /// <summary>Кнопка «Убрать правило панели».</summary>
-    public static string FirewallRemoveButton => Loc.T(nameof(FirewallRemoveButton));
-
-    /// <summary>Предупреждение перед добавлением правила.</summary>
+    /// <summary>Предупреждение перед ДОБАВЛЕНИЕМ правила, когда правила нет.</summary>
     public static string FirewallBeforeAddFormat => Loc.T(nameof(FirewallBeforeAddFormat));
+
+    /// <summary>
+    /// Предупреждение перед ПОЧИНКОЙ: правило с именем панели есть, но не наше (другая сборка или
+    /// другой порт). Слова ДО называют и уборку, и постановку — потому что нажатие одно.
+    /// </summary>
+    public static string FirewallBeforeRepairFormat => Loc.T(nameof(FirewallBeforeRepairFormat));
 
     /// <summary>Предупреждение перед снятием правила.</summary>
     public static string FirewallBeforeRemove => Loc.T(nameof(FirewallBeforeRemove));
@@ -4754,8 +5028,14 @@ public static class PanelStrings
     /// <summary>Ожидание подтверждения Windows.</summary>
     public static string FirewallWorking => Loc.T(nameof(FirewallWorking));
 
-    /// <summary>Итог: правило добавлено.</summary>
-    public static string FirewallDoneAddFormat => Loc.T(nameof(FirewallDoneAddFormat));
+    /// <summary>
+    /// Итог починки: подключение ОТКРЫТО. Слова про дверь, а не про команду: успех решён по
+    /// «калитка слушает», а не по коду возврата netsh.
+    /// </summary>
+    public static string FirewallDoneOpenedFormat => Loc.T(nameof(FirewallDoneOpenedFormat));
+
+    /// <summary>Итог починки: правило встало, а дверь не открылась — причина названа журналом.</summary>
+    public static string FirewallDoneNotOpened => Loc.T(nameof(FirewallDoneNotOpened));
 
     /// <summary>Итог: правило убрано.</summary>
     public static string FirewallDoneRemove => Loc.T(nameof(FirewallDoneRemove));
@@ -4909,8 +5189,8 @@ public static class PanelStrings
     /// <summary>Что дальше, когда ход отменён.</summary>
     public static string PhonePageCancelledNext => Loc.T(nameof(PhonePageCancelledNext));
 
-    /// <summary>Слова D1: задача принята.</summary>
-    public static string PhoneTaskAccepted => Loc.T(nameof(PhoneTaskAccepted));
+    // DEF-274 (остаток): PhoneTaskAccepted убран — ответ калитки больше не содержит слова
+    // (веб его не показывает; машине достаточно accepted/state).
 
     /// <summary>Слова D2: задача создана и принята.</summary>
     public static string PhoneTaskNewAccepted => Loc.T(nameof(PhoneTaskNewAccepted));
@@ -5059,7 +5339,838 @@ public static class PanelStrings
     /// <summary>Кнопка «Остановить».</summary>
     public static string PhoneWebStop => Loc.T(nameof(PhoneWebStop));
 
-    /// <summary>Предупреждение до остановки: очередь останется.</summary>
-    public static string PhoneWebStopWarning => Loc.T(nameof(PhoneWebStopWarning));
+    // DEF-275: PhoneWebStopWarning убран — постоянной подсказки перед stop больше нет
+    // (её слова владелец назвал избыточными; исход стопа — краткий тост, ключи PhoneStopDone/Idle).
+    // ---- S3b: вложение (фото) и вклинивание в ход --------------------------------------
+    //
+    // Слова сняты с контракта t1 (§2.5, §7) и файла слов t2 (`..\_team\s3b\w1-slova.md`,
+    // ключи 11–18). ВАЖНО ПРО МЕСТА: 15 экранных и ПЕРВЫЕ ТРИ отказа идут в пульт через
+    // `PhoneWeb.Keys` (их печатает телефон ДО отправки); остальные пять отказа и журнальный
+    // ключ печатает ТОЛЬКО калитка — они в `Keys` не идут, иначе паритет с `i18n.ts` потребовал бы
+    // их и на телефоне.
 
+    /// <summary>Отказ (400): картинка больше предела движка; {0} — ГОТОВАЯ строка размера.</summary>
+    public static string PhoneTaskImageTooBigFormat => Loc.T(nameof(PhoneTaskImageTooBigFormat));
+
+    /// <summary>Отказ (400): сигнатура не PNG/JPEG/WebP/GIF; СЮДА ЖЕ — байты не картинка (ред. 3, ключ №16).</summary>
+    public static string PhoneTaskImageBadType => Loc.T(nameof(PhoneTaskImageBadType));
+
+    /// <summary>Отказ (429): другое фото уже в полёте — один фото-запрос на всю калитку.</summary>
+    public static string PhoneTaskImageBusy => Loc.T(nameof(PhoneTaskImageBusy));
+
+    /// <summary>Отказ (413): тело больше СВОЕГО потолка двери с вложением.</summary>
+    public static string PhoneTaskImageBodyTooBig => Loc.T(nameof(PhoneTaskImageBodyTooBig));
+
+    /// <summary>Отказ (502): движок не принял картинку по прочим причинам (без машинной причины в лицо).</summary>
+    public static string PhoneTaskImageNotAccepted => Loc.T(nameof(PhoneTaskImageNotAccepted));
+
+    /// <summary>Отказ (400): режим не queue и не steer.</summary>
+    public static string PhoneTaskBadMode => Loc.T(nameof(PhoneTaskBadMode));
+
+    /// <summary>Отказ (502): выбранная на компьютере модель не умеет смотреть фото.</summary>
+    public static string PhoneTaskModelNoImages => Loc.T(nameof(PhoneTaskModelNoImages));
+
+    /// <summary>Журнал фото: текста {1}, фото {2} Б ({3}), режим {4}, ответ {5}, исход {6} — без значений.</summary>
+    public static string PhoneTaskImageLogFormat => Loc.T(nameof(PhoneTaskImageLogFormat));
+
+    /// <summary>Журнал: пределов фото движок не объявил, взят запасной набор (число байт) — ОДНА строка.</summary>
+    public static string PhoneImageLimitsFallbackLogFormat => Loc.T(nameof(PhoneImageLimitsFallbackLogFormat));
+
+    /// <summary>Имя органа вложения (только читалка: значок скрепки в листе ввода).</summary>
+    public static string PhoneWebPhotoAttach => Loc.T(nameof(PhoneWebPhotoAttach));
+
+    /// <summary>Имя крестика у фото в ленте и корзины в просмотре: «Убрать фото» (предмет в имени — WCAG 2.5.3).</summary>
+    public static string PhoneWebPhotoRemove => Loc.T(nameof(PhoneWebPhotoRemove));
+    /// <summary>Строка состояния полосы ввода: фото отправляется.</summary>
+    public static string PhoneWebPhotoSending => Loc.T(nameof(PhoneWebPhotoSending));
+
+    /// <summary>Имя стрелки вклинивания (только читалка; видимого слова нет — решение владельца 10.11.2026).</summary>
+    public static string PhoneWebSteer => Loc.T(nameof(PhoneWebSteer));
+
+    /// <summary>Описание стрелки для читалки: текущий ответ не прервётся, сообщение увидит следующий шаг.</summary>
+    public static string PhoneWebSteerNote => Loc.T(nameof(PhoneWebSteerNote));
+
+    /// <summary>Строка состояния: фото готовится (сжатие/перекодировка).</summary>
+    public static string PhoneWebPhotoPreparing => Loc.T(nameof(PhoneWebPhotoPreparing));
+
+    /// <summary>Фото на телефоне не прочиталось — выбрать другое.</summary>
+    public static string PhoneWebPhotoUnreadable => Loc.T(nameof(PhoneWebPhotoUnreadable));
+
+    // ---- S3b-UI: замороженный вид вложения и очереди (14.11.2026) ---------------------------
+    //
+    // Слова — из `..\_team\s3b-ui\w1-slova.md` (18 ключей ред. 1 + 2 ключа t15), таблица §2.1.
+    //
+    // ⚠️ ЧЕГО ЗДЕСЬ ПОКА НЕТ: часть имён ещё не в `PhoneWeb.Keys`, и это НАРОЧНО. Список слов пульта
+    // сверяется с `src\web\src\i18n.ts` один-в-один (`PhoneWebTests`), а сборка веба лежит
+    // в `src/DshPanel/WebAssets`: слово переезжает в `Keys` и в `i18n.ts` ОДНИМ изменением с
+    // пересборкой `WebAssets` (t7 сделал это для просмотра и ленты: Close/Prev/Next/Counter/
+    // UpTo/Limit), t8 — имя группы чата и два слова отказа двери чтения, t9 — всю очередь
+    // («Следующее», действия, лист правки и t15). Список ждущих слов (`PhoneWeb.PendingS3bUi`)
+    // опустел и снят: все имена S3b-UI теперь зовёт пульт. Семь мёртвых ключей S3b сняты t7
+    // вместе с листом «Откуда фото» и отдельной строкой вложения (`w1-slova.md` §4.2).
+    /// <summary>Очередь, пункт без текста: подпись рядом с миниатюрой 44 — «Фото».</summary>
+    public static string PhoneWebQueuePhoto => Loc.T(nameof(PhoneWebQueuePhoto));
+
+    /// <summary>Просмотр: имя крестика в шапке (чат и композер), только читалка.</summary>
+    public static string PhoneWebPhotoClose => Loc.T(nameof(PhoneWebPhotoClose));
+
+    /// <summary>Просмотр: имя стрелки «предыдущий кадр» серии, только читалка.</summary>
+    public static string PhoneWebPhotoPrev => Loc.T(nameof(PhoneWebPhotoPrev));
+
+    /// <summary>Просмотр: имя стрелки «следующий кадр» серии, только читалка.</summary>
+    public static string PhoneWebPhotoNext => Loc.T(nameof(PhoneWebPhotoNext));
+
+    /// <summary>Просмотр: счётчик серии «{0} из {1}»; при N = 1 не печатается (t4 §2).</summary>
+    public static string PhoneWebPhotoCounterFormat => Loc.T(nameof(PhoneWebPhotoCounterFormat));
+
+    /// <summary>Лента композера: ёмкость плитки-«+» — «до {0} фото» (не подсказка жеста, t4 §2).</summary>
+    public static string PhoneWebPhotoUpToFormat => Loc.T(nameof(PhoneWebPhotoUpToFormat));
+
+    /// <summary>Лента полна или система вернула больше пяти: «Добавлено {0} из {1} — больше не добавить.»</summary>
+    public static string PhoneWebPhotoLimitFormat => Loc.T(nameof(PhoneWebPhotoLimitFormat));
+
+    /// <summary>Имя группы в чате для читалки: «{0} фото» (на экране — 64 + «+N»).</summary>
+    public static string PhoneWebPhotoGroupFormat => Loc.T(nameof(PhoneWebPhotoGroupFormat));
+
+    /// <summary>Закреплённая строка внизу очереди: «Следующее» — пункт, который уйдёт первым.</summary>
+    public static string PhoneWebQueueNext => Loc.T(nameof(PhoneWebQueueNext));
+
+    /// <summary>Чип очереди (B 14.12 ~21:38, DEF-298): подпись «В очереди»; число — бейджем рядом.</summary>
+    public static string PhoneWebQueueChip => Loc.T(nameof(PhoneWebQueueChip));
+
+    /// <summary>Действие пункта очереди: карандаш — «Изменить» (только читалка).</summary>
+    public static string PhoneWebQueueEdit => Loc.T(nameof(PhoneWebQueueEdit));
+
+    /// <summary>Лист правки: подпись режима — «Правка пункта» (не второе имя действия, t4 §2).</summary>
+    public static string PhoneWebQueueEditLabel => Loc.T(nameof(PhoneWebQueueEditLabel));
+
+    /// <summary>Лист правки: главная кнопка — «Сохранить».</summary>
+    public static string PhoneWebQueueSave => Loc.T(nameof(PhoneWebQueueSave));
+
+    /// <summary>Лист правки: тихая кнопка слева — «Отмена» (явный отказ, второго вопроса нет).</summary>
+    public static string PhoneWebQueueCancel => Loc.T(nameof(PhoneWebQueueCancel));
+
+    // ── ВОЛНА 8 (6.1): swipe-строка архива + undo и меню строки (макет утверждён 15.12) ────────
+    /// <summary>Видимая подпись кнопки за строкой (96 px) — «Архив».</summary>
+    public static string PhoneWebArchiveAction => Loc.T(nameof(PhoneWebArchiveAction));
+
+    /// <summary>Пункт меню строки — «В архив».</summary>
+    public static string PhoneWebArchive => Loc.T(nameof(PhoneWebArchive));
+
+    /// <summary>aria-label кнопки: «В архив: {0}» — имя строки обязательно (у кнопки есть подпись «Архив»).</summary>
+    public static string PhoneWebArchiveLabelFormat => Loc.T(nameof(PhoneWebArchiveLabelFormat));
+
+    /// <summary>Тост после архива — «Сессия в архиве».</summary>
+    public static string PhoneWebArchived => Loc.T(nameof(PhoneWebArchived));
+
+    /// <summary>Единственное действие undo-тоста — «Вернуть».</summary>
+    public static string PhoneWebArchiveUndo => Loc.T(nameof(PhoneWebArchiveUndo));
+
+    /// <summary>Отказ архива без слов калитки: «Архивировать не удалось: {0}. Попробуйте ещё раз.»</summary>
+    public static string PhoneWebArchiveFailedFormat => Loc.T(nameof(PhoneWebArchiveFailedFormat));
+
+    /// <summary>Отказ возврата без слов калитки: «Вернуть не удалось: {0}. Попробуйте ещё раз.»</summary>
+    public static string PhoneWebUnarchiveFailedFormat => Loc.T(nameof(PhoneWebUnarchiveFailedFormat));
+
+    /// <summary>Имя меню строки для читалки — «Действия с сессией».</summary>
+    public static string PhoneWebSessionActions => Loc.T(nameof(PhoneWebSessionActions));
+
+    /// <summary>
+    /// Лист правки: успех. Печатает КАЛИТКА (t6), как `PhoneQueueRemoved`: экран показывает без пересказа.
+    /// </summary>
+    public static string PhoneQueueSaved => Loc.T(nameof(PhoneQueueSaved));
+
+    /// <summary>Лист правки: отказ движка — «Сохранить не удалось: {0}. Попробуйте ещё раз.» (печатает калитка).</summary>
+    public static string PhoneQueueEditFailedFormat => Loc.T(nameof(PhoneQueueEditFailedFormat));
+
+    /// <summary>
+    /// Успех правки фото-пункта (вариант B): старого пункта нет, новый в очереди — со своим временем
+    /// и теми же фото. Печатает КАЛИТКА в строку исхода под очередью (t2 §2.1 №1).
+    /// </summary>
+    public static string PhoneQueueEditPhotoSaved => Loc.T(nameof(PhoneQueueEditPhotoSaved));
+
+    /// <summary>
+    /// Отказ пересоздать фото-пункт (вариант B): <c>{0}</c> — причина СЛОВАМИ, старый пункт на месте.
+    /// Печатает калитка в слот листа правки, лист остаётся открытым (t2 §2.1 №2).
+    /// </summary>
+    public static string PhoneQueueEditPhotoFailedFormat => Loc.T(nameof(PhoneQueueEditPhotoFailedFormat));
+
+    /// <summary>
+    /// Фото пункта не прочиталось — правка не применилась, пункт прежний; слово без «сохранено»
+    /// (t2 §2.1 №3).
+    /// </summary>
+    public static string PhoneQueueEditPhotoUnreadable => Loc.T(nameof(PhoneQueueEditPhotoUnreadable));
+
+    /// <summary>
+    /// Новый пункт встал, старый остался — очередь показывает оба, человеку сказано убрать старый
+    /// (t2 §2.1 №4, честный частичный исход).
+    /// </summary>
+    public static string PhoneQueueEditPhotoTwoItems => Loc.T(nameof(PhoneQueueEditPhotoTwoItems));
+
+    /// <summary>
+    /// Дверь чтения вложения: <c>404</c> — «вложения нет, оно чужое или id поддельный» ОДНИМ словом
+    /// (t4 §2.1: разные слова были бы оракулом для перебора). Окончательный ответ, путь один.
+    /// </summary>
+    public static string PhoneTaskAttachmentGone => Loc.T(nameof(PhoneTaskAttachmentGone));
+
+    /// <summary>Дверь чтения вложения: <c>502</c> — «не открылось», временно, действие одно — повторить.</summary>
+    public static string PhoneTaskAttachmentUnreadable => Loc.T(nameof(PhoneTaskAttachmentUnreadable));
+
+    /// <summary>Лист правки: вопрос при НЕЯВНОМ закрытии с изменениями (t15) — «Выйти без сохранения?».</summary>
+    public static string PhoneWebEditDiscardAsk => Loc.T(nameof(PhoneWebEditDiscardAsk));
+
+    /// <summary>Лист правки: опасный ответ на вопрос о выходе (t15) — «Выйти»; рядом — «Отмена».</summary>
+    public static string PhoneWebEditDiscardYes => Loc.T(nameof(PhoneWebEditDiscardYes));
+
+    /// <summary>
+    /// Журнал двери вложения: байты, тип, вид кадра, код ответа и исход — БЕЗ ЗНАЧЕНИЙ
+    /// (ни id вложения, ни адреса сессии, ни имени файла; модель угроз §4).
+    /// </summary>
+    public static string PhoneAttachmentLogFormat => Loc.T(nameof(PhoneAttachmentLogFormat));
+
+    // ---- S3b-UI: серия фото и действия очереди (t6) -----------------------------------------
+
+    /// <summary>
+    /// Отказ двери: фото в серии больше НАШЕГО предела (5) — числом, а не словом «много».
+    /// Один ключ на два случая (6-е фото и массив в одиночном поле `image`): действие у человека одно.
+    /// </summary>
+    public static string PhoneTaskImageManyFormat => Loc.T(nameof(PhoneTaskImageManyFormat));
+
+    /// <summary>
+    /// Журнал: у скольких пунктов очереди НЕ ИЗВЕСТНО время (в движке его нет — замер t2 §4).
+    /// Число, а не «не получилось»: не выдумывать время — правило, и оно видно счётом.
+    /// </summary>
+    public static string PhoneQueueTimeLogFormat => Loc.T(nameof(PhoneQueueTimeLogFormat));
+
+    // ---- S6: группы и рабочие пространства (16.11.2026, слова — `_team\s6\t2-slova.md` §2) ----
+    //
+    // ⚠️ Здесь ВСЕ ключи S6, и экранные тоже: слова живут в одном месте (словари), а свойства —
+    // по одному на ключ. Иначе `--lang-selftest` объявил бы запись без члена `PanelStrings`
+    // «лишней» — и был бы прав: список слов без своего места в коде — это забытая строка.
+
+    /// <summary>Заголовок псевдогруппы: сессии, которые ни в одном пространстве («Без группы»).</summary>
+    public static string PhoneWebGroupUngrouped => Loc.T(nameof(PhoneWebGroupUngrouped));
+
+    /// <summary>Сводка группы: хоть одна сессия ждёт ответа (вопрос сильнее работы — тот же порядок, что у строки).</summary>
+    public static string PhoneWebGroupStateWaiting => Loc.T(nameof(PhoneWebGroupStateWaiting));
+
+    /// <summary>Сводка группы: хоть одна сессия работает.</summary>
+    public static string PhoneWebGroupStateRunning => Loc.T(nameof(PhoneWebGroupStateRunning));
+
+    /// <summary>Сводка группы: все закончили (зелёная галочка).</summary>
+    public static string PhoneWebGroupStateDone => Loc.T(nameof(PhoneWebGroupStateDone));
+
+    /// <summary>Скрытая фраза к сумме очереди группы (вариант «только знак» читается и без зрения).</summary>
+    public static string PhoneWebGroupQueuedHiddenFormat => Loc.T(nameof(PhoneWebGroupQueuedHiddenFormat));
+
+    /// <summary>Заголовок шторки выбора пространства при создании.</summary>
+    public static string PhoneWebWorkspacesTitle => Loc.T(nameof(PhoneWebWorkspacesTitle));
+
+    /// <summary>Пустое состояние той же шторки: пространств нет.</summary>
+    public static string PhoneWebWorkspacesEmptyTitle => Loc.T(nameof(PhoneWebWorkspacesEmptyTitle));
+
+    /// <summary>Пояснение под пустым состоянием: где создать пространство.</summary>
+    public static string PhoneWebWorkspacesEmpty => Loc.T(nameof(PhoneWebWorkspacesEmpty));
+
+    /// <summary>Пункт шторки «⋮» у пространства.</summary>
+    public static string PhoneWebRename => Loc.T(nameof(PhoneWebRename));
+
+    /// <summary>Имя карандаша в шапке сессии и заголовок её шторки.</summary>
+    public static string PhoneWebRenameSession => Loc.T(nameof(PhoneWebRenameSession));
+
+    /// <summary>Заголовок шторки переименования пространства.</summary>
+    public static string PhoneWebRenameWorkspace => Loc.T(nameof(PhoneWebRenameWorkspace));
+
+    /// <summary>Подпись поля имени в обеих шторках.</summary>
+    public static string PhoneWebRenameLabel => Loc.T(nameof(PhoneWebRenameLabel));
+
+    /// <summary>Подсказка предела — числом из кода (!): слова числа не держат.</summary>
+    public static string PhoneWebRenameLimitHintFormat => Loc.T(nameof(PhoneWebRenameLimitHintFormat));
+
+    /// <summary>Счётчик знаков: только подстановки и разделитель, слов нет.</summary>
+    public static string PhoneWebRenameCounterFormat => Loc.T(nameof(PhoneWebRenameCounterFormat));
+
+    /// <summary>Главная кнопка шторки (справа).</summary>
+    public static string PhoneWebRenameSave => Loc.T(nameof(PhoneWebRenameSave));
+
+    /// <summary>Тихая кнопка шторки (слева).</summary>
+    public static string PhoneWebRenameCancel => Loc.T(nameof(PhoneWebRenameCancel));
+
+    /// <summary>Движок укоротил имя сам: показать ПРИНЯТОЕ и сказать об этом.</summary>
+    public static string PhoneWebRenameCutFormat => Loc.T(nameof(PhoneWebRenameCutFormat));
+
+    /// <summary>Имя органа «⋮» у заголовка группы.</summary>
+    public static string PhoneWebWorkspaceActionsFormat => Loc.T(nameof(PhoneWebWorkspaceActionsFormat));
+
+    /// <summary>Подпись строки выбора пространства над полем «Что сделать».</summary>
+    public static string PhoneWebTaskSpaceLabel => Loc.T(nameof(PhoneWebTaskSpaceLabel));
+
+    /// <summary>Тихая пометка «по умолчанию» у первого в реестре пространства (слово t15, кадр r2b).</summary>
+    public static string PhoneWebWorkspaceDefault => Loc.T(nameof(PhoneWebWorkspaceDefault));
+
+    /// <summary>
+    /// Пункт «Новое пространство…» — СЛОВО БЕЗ ПОТРЕБИТЕЛЯ В S6: дверь `workspace/create` отложена
+    /// (правка капитана по отчёту t4, P-4). Слово живёт в словаре нарочно: его вернёт S6b — и его
+    /// одно имя, а не новое слово, которое назовёт ту же вещь иначе.
+    /// </summary>
+    public static string PhoneWebWorkspaceNew => Loc.T(nameof(PhoneWebWorkspaceNew));
+
+    /// <summary>Значение строки композера до выбора И отказ двери создания `400` — одно слово.</summary>
+    public static string PhoneTaskWorkspaceRequired => Loc.T(nameof(PhoneTaskWorkspaceRequired));
+
+    /// <summary>Отказ создания `409`: пространство исчезло, пока человек выбирал.</summary>
+    public static string PhoneTaskWorkspaceGone => Loc.T(nameof(PhoneTaskWorkspaceGone));
+
+    /// <summary>
+    /// Отказ создания `502` при `session/workspace-attach-failed`: говорит «СЕССИЯ СОЗДАНА, но в
+    /// пространство не попала» — а не «не удалось»: иначе человек создал бы второй разговор.
+    /// </summary>
+    public static string PhoneTaskAttachFailed => Loc.T(nameof(PhoneTaskAttachFailed));
+
+    /// <summary>Отказ переименования `400`: имя пустое после нормализации.</summary>
+    public static string PhoneRenameEmpty => Loc.T(nameof(PhoneRenameEmpty));
+
+    /// <summary>Отказ переименования `400`: имя длиннее предела — числом, а не «слишком длинно».</summary>
+    public static string PhoneRenameTooLongFormat => Loc.T(nameof(PhoneRenameTooLongFormat));
+
+    /// <summary>Отказ переименования пространства `409`: имя занято другой записью реестра.</summary>
+    public static string PhoneRenameTaken => Loc.T(nameof(PhoneRenameTaken));
+
+    /// <summary>Отказ переименования `404`: сессии больше нет.</summary>
+    public static string PhoneRenameSessionGone => Loc.T(nameof(PhoneRenameSessionGone));
+
+    /// <summary>Отказ переименования `404`: пространства больше нет.</summary>
+    public static string PhoneRenameWorkspaceGone => Loc.T(nameof(PhoneRenameWorkspaceGone));
+
+    /// <summary>Отказ переименования `429`: второе действие того же устройства в полёте.</summary>
+    public static string PhoneRenameBusy => Loc.T(nameof(PhoneRenameBusy));
+
+    /// <summary>Отказ переименования `502`: причина — из существующих `PhoneTaskReason*`.</summary>
+    public static string PhoneRenameFailedFormat => Loc.T(nameof(PhoneRenameFailedFormat));
+
+    /// <summary>Отказ переименования `403`: подчинённую сессию с телефона не переименовать.</summary>
+    public static string PhoneRenameSubagent => Loc.T(nameof(PhoneRenameSubagent));
+
+    /// <summary>
+    /// Журнал переименования: КТО (сессия/пространство), ДЛИНА имени, ответ движка и исход.
+    /// Ни имени, ни адреса — журнал читают люди, а имя — данные владельца.
+    /// </summary>
+    public static string PhoneRenameLogFormat => Loc.T(nameof(PhoneRenameLogFormat));
+
+    // ── ВОЛНА 8 (6.1): АРХИВ СЕССИИ И ВОЗВРАТ ИЗ НЕГО ────────────────────────────────────────
+    // Слова дверей `/api/phone/session/archive|unarchive`. Телефону — слова, код движка — только в журнал.
+    /// <summary>Отказ архива `409`: сессия ещё работает — её ход не останавливается молча.</summary>
+    public static string PhoneArchiveActive => Loc.T(nameof(PhoneArchiveActive));
+
+    /// <summary>Отказ `429`: архив/возврат того же устройства уже в полёте.</summary>
+    public static string PhoneArchiveBusy => Loc.T(nameof(PhoneArchiveBusy));
+
+    /// <summary>Отказ архива `502`: причина — из существующих `PhoneTaskReason*`.</summary>
+    public static string PhoneArchiveFailedFormat => Loc.T(nameof(PhoneArchiveFailedFormat));
+
+    /// <summary>Отказ архива `404`: сессии больше нет на компьютере.</summary>
+    public static string PhoneArchiveSessionGone => Loc.T(nameof(PhoneArchiveSessionGone));
+
+    /// <summary>Отказ возврата `502`: причина — из существующих `PhoneTaskReason*`.</summary>
+    public static string PhoneUnarchiveFailedFormat => Loc.T(nameof(PhoneUnarchiveFailedFormat));
+
+    /// <summary>Отказ возврата `404`: сессии больше нет на компьютере.</summary>
+    public static string PhoneUnarchiveSessionGone => Loc.T(nameof(PhoneUnarchiveSessionGone));
+
+    /// <summary>Журнал архива: действие (archive/unarchive), ответ движка и исход — БЕЗ id и названия.</summary>
+    public static string PhoneArchiveLogFormat => Loc.T(nameof(PhoneArchiveLogFormat));
+
+    /// <summary>Журнал группировки: сколько пространств и сколько адресов членства — ЧИСЛАМИ.</summary>
+    public static string PhoneSessionsGroupsLogFormat => Loc.T(nameof(PhoneSessionsGroupsLogFormat));
+
+    /// <summary>
+    /// Отказ D2, когда РАЗГОВОР УЖЕ СОЗДАН, а задача не принята (t12, K4): говорит это прямо, а не
+    /// «не удалось» — иначе человек создал бы второй разговор. Обещания «уйдёт в эту же сессию»
+    /// в словах НЕТ: карта `requestId` живёт 10 мин/64 записи, и позже такое обещание было бы ложью.
+    /// </summary>
+    public static string PhoneTaskNewNotTakenFormat => Loc.T(nameof(PhoneTaskNewNotTakenFormat));
+
+    // --- DEF-202: копирование текста на телефоне (слово владельца 17–18.11.2026) -------------
+    //
+    // У блока кода в ленте агента появился значок-орган БЕЗ подписи — названное отступление №40
+    // (`_design-library\90-our-deviations.md`): видимого текста у него нет вовсе, и потому оба
+    // слова несут то, что раньше несла подпись, — имя органа для читалки и факт копирования.
+    // Одна вещь — одно имя: ту же пару слов зовёт и e2e, и живой экран, второго набора не заводим.
+
+    /// <summary>Доступное имя значка копирования у блока кода: глагол действия, как у прочих органов.</summary>
+    public static string PhoneWebCopyLabel => Loc.T(nameof(PhoneWebCopyLabel));
+
+    /// <summary>
+    /// Объявление для читалки после копирования (`role="status"`, видимого текста нет): факт
+    /// в прошедшем времени, без «в буфер обмена» — куда легла копия, человеку знать не нужно.
+    /// </summary>
+    public static string PhoneWebCopied => Loc.T(nameof(PhoneWebCopied));
+
+    /// <summary>Волна 8 (трек B): действие контекст-меню «Копировать текст» (длинное нажатие).</summary>
+    public static string PhoneWebCopyText => Loc.T(nameof(PhoneWebCopyText));
+
+    /// <summary>Волна 8 (трек B): тост отказа буфера обмена после действия «Копировать текст».</summary>
+    public static string PhoneWebCopyFailed => Loc.T(nameof(PhoneWebCopyFailed));
+
+    /// <summary>Волна 8 (трек B): имя контекст-меню сообщения (читалка).</summary>
+    public static string PhoneWebMessageActions => Loc.T(nameof(PhoneWebMessageActions));
+
+    /// <summary>Волна 8 (трек B): имя контекст-меню задачи в очереди (читалка).</summary>
+    public static string PhoneWebTaskActions => Loc.T(nameof(PhoneWebTaskActions));
+
+    // ---- Волна 2: редизайн ядра (связь с ПК, день, срок вопроса) ---------------------------------
+
+    /// <summary>Имя листа «Связь с ПК» и подпись значка в шапке.</summary>
+    public static string PhoneWebConnectionTitle => Loc.T(nameof(PhoneWebConnectionTitle));
+
+    /// <summary>Состояние связи для читалки — значок без видимой подписи (`aria-label`).</summary>
+    public static string PhoneWebConnectionOn => Loc.T(nameof(PhoneWebConnectionOn));
+
+    /// <summary>Что означает эта связь, словами в листе.</summary>
+    public static string PhoneWebConnectionBody => Loc.T(nameof(PhoneWebConnectionBody));
+
+    // ---- DEF-309 (волна 7): живой значок связи — текст по состоянию (макет `icon-states.html`) ----
+
+    /// <summary>ONLINE: заголовок состояния и доступное имя значка.</summary>
+    public static string PhoneWebConnOnlineTitle => Loc.T(nameof(PhoneWebConnOnlineTitle));
+
+    public static string PhoneWebConnOnlineBody => Loc.T(nameof(PhoneWebConnOnlineBody));
+
+    /// <summary>PANEL_LOST: сеть есть, панель недоступна.</summary>
+    public static string PhoneWebConnLostTitle => Loc.T(nameof(PhoneWebConnLostTitle));
+
+    public static string PhoneWebConnLostBody => Loc.T(nameof(PhoneWebConnLostBody));
+
+    /// <summary>OFFLINE: сети нет.</summary>
+    public static string PhoneWebConnOfflineTitle => Loc.T(nameof(PhoneWebConnOfflineTitle));
+
+    public static string PhoneWebConnOfflineBody => Loc.T(nameof(PhoneWebConnOfflineBody));
+
+    /// <summary>PROBING: проба идёт, состояние ещё не определено.</summary>
+    public static string PhoneWebConnProbingTitle => Loc.T(nameof(PhoneWebConnProbingTitle));
+
+    public static string PhoneWebConnProbingBody => Loc.T(nameof(PhoneWebConnProbingBody));
+
+    public static string PhoneWebConnLastReply => Loc.T(nameof(PhoneWebConnLastReply));
+
+    public static string PhoneWebConnJustNow => Loc.T(nameof(PhoneWebConnJustNow));
+
+    public static string PhoneWebConnLastConnected => Loc.T(nameof(PhoneWebConnLastConnected));
+
+    // ---- DEF-309 (часть 2): офлайн-очередь — предложение сверки (вердикт владельца №1) ----
+
+    public static string PhoneWebOfflineQueueCountFormat => Loc.T(nameof(PhoneWebOfflineQueueCountFormat));
+
+    public static string PhoneWebOfflineQueueSend => Loc.T(nameof(PhoneWebOfflineQueueSend));
+
+    public static string PhoneWebOfflineQueueView => Loc.T(nameof(PhoneWebOfflineQueueView));
+
+    public static string PhoneWebOfflineQueueDismiss => Loc.T(nameof(PhoneWebOfflineQueueDismiss));
+
+    public static string PhoneWebClose => Loc.T(nameof(PhoneWebClose));
+
+    public static string PhoneWebDayToday => Loc.T(nameof(PhoneWebDayToday));
+
+    public static string PhoneWebDayYesterday => Loc.T(nameof(PhoneWebDayYesterday));
+
+    /// <summary>«ждёт ещё {0} мин» — срок в свёрнутой карточке вопроса.</summary>
+    public static string PhoneWebQuestionWaitFormat => Loc.T(nameof(PhoneWebQuestionWaitFormat));
+    // ---- BAD-DAY A: падение сервера DSH, здоровье, журналы (t5) ----------------------
+
+    public static string SrvEngineBrokenFormat => Loc.T(nameof(SrvEngineBrokenFormat));
+    public static string SrvEngineBrokenNote => Loc.T(nameof(SrvEngineBrokenNote));
+
+    /// <summary>
+    /// ПРОВЕРЕННОГО ДЕРЕВА ПО ЭТОМУ ПУТИ НЕТ (F-605, решение владельца k6=B). Это НЕ «сервер
+    /// повреждён»: каталог занят другой установкой, и работающий движок из неё — не приговор.
+    /// </summary>
+    public static string SrvEngineTreeAbsentFormat => Loc.T(nameof(SrvEngineTreeAbsentFormat));
+
+    // ⏹ СТРОК КАРТОЧКИ «ОКНО КОПИЙ» ЗДЕСЬ БОЛЬШЕ НЕТ (t17, круг 11, слово владельца 29.11.2026:
+    // «выглядит очень нелепо как отдельный пункт в настройках»; вариант А — `02-settings-copies.html`):
+    // вместе с карточкой ушли `SettingsCopiesWindowTitle`, `SettingsCopiesRowLabel`,
+    // `SettingsCopiesRowNote`, `SettingsOpenCopiesButton`, `TipOpenCopiesButton` — ни одно из этих
+    // слов больше не показывается (вход в окно копий один: кнопка «Резервное копирование…»
+    // в главном окне). Мёртвые строки не держим: их ищет `SourceStringsTests`.
+    public static string SrvEngineBrokenLogFormat => Loc.T(nameof(SrvEngineBrokenLogFormat));
+    public static string SrvEngineUncheckableNote => Loc.T(nameof(SrvEngineUncheckableNote));
+    public static string SrvEngineForeignFormat => Loc.T(nameof(SrvEngineForeignFormat));
+    public static string SrvEngineForeignNote => Loc.T(nameof(SrvEngineForeignNote));
+    public static string SrvEngineForeignLogFormat => Loc.T(nameof(SrvEngineForeignLogFormat));
+    public static string SrvEngineCrashFormat => Loc.T(nameof(SrvEngineCrashFormat));
+    public static string SrvEngineCrashNoCode => Loc.T(nameof(SrvEngineCrashNoCode));
+    public static string SrvEngineCrashCodeUnknown => Loc.T(nameof(SrvEngineCrashCodeUnknown));
+
+    /// <summary>Короткая причина падения для плитки «Адрес» (t78): только код, без хвоста.</summary>
+    public static string SrvEngineCrashShortFormat => Loc.T(nameof(SrvEngineCrashShortFormat));
+
+    public static string SrvEngineCrashShortNoCode => Loc.T(nameof(SrvEngineCrashShortNoCode));
+
+    public static string SrvEngineCrashShortCodeUnknown => Loc.T(nameof(SrvEngineCrashShortCodeUnknown));
+    public static string SrvEngineCrashTailFormat => Loc.T(nameof(SrvEngineCrashTailFormat));
+    public static string SrvEngineAuthRefusedFormat => Loc.T(nameof(SrvEngineAuthRefusedFormat));
+    public static string SrvEngineCrashSilent => Loc.T(nameof(SrvEngineCrashSilent));
+    public static string SrvEngineLogUnwrittenFormat => Loc.T(nameof(SrvEngineLogUnwrittenFormat));
+    public static string SrvEngineLogEmptyFormat => Loc.T(nameof(SrvEngineLogEmptyFormat));
+    public static string SrvEngineCrashWhereNote => Loc.T(nameof(SrvEngineCrashWhereNote));
+    public static string PanelLogWriteFailedFormat => Loc.T(nameof(PanelLogWriteFailedFormat));
+    public static string EngineUpdateUnhealthyNote => Loc.T(nameof(EngineUpdateUnhealthyNote));
+    public static string SrvEngineRepairButton => Loc.T(nameof(SrvEngineRepairButton));
+
+    /// <summary>
+    /// КОРОТКАЯ КРАСНАЯ ПОМЕТКА «повреждён» для строки «СЕРВЕР DSH» (t45, камера
+    /// `t39-fix-broken.png`). Готовая <see cref="SrvEngineBrokenFormat"/> — это ИНСТРУКЦИЯ
+    /// («…Нажмите „Переустановить“…»), и в крупной строке окна она была бы абзацем; здесь —
+    /// одно слово рядом с красным шариком, как требует слово владельца R5–R6.
+    /// </summary>
+    public static string SrvEngineBrokenMark => Loc.T(nameof(SrvEngineBrokenMark));
+
+    public static string TipSrvEngineRepairButton => Loc.T(nameof(TipSrvEngineRepairButton));
+
+    /// <summary>
+    /// ПОДСКАЗКА СТРОКИ «ПЕРЕУСТАНОВИТЬ» (t17, макет `17-settings-server-repair.html`): чем кончится
+    /// починка. Слова макета — свои (длиннее подсказки кнопки): строка объясняет последствия,
+    /// а подсказка кнопки говорит, что она делает.
+    /// </summary>
+    public static string SettingsServerRepairNote => Loc.T(nameof(SettingsServerRepairNote));
+    public static string SrvEngineRepairDoneFormat => Loc.T(nameof(SrvEngineRepairDoneFormat));
+
+    // ---- BAD-DAY B: копия после поломки, отказ наката, живой подъём, .part (t6) ----
+    public static string BackupFeatureBroken => Loc.T(nameof(BackupFeatureBroken));
+    public static string BackupFeatureForeign => Loc.T(nameof(BackupFeatureForeign));
+    public static string BackupFeatureLive => Loc.T(nameof(BackupFeatureLive));
+    public static string BackupTakenAfterBreakFormat => Loc.T(nameof(BackupTakenAfterBreakFormat));
+    public static string BackupHealthMissingFormat => Loc.T(nameof(BackupHealthMissingFormat));
+    public static string BackupHealthForeign => Loc.T(nameof(BackupHealthForeign));
+    public static string BackupNotRescueNote => Loc.T(nameof(BackupNotRescueNote));
+    public static string BackupForeignEngineNote => Loc.T(nameof(BackupForeignEngineNote));
+    public static string RestoreEngineBrokenRefusalFormat => Loc.T(nameof(RestoreEngineBrokenRefusalFormat));
+    public static string RestoreEngineBrokenNote => Loc.T(nameof(RestoreEngineBrokenNote));
+    public static string RestoreArchiveTruncated => Loc.T(nameof(RestoreArchiveTruncated));
+    public static string RestoreVersionInstallButton => Loc.T(nameof(RestoreVersionInstallButton));
+    public static string RestoreVersionInstallNote => Loc.T(nameof(RestoreVersionInstallNote));
+    public static string BackupNoSpaceFormat => Loc.T(nameof(BackupNoSpaceFormat));
+    public static string RestoreNoSpaceFormat => Loc.T(nameof(RestoreNoSpaceFormat));
+    public static string BackupScopeFreeFormat => Loc.T(nameof(BackupScopeFreeFormat));
+    public static string BackupOrphanPartFormat => Loc.T(nameof(BackupOrphanPartFormat));
+    public static string BackupOrphanPartRemoveButton => Loc.T(nameof(BackupOrphanPartRemoveButton));
+    public static string BackupOrphanPartRemovedFormat => Loc.T(nameof(BackupOrphanPartRemovedFormat));
+    public static string BackupOrphanPartRemoveFailedFormat => Loc.T(nameof(BackupOrphanPartRemoveFailedFormat));
+    public static string RestoreStopTitle => Loc.T(nameof(RestoreStopTitle));
+    public static string RestoreStopQuestionFormat => Loc.T(nameof(RestoreStopQuestionFormat));
+    public static string RestoreStopYes => Loc.T(nameof(RestoreStopYes));
+    public static string RestoreStopNo => Loc.T(nameof(RestoreStopNo));
+    public static string TipRestoreStopCancelButton => Loc.T(nameof(TipRestoreStopCancelButton));
+    public static string TipRestoreStopLiveButton => Loc.T(nameof(TipRestoreStopLiveButton));
+    public static string TipRestoreStopStopButton => Loc.T(nameof(TipRestoreStopStopButton));
+    public static string RestoreDoneServerUpFormat => Loc.T(nameof(RestoreDoneServerUpFormat));
+    public static string RestoreDoneServerDownFormat => Loc.T(nameof(RestoreDoneServerDownFormat));
+    public static string RestoreDoneServerDownNote => Loc.T(nameof(RestoreDoneServerDownNote));
+    public static string RestoreDoneUnverifiedNote => Loc.T(nameof(RestoreDoneUnverifiedNote));
+    public static string BackupDoneCheckedFormat => Loc.T(nameof(BackupDoneCheckedFormat));
+    public static string BackupDoneUncheckedFormat => Loc.T(nameof(BackupDoneUncheckedFormat));
+    public static string BackupDoneUncheckedNote => Loc.T(nameof(BackupDoneUncheckedNote));
+    public static string BackupDoneCompositionFormat => Loc.T(nameof(BackupDoneCompositionFormat));
+    public static string RestoreStopFailedFormat => Loc.T(nameof(RestoreStopFailedFormat));
+
+    // ---- BAD-DAY A repair 2: журнал сервера (t16) ----------------------------------
+    public static string SrvEngineLogStartedFormat => Loc.T(nameof(SrvEngineLogStartedFormat));
+    public static string SrvEngineHostNoPidNote => Loc.T(nameof(SrvEngineHostNoPidNote));
+    public static string SrvEngineLogUnavailableNote => Loc.T(nameof(SrvEngineLogUnavailableNote));
+    public static string SrvEngineLogWriteFailedFormat => Loc.T(nameof(SrvEngineLogWriteFailedFormat));
+    public static string SrvEngineLogOtherRunNote => Loc.T(nameof(SrvEngineLogOtherRunNote));
+    public static string SrvEngineLogNoStateNote => Loc.T(nameof(SrvEngineLogNoStateNote));
+
+    /// <summary>
+    /// ПОЧЕМУ ДВЕРЬ ЖУРНАЛА НЕДОСТУПНА: файла этого запуска нет (t86; макет `main-empty`).
+    /// Второй ответ — <see cref="SrvEngineLogNoStateNote"/>: нет вовсе каталога состояния.
+    /// </summary>
+    public static string SrvEngineLogMissingNote => Loc.T(nameof(SrvEngineLogMissingNote));
+
+    /// <summary>
+    /// ДОСТУПНОЕ ИМЯ НЕДОСТУПНОЙ ДВЕРИ ЖУРНАЛА: «Открыть журнал: {0}» (макет, `aria-label`).
+    /// Имя называет и действие, и причину: серая кнопка без объяснения — дефект.
+    /// </summary>
+    public static string AriaSrvEngineOpenLogMissingFormat => Loc.T(nameof(AriaSrvEngineOpenLogMissingFormat));
+    public static string SrvEngineLogSizeFormat => Loc.T(nameof(SrvEngineLogSizeFormat));
+    public static string SrvEngineOpenLogButton => Loc.T(nameof(SrvEngineOpenLogButton));
+
+    // ---- BAD-DAY C: окно «Резервное копирование» — две вкладки (t7) ----------------
+    //
+    // Слова взяты из `words-c.md` (t4) ДОСЛОВНО: там же у каждой строки названо место в окне
+    // и причина, а расхождение с `words-a.md` сверено машинно. Имена — по тому, ЧТО это за
+    // строка: `*Tab` — подпись вкладки, `*Heading` — заголовок в теле, `*Note`/`Tip*` —
+    // пояснение (с точкой), `*Format` — есть подстановки.
+    //
+    // ⚠️ Двух строк из заказа здесь НЕТ, и это названо, а не забыто:
+    //   * `BackupMarkVerified` / `BackupMarkUnverified` — в описи копии нет поля «проверялась ли»
+    //     (`Verified` живёт только в отчёте в момент снятия), и пометка сказала бы неправду;
+    //   * `BackupFileBusyFormat` — домен не отличает «файл занят» от прочей ошибки чтения, а имя
+    //     занятого файла из отказа не приходит.
+
+    /// <summary>Подпись вкладки «Копии» — слово владельца 19.11.2026 («две вкладки»).</summary>
+    public static string BackupTabCopies => Loc.T(nameof(BackupTabCopies));
+
+    /// <summary>Подпись вкладки «Восстановление»: «накат» в интерфейсе запрещён.</summary>
+    public static string BackupTabRestore => Loc.T(nameof(BackupTabRestore));
+
+    /// <summary>Заголовок в теле вкладки «Восстановление» — говорит дело, а не имя вкладки.</summary>
+    public static string RestorePageHeading => Loc.T(nameof(RestorePageHeading));
+
+    /// <summary>Свободное место прочитать не удалось — это не «места нет» (нужно карточке состава).</summary>
+    public static string BackupReadyPlaceUnknown => Loc.T(nameof(BackupReadyPlaceUnknown));
+    /// <summary>Карточка создания: что именно попадёт в копию — до нажатия.</summary>
+    public static string BackupWillContainFormat => Loc.T(nameof(BackupWillContainFormat));
+
+    /// <summary>Состав копии словами: данные.</summary>
+    public static string BackupInsideData => Loc.T(nameof(BackupInsideData));
+
+    /// <summary>Состав копии словами: сервер DSH такой-то версии.</summary>
+    public static string BackupInsideServerFormat => Loc.T(nameof(BackupInsideServerFormat));
+
+    /// <summary>Состав копии словами: сервера DSH в копии нет.</summary>
+    public static string BackupInsideNoServer => Loc.T(nameof(BackupInsideNoServer));
+
+    /// <summary>Состав копии словами: приватные ключи в копии есть.</summary>
+    public static string BackupInsideKeysYes => Loc.T(nameof(BackupInsideKeysYes));
+
+    /// <summary>Состав копии словами: приватных ключей в копии нет.</summary>
+    public static string BackupInsideKeysNo => Loc.T(nameof(BackupInsideKeysNo));
+
+    /// <summary>Заголовок колонки «Что внутри» — заменил «Тип» (S05).</summary>
+    public static string BackupTableInside => Loc.T(nameof(BackupTableInside));
+
+    /// <summary>Пометка строки: в копии лежат приватные ключи (S12).</summary>
+    public static string BackupFeaturePrivateKeys => Loc.T(nameof(BackupFeaturePrivateKeys));
+
+    /// <summary>Почему «полная/тонкая» не в списке: объяснение под таблицей копий.</summary>
+    public static string BackupKindExplanation => Loc.T(nameof(BackupKindExplanation));
+
+    /// <summary>Подпись поля выбора копии на вкладке восстановления.</summary>
+    public static string BackupPickCopyLabel => Loc.T(nameof(BackupPickCopyLabel));
+
+    public static string BackupChooseCopyButton => Loc.T(nameof(BackupChooseCopyButton));
+
+    /// <summary>Подсказка у поля выбора копии: другую можно выбрать здесь же.</summary>
+    public static string BackupPickCopyHint => Loc.T(nameof(BackupPickCopyHint));
+
+    /// <summary>Заголовок карточки итога восстановления: итог стоит там, где сделано.</summary>
+    public static string RestoreResultHeading => Loc.T(nameof(RestoreResultHeading));
+
+    /// <summary>Путь назад после наката: предохранительная копия и где она останется.</summary>
+    public static string RestoreGuardCopyNoteFormat => Loc.T(nameof(RestoreGuardCopyNoteFormat));
+
+    /// <summary>Вкладка восстановления при пустой папке: возвращать нечего и что делать.</summary>
+    public static string RestoreNoCopiesNote => Loc.T(nameof(RestoreNoCopiesNote));
+
+    /// <summary>Почему кнопка «Восстановить» выключена при пустой папке копий.</summary>
+    public static string TipRestoreRunNoCopies => Loc.T(nameof(TipRestoreRunNoCopies));
+
+    /// <summary>Строка отказа «сначала ремонт»: сверка состава — числами, а не «что-то не так».</summary>
+    public static string BackupCompositionCheckFormat => Loc.T(nameof(BackupCompositionCheckFormat));
+
+    // ---- C2-a: «Подробности» строк, двери копий и ход восстановления (t44) ----
+    // Ключи words-c2.md (64) плюс три слова, которых там нет: ход наката и занятость ремонта.
+    public static string DetailsHeading => Loc.T(nameof(DetailsHeading));
+    public static string DetailsExpand => Loc.T(nameof(DetailsExpand));
+    public static string DetailsCollapse => Loc.T(nameof(DetailsCollapse));
+    public static string TipDetailsExpand => Loc.T(nameof(TipDetailsExpand));
+    public static string TipDetailsCollapse => Loc.T(nameof(TipDetailsCollapse));
+    public static string DetailsVersionLabel => Loc.T(nameof(DetailsVersionLabel));
+    public static string DetailsPathLabel => Loc.T(nameof(DetailsPathLabel));
+    public static string DetailsLockLabel => Loc.T(nameof(DetailsLockLabel));
+    public static string DetailsLockLiveFormat => Loc.T(nameof(DetailsLockLiveFormat));
+    public static string DetailsLockFree => Loc.T(nameof(DetailsLockFree));
+    public static string DetailsLockStale => Loc.T(nameof(DetailsLockStale));
+    public static string DetailsHealthLabel => Loc.T(nameof(DetailsHealthLabel));
+    public static string DetailsHealthCheckedFormat => Loc.T(nameof(DetailsHealthCheckedFormat));
+    public static string DetailsHealthProblemFormat => Loc.T(nameof(DetailsHealthProblemFormat));
+    public static string DetailsHealthUnchecked => Loc.T(nameof(DetailsHealthUnchecked));
+    public static string DetailsAnswersYes => Loc.T(nameof(DetailsAnswersYes));
+    public static string DetailsAnswersNo => Loc.T(nameof(DetailsAnswersNo));
+    public static string DetailsAnswerLabel => Loc.T(nameof(DetailsAnswerLabel));
+    /// <summary>Подпись строки «Размер» в плитке «Журнал» (макет, две строки ключ-значение).</summary>
+    public static string DetailsLogSizeLabel => Loc.T(nameof(DetailsLogSizeLabel));
+
+    /// <summary>Подпись строки «Файлов» в плитке «Журнал» (макет, две строки ключ-значение).</summary>
+    public static string DetailsLogFilesLabel => Loc.T(nameof(DetailsLogFilesLabel));
+
+    /// <summary>
+    /// ЗНАЧЕНИЕ СТРОКИ «ФАЙЛОВ»: «{0} из {1}» — без слова «файл(ов)», потому что его называет
+    /// подпись строки (макет: «Файлов  3 из 3»); прежний `DetailsLogFilesFormat` с повтором слова
+    /// снят — он был один и тот же факт двумя строками.
+    /// </summary>
+    public static string DetailsLogFilesRowFormat => Loc.T(nameof(DetailsLogFilesRowFormat));
+    public static string DetailsLogTotalFormat => Loc.T(nameof(DetailsLogTotalFormat));
+    public static string DetailsKeyLabel => Loc.T(nameof(DetailsKeyLabel));
+    public static string DetailsKeyMissing => Loc.T(nameof(DetailsKeyMissing));
+    public static string DetailsKeyRejected => Loc.T(nameof(DetailsKeyRejected));
+
+    /// <summary>
+    /// Порог предупреждения о низком балансе — строкой в подробностях баланса (t45).
+    /// ⚠️ **Слова в `words-c2.md` §3.4 нет** — названное добавление t45: без него у второй секции
+    /// строки «БАЛАНС» нет ни одного факта в здоровом состоянии, а порог — единственное число,
+    /// которое окно действительно знает (из настроек).
+    /// </summary>
+    public static string DetailsThresholdLabel => Loc.T(nameof(DetailsThresholdLabel));
+    public static string DetailsDefaultLabel => Loc.T(nameof(DetailsDefaultLabel));
+    public static string DetailsFolderDefault => Loc.T(nameof(DetailsFolderDefault));
+    public static string DetailsFolderCustom => Loc.T(nameof(DetailsFolderCustom));
+    public static string DetailsFolderContentsFormat => Loc.T(nameof(DetailsFolderContentsFormat));
+    public static string BackupFolderSettingsButton => Loc.T(nameof(BackupFolderSettingsButton));
+    public static string TipBackupFolderSettingsButton => Loc.T(nameof(TipBackupFolderSettingsButton));
+    public static string DetailsScopeSkipsLabel => Loc.T(nameof(DetailsScopeSkipsLabel));
+    public static string DetailsScopeExtraLabel => Loc.T(nameof(DetailsScopeExtraLabel));
+    public static string DetailsScopeEstimateFormat => Loc.T(nameof(DetailsScopeEstimateFormat));
+    public static string DetailsCopyVersionFormat => Loc.T(nameof(DetailsCopyVersionFormat));
+    public static string DetailsCopyVersionUnknown => Loc.T(nameof(DetailsCopyVersionUnknown));
+    public static string DetailsCheckLabel => Loc.T(nameof(DetailsCheckLabel));
+    public static string BackupCopyOpenFolderButton => Loc.T(nameof(BackupCopyOpenFolderButton));
+    public static string TipBackupCopyOpenFolderButton => Loc.T(nameof(TipBackupCopyOpenFolderButton));
+    public static string MainSharedEngineButton => Loc.T(nameof(MainSharedEngineButton));
+    public static string TipMainSharedEngineButton => Loc.T(nameof(TipMainSharedEngineButton));
+
+    /// <summary>
+    /// ПОДПИСИ СТРОК ГЛАВНОГО ОКНА — ТРИ СЛОВА, КОТОРЫХ В СЛОВАРЕ НЕ БЫЛО (t45).
+    ///
+    /// ⚠️ **Названное добавление.** words-c2.md §3 назвал ФАКТЫ раскрытий, а сами строки
+    /// («СЕРВЕР DSH», «АДРЕС», «ЖУРНАЛ», «БАЛАНС», «ПИКИ») считались готовыми. Готовыми оказались
+    /// только два: «Сервер DSH» (DetailsSectionEngine) и «Баланс» (BalanceTitle). Для трёх
+    /// остальных слова не нашлось — а литерал в коде запрещён, и заголовок секции («Порт и ответ»)
+    /// подписью строки не является: строка называется по вещи, секция — по фактам внутри.
+    /// </summary>
+    public static string MainRowAddress => Loc.T(nameof(MainRowAddress));
+
+    /// <summary>Строка «Журнал» главного окна (файл журнала — в её раскрытии).</summary>
+    public static string MainRowLog => Loc.T(nameof(MainRowLog));
+
+    /// <summary>Строка «Пики» главного окна (окна пика — в её раскрытии).</summary>
+    public static string MainRowPeaks => Loc.T(nameof(MainRowPeaks));
+    public static string DetailsSectionState => Loc.T(nameof(DetailsSectionState));
+    public static string DetailsSectionInside => Loc.T(nameof(DetailsSectionInside));
+    public static string RestoreUnpackProgressFormat => Loc.T(nameof(RestoreUnpackProgressFormat));
+    public static string RestoreUnpackIndeterminate => Loc.T(nameof(RestoreUnpackIndeterminate));
+    public static string EngineRepairWorking => Loc.T(nameof(EngineRepairWorking));
+
+    // ---- t46: настройки S1 (C2-c) ----------------------------------------------------
+    // Сервер: значения только для чтения — ТЕКСТОМ (слово владельца 22:47:10), дверь установки,
+    // занятость «проверить окружение» и блок умений с итогом.
+    public static string SettingsInstallFolderButton => Loc.T(nameof(SettingsInstallFolderButton));
+    public static string TipSettingsInstallFolderButton => Loc.T(nameof(TipSettingsInstallFolderButton));
+
+    /// <summary>
+    /// КОРОТКОЕ СЛОВО КНОПКИ «ОТКРЫТЬ» (t17, макет `04-settings-server.html`). Полный смысл
+    /// «Открыть папку установки» остаётся подписью строки и подсказкой кнопки: в колонке действия
+    /// 208 px длинная подпись — это и было замечание владельца (кнопка ломала колонку).
+    /// </summary>
+    public static string SettingsOpenButton => Loc.T(nameof(SettingsOpenButton));
+    public static string SettingsEnvRunning => Loc.T(nameof(SettingsEnvRunning));
+    public static string SettingsEnvCheckedFormat => Loc.T(nameof(SettingsEnvCheckedFormat));
+    public static string SettingsSkillsTotalFormat => Loc.T(nameof(SettingsSkillsTotalFormat));
+    public static string SettingsSkillsCheckButton => Loc.T(nameof(SettingsSkillsCheckButton));
+    public static string TipSettingsSkillsCheckButton => Loc.T(nameof(TipSettingsSkillsCheckButton));
+    public static string SettingsSkillsRunning => Loc.T(nameof(SettingsSkillsRunning));
+    public static string SettingsSkillsResultFormat => Loc.T(nameof(SettingsSkillsResultFormat));
+    public static string SettingsSkillsNoDoor => Loc.T(nameof(SettingsSkillsNoDoor));
+
+    // Телефон: код генерирует ПАНЕЛЬ и он всегда на виду (слово владельца 22:56:30).
+    public static string PhoneCodeTitle => Loc.T(nameof(PhoneCodeTitle));
+    public static string PhoneCodeLifeNoteFormat => Loc.T(nameof(PhoneCodeLifeNoteFormat));
+    public static string PhoneCodeRefreshButton => Loc.T(nameof(PhoneCodeRefreshButton));
+    public static string TipPhoneCodeRefreshButton => Loc.T(nameof(TipPhoneCodeRefreshButton));
+
+    /// <summary>Идёт выпуск кода — слова ожидания под кнопкой (S1: «Обновить код» с анимацией).</summary>
+    public static string PhoneCodeWorking => Loc.T(nameof(PhoneCodeWorking));
+    public static string PhoneStepsText => Loc.T(nameof(PhoneStepsText));
+    public static string PhoneGateOpenFormat => Loc.T(nameof(PhoneGateOpenFormat));
+    public static string FirewallBrokenPlate => Loc.T(nameof(FirewallBrokenPlate));
+    public static string FirewallRepairButton => Loc.T(nameof(FirewallRepairButton));
+    public static string TipFirewallRepairButton => Loc.T(nameof(TipFirewallRepairButton));
+
+    // О программе: дверь «текст лицензии» и нижняя строка «Закрыть».
+    public static string AboutLicenseDoorButton => Loc.T(nameof(AboutLicenseDoorButton));
+    public static string TipAboutLicenseDoor => Loc.T(nameof(TipAboutLicenseDoor));
+    public static string SettingsClose => Loc.T(nameof(SettingsClose));
+    public static string TipSettingsClose => Loc.T(nameof(TipSettingsClose));
+
+    // ================================================================ СЛОВА РЕДИЗАЙНА (T26)
+    //
+    // Утверждены владельцем 28.11.2026 вместе с макетами (T3–T9) и вносятся ОДНИМ шагом до кода
+    // окон — чтобы код не изобрёл своё. Пока их не показывает ни одно окно: `ru.json` — источник
+    // слов, а место показа приходит со своим окном (t11 настройки, t12 копии, t14 история цен).
+    // «Мёртвыми» их держит названный список в `SourceStringsTests` — и он же падает, если слово
+    // начнут показывать, а из списка не уберут.
+
+    /// <summary>Название раздела копий: что это и что из него возвращают.</summary>
+    public static string BackupDataSectionTitle => Loc.T(nameof(BackupDataSectionTitle));
+
+    /// <summary>Подпись «куда» — место, куда ляжет копия.</summary>
+    public static string BackupWhereLabel => Loc.T(nameof(BackupWhereLabel));
+
+    /// <summary>Подпись группы разрешений копии.</summary>
+    public static string BackupConsentsLabel => Loc.T(nameof(BackupConsentsLabel));
+
+    /// <summary>Подпись итога восстановления: что именно вернулось на место.</summary>
+    public static string BackupRestoredLabel => Loc.T(nameof(BackupRestoredLabel));
+
+    /// <summary>Копия читается, а разложить её нельзя — говорим прямо, а не «ошибка».</summary>
+    public static string BackupUnreadableNote => Loc.T(nameof(BackupUnreadableNote));
+
+    /// <summary>Название раздела настроек, где сервер DSH чинят.</summary>
+    public static string SettingsRepairSectionTitle => Loc.T(nameof(SettingsRepairSectionTitle));
+
+    /// <summary>Название раздела настроек: вид и язык.</summary>
+    public static string SettingsLookAndLanguageTitle => Loc.T(nameof(SettingsLookAndLanguageTitle));
+
+    /// <summary>Название раздела настроек: папка и хранение копий.</summary>
+    public static string SettingsFolderAndStorageTitle => Loc.T(nameof(SettingsFolderAndStorageTitle));
+
+    /// <summary>Заголовок группы «Общее»: папка сервера и его порт (утверждён владельцем 29.11.2026).</summary>
+    public static string SettingsServerWorkTitle => Loc.T(nameof(SettingsServerWorkTitle));
+
+
+    /// <summary>Заголовок группы «Баланс»: выбор агента.</summary>
+    public static string SettingsAgentGroupTitle => Loc.T(nameof(SettingsAgentGroupTitle));
+
+    /// <summary>Заголовок группы «Баланс»: предупреждение о низком балансе.</summary>
+    public static string SettingsBalanceWarnGroupTitle => Loc.T(nameof(SettingsBalanceWarnGroupTitle));
+
+    /// <summary>Что происходит с правкой: применяется сразу, без кнопки «сохранить».</summary>
+    public static string SettingsAppliesAtOnceNote => Loc.T(nameof(SettingsAppliesAtOnceNote));
+
+    /// <summary>Строка «что исправлено» в описании выпуска.</summary>
+    public static string AboutCodeButtonFixedNote => Loc.T(nameof(AboutCodeButtonFixedNote));
+
+    /// <summary>Счётчик записей истории цен: «Записи · 4».</summary>
+    public static string PricingHistoryCountFormat => Loc.T(nameof(PricingHistoryCountFormat));
+
+    /// <summary>Строка цены: токены входа и объём («Токенов входа, 1 млн»).</summary>
+    public static string PricingTokensInFormat => Loc.T(nameof(PricingTokensInFormat));
+
+    /// <summary>Строка цены: токены выхода и объём («Токенов выхода, 1 млн»).</summary>
+    public static string PricingTokensOutFormat => Loc.T(nameof(PricingTokensOutFormat));
+
+    /// <summary>Пометка у текущей записи истории: цены выросли на входе.</summary>
+    public static string PricingChangeCurrentNote => Loc.T(nameof(PricingChangeCurrentNote));
+
+    /// <summary>Кнопка «показать все» — когда устройств больше трёх.</summary>
+    public static string PhoneShowAllButton => Loc.T(nameof(PhoneShowAllButton));
+
+    // --- aria-valuetext (отчёт T9, §10 п. 8): что диктор говорит вместо «полоса идёт».
+    // Раньше эти пять строк жили только в макетах, и экранный диктор говорил непереводимым.
+
+    /// <summary>Полоса хода: идёт операция, вид её ещё не назван.</summary>
+    public static string AriaOperationRunning => Loc.T(nameof(AriaOperationRunning));
+
+    /// <summary>Полоса хода: снимается копия.</summary>
+    public static string AriaCopyRunning => Loc.T(nameof(AriaCopyRunning));
+
+    /// <summary>Полоса хода: идёт обновление панели.</summary>
+    public static string AriaUpdateRunning => Loc.T(nameof(AriaUpdateRunning));
+
+    /// <summary>Полоса хода: идёт проверка версии.</summary>
+    public static string AriaVersionCheckRunning => Loc.T(nameof(AriaVersionCheckRunning));
+
+    /// <summary>Полоса хода: идёт разбор страницы цен.</summary>
+    public static string AriaPricingParseRunning => Loc.T(nameof(AriaPricingParseRunning));
 }
