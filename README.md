@@ -34,14 +34,19 @@
 
 ![Panel, English](docs/screenshots/en/panel.png)
 
-**Your DSH server, under control** — and out of the way in the tray. One file, `DshPanel.exe`:
-installed into your user profile, no administrator rights, no separate .NET install — the runtime is
-inside. This panel version is **2.6.0**.
+**Your DSH server, under control — and in your pocket.** One file, `DshPanel.exe`: installed into
+your user profile, no administrator rights, no separate .NET install — the runtime is inside. This
+panel version is **2.6.0**.
 
 Start and stop the server, install, update and roll back DSH from a verified set, a tray icon that
 shows its state, your balance, peak windows and price history, copies of your data with restore,
 **a phone remote** — sessions, the agent's questions, tasks and the queue — and the panel updating
 itself, all of it **in three languages: Russian, English and Chinese**.
+
+**The phone remote is the panel's flagship.** Live sessions and a session itself, the agent's
+questions, tasks and the queue, gestures and smooth transitions, an offline task queue, install as
+an app — your DSH in your pocket, on your own network. The details are in the
+[“Phone”](#the-phone) subsection.
 
 Peak windows are shown in **your local time**, prices come with a history of changes rather than from
 memory, and the sign-in link opens only when you click it.
@@ -64,11 +69,16 @@ right, but some wording may not sound native.
 * **The phone remote is ready for the new engine** — everything it could do in 2.5.0 works on 0.3.0
   too.
 
+**And everything accumulated since 2.5.0 — for the first time in a public release.** The last public
+release was 2.5.0; since then the panel has been improving continuously, and 2.6.0 delivers it all
+at once: the remote has become a full phone app — gestures, an offline queue, a live connection,
+install as an app — and the 0.3.0 engine is supported. The full list is in the version history
+([`CHANGELOG.md`](CHANGELOG.md)), section "What has accumulated since the last release".
+
 The offer to update the engine to 0.3.0 will appear in the "Update" section after the hint about the
 new verified version is published — a separate step that follows the panel release; until then the
 default version is **`0.2.1-rc.2`**. The update order is **panel → plugins → engine**; the procedure
-with the exact plugin versions is in the version history ([`CHANGELOG.md`](CHANGELOG.md)), section
-2.6.0.
+with the exact plugin versions is in the version history, section 2.6.0.
 
 ## How to update
 
@@ -122,17 +132,19 @@ finding and asks whether to take it under control. Your answer is **remembered**
 start the same server is taken automatically. While a foreign server answers, the panel does not
 start its own — no second engine on the same data. If more than one DSH runs on the machine, the
 panel shows a row for each, marked “the panel's server” or “a found server”, and each has its own
-“Take over” button.
+“Take over” button. A foreign installation the panel never touches.
 
 ### The DSH server: install, update, roll back
 
 The panel installs the DSH server itself, over the network, **from a verified set of versions**:
-only what the panel has verified is installed, and every package is checked. The “Update” section
-has a “DSH server” block: the first line is **your own** version, then the **recommended**
-(verified) one and the **fresh** one from the npm registry, with words about how they differ. The
-main button installs the verified version; the fresh one is a separate action with a confirmation;
-when there is no server at all, the button is called “Install”. Which verified version the main
-button installs is decided by the version hints — they are updated separately from the panel.
+only what the panel has verified is installed, and every package is checked. There are three
+verified sets — `0.1.5-rc.2`, `0.2.1-rc.2` and `0.3.0-rc.4`, and the set files' sums are pinned in
+the build. The “Update” section has a “DSH server” block: the first line is **your own** version,
+then the **recommended** (verified) one and the **fresh** one from the npm registry, with words
+about how they differ. The main button installs the verified version; a fresh one without a
+verified set is refused in words; when there is no server at all, the button is called “Install”.
+Which verified version the main button installs is decided by the version hints — they are updated
+separately from the panel.
 
 Before replacing a version the panel always asks in words: it will stop the DSH server, take a
 copy, install the new version; agent work will be interrupted. It takes a safety copy of the
@@ -160,18 +172,55 @@ of the 2.6.0 release the hints recommend **`0.2.1-rc.2`**.
 
 ### The phone
 
-The settings have a “Phone” section: the “Allow the phone” switch, the port, the “Show the code”
-button — **six digits** with a lifetime, the list of connected devices with “Unlink” next to each,
-and the address the panel waits on for the phone. Next to it is a **QR code** with the address and
-port: a camera opens the phone page straight away, no need to type the code by hand. The tray menu
-carries a “Phone: connected” or “Phone: waiting to connect” line.
+**Your DSH in your pocket.** The phone page is a full remote, built for the phone rather than a
+shrunk web interface: an installable app, gestures and smooth transitions, an offline task queue,
+QR pairing, device management, a layout that reaches a tablet and a foldable. The engine's general
+web interface does not offer this set as a phone experience.
 
-The phone page is a remote control: the list of live sessions, a session itself with the feed and
-questions, the task field, the queue and “Stop”. The agent's question arrives by itself: options
-are tapped, your own answer is typed in words, and “Answer” sends it once. “Cancel the agent's run”
-says plainly that the work of that run will not continue. The state is live: the session header
-says “Working” or “Waiting for an answer”, the feed and the queue arrive as a stream — no need to
-refresh the page.
+**Pairing and devices.** The settings have a “Phone” section: the “Allow the phone” switch, the
+port, the “Show the code” button — **six digits** with a lifetime, and the address the panel waits
+on for the phone. Next to it is a **QR code** with the address and port: a camera opens the phone
+page straight away, no need to type the code by hand. Connected phones are shown as cards: inside
+each are its browser sessions (Chrome, Yandex Browser and others); a new browser on the same phone
+is a new session, not a new phone. Unlinking is per phone. The device pass is signed and bound to
+the device. The tray menu carries a “Phone: connected” or “Phone: waiting to connect” line.
+
+**What you see and what you can do.**
+
+* The list of live sessions; a bell with a count shows how many questions wait for an answer.
+* A session itself: the feed reads like a messenger — your message on the right, the agent's answer
+  on the left. A work run is a header and a folded block: “Reasoning” and call groups inside, the
+  finished report outside. The answer comes formatted: paragraphs, lists, bold and italic, code,
+  quotes.
+* The agent's question arrives by itself: options are tapped, your own answer is typed in words,
+  and “Answer” sends it once. “Cancel the agent's run” says plainly that the work of that run will
+  not continue.
+* Tasks and the queue: a task goes into the open session or a new one. Both composer buttons always
+  stand side by side — “Stop” and “Send”: “Send” puts the task into the queue, during a run too;
+  Enter sends, Shift+Enter is a new line. The queue is fully visible, an item has “Remove” with a
+  question; “Stop” stops the current run and says the queued tasks stay.
+* Live state without refreshing the page: the header says “Working” or “Waiting for an answer”, the
+  feed and the queue arrive as a stream, the list re-reads when you open it or come back to the tab.
+
+**It feels like an app.** Gestures and smooth transitions: the task sheet follows your finger and
+closes with a swipe down, the system Back button or Esc; the list and a session switch smoothly; a
+sent task appears in the feed at once, and if something goes wrong it comes back with an
+explanation — it can be undone. A light vibration, a badge with the number of new messages on the
+app icon, a “New task” shortcut, long-press a message — “Copy text”. The layout reaches a tablet
+and a foldable: up to 720 points wide the lines stay no longer than 60 characters.
+
+**The offline queue.** A task typed without a connection is not lost: it waits in a local queue on
+the phone. When the network returns, the remote shows it against the fresh state and sends it only
+after you confirm. On unlinking or clearing the cache the queue is removed. This is a queue of text
+tasks, not a full offline mode.
+
+**Install as an app.** The install wizard walks you through the steps and says honestly what will
+work in your browser: in Chrome with a Google account — a separate app window (WebAPK) and an icon
+on the home screen; without a Google account or in another browser — a shortcut or a browser
+window. The installed app keeps its identity across updates.
+
+**Language.** The remote speaks Russian, English and Chinese; the switch is live, without a
+reload, and the default language comes from the phone.
 
 The firewall rule for the phone is placed **only when you click**, and it is narrow: private
 profile only, the panel's port only, this program only and your own subnet only.
@@ -181,9 +230,12 @@ parent's address, so it is not in the list, and the panel writes the number of h
 journal. An answer counts as sent only when the server **accepted** it: “not accepted” is shown as
 a refusal, and the question stays open.
 
-The phone works **on your own network** and makes no external connections. What it does not have
-yet — attachments, tables and panel data; the full list of limits is in
-[“What is missing”](#what-is-missing).
+The phone works **on your own network** and makes no external connections. The connection is
+**HTTPS with the panel's local certificate**: the root certificate is installed on the phone once
+(the install wizard, the "certificate" step, or by hand), and the leaf is reissued automatically;
+without a trusted certificate the browser will warn. A fallback HTTP entry on the same port
+remains — unencrypted. What it does not have yet — attachments, tables and panel data; the full
+list of limits is in [“What is missing”](#what-is-missing).
 
 ### The tray
 
@@ -191,34 +243,38 @@ The tray icon shows the state in colour: green — the server answers, red — i
 panel knows nothing about the server. A peak dot sits in the corner of the icon. Clicking the icon
 opens the window, the right button opens the menu, and the menu header carries three state lines:
 the server, the agent with its balance, and the tariff. Both the close button and “minimise” send
-the window to the tray: the server keeps running.
+the window to the tray: the server keeps running. The companion windows (copies, update, peaks)
+hide and close together with the panel — one button on the taskbar.
 
 ### Balance and peak windows
 
-Balance is read with the key of the active model and refreshed on a schedule. Peak windows are
-shown in **your local time**. The panel tells you when a peak is about to start and when the
-balance falls below your threshold, and how long is left until the tariff switches. A balloon on
-start says where the panel lives.
+Balance is read with the key of the active model and refreshed on a schedule; the low-balance
+notification threshold is configurable. Peak windows are shown in **your local time**, with a
+countdown to the switch. The panel tells you when a peak is about to start and when the balance
+falls below your threshold, and how long is left until the tariff switches. A balloon on start says
+where the panel lives.
 
 ### Prices and price history
 
-The “Cost” table is parsed from the pricing page. Separately the panel keeps a **history of
-changes**: a record appears only when prices or peak windows have **actually changed**. Each new
+The “Cost” table is parsed from the official pricing page. Separately the panel keeps a **history
+of changes**: a record appears only when prices or peak windows have **actually changed**. Each new
 record is compared with the previous one, the newest is marked “current”, a price rise is shown in
 red with an up arrow and a drop in green with a down arrow. When something changes, the balloon
 says **what exactly** changed.
 
 ### Copies and restore
 
-A copy of your DSH data is a ZIP archive. The panel lists the copies it has, and before restoring
-it lays out a plan: what exactly will come back and where, changing nothing on disk. Restoring
-takes a safety copy of the current state first, automatic copies are taken on a schedule and
-rotated, and the size of a copy is one of three modes. **Private keys** outside `~/.dsh` go into a
-copy only with a separate permission, and then the archive itself becomes the key. A **“copy to
-hand over”** is a one-off action, not a setting: the checkbox in the copies window clears itself
-after the copy, and scheduled copies are never shareable. The access-key file is not put into such
-a copy at all, so it can be given to another person. **Private keys together with a copy to hand
-over are refused** — the panel says why, in words.
+A copy of your DSH data is a ZIP archive with a manifest inside: what the copy holds and SHA-256
+sums of the data files. The panel lists the copies it has, and before restoring it lays out a plan:
+what exactly will come back and where, changing nothing on disk. Restoring takes a safety copy of
+the current state first, automatic copies are taken on a schedule and rotated (keep the last N),
+and the size of a copy is one of three modes. The engine and Node can go into the copy — then
+restoring is possible even without a network. **Private keys** outside `~/.dsh` go into a copy only
+with a separate permission, and then the archive itself becomes the key. A **“copy to hand over”**
+is a one-off action, not a setting: the checkbox in the copies window clears itself after the copy,
+and scheduled copies are never shareable. The access-key file is not put into such a copy at all,
+so it can be given to another person. **Private keys together with a copy to hand over are
+refused** — the panel says why, in words.
 
 ### Updating itself
 
@@ -238,32 +294,50 @@ from a verified set.
 
 ### Three languages
 
-Russian, English and Chinese. The language switch is in the settings.
+Russian, English and Chinese. The language switch is in the settings; on the panel the language
+applies at the next start. On the phone remote the switch is live, without a reload.
 
 ### Reporting a problem
 
 The “About” settings section has a report button. The panel assembles a technical report and
 **shows you exactly the text that will leave**. Nothing is sent on its own: the report goes out
 only when you press a button — open a new issue in your browser, copy it, or save it to a file.
-The model key, the balance and the entry link never get into the report.
+The model key, the balance and the entry link never get into the report. **There is no telemetry**:
+the panel sends no data about your work — every network request it makes is functional: balance,
+prices, releases, the engine install.
 
 ### Settings
 
-Start with Windows, theme (light, dark, or as in Windows), the port of the panel's own server, and
-the server working folder. The “Server” section carries an environment report: what the panel
-looked for, what it found, which versions of DSH, Node, npm and pnpm are installed and where
+Start with Windows (optional), theme (light, dark, or as in Windows), the port of the panel's own
+server, and the server working folder. The “Server” section carries an environment report: what the
+panel looked for, what it found, which versions of DSH, Node, npm and pnpm are installed and where
 exactly — with paths. The same section carries the table of skills: what the panel can do with
 this DSH server, each skill in words.
+
+### Why you can trust us
+
+* **Checks.** 2802 C# tests, 291 web-module tests and 478 end-to-end scenarios — all green; the
+  watchdogs are verified by mutations: a check that cannot fail is worth nothing.
+* **The release.** The release tree is checked for identity against the tag; the installer is run
+  on a clean virtual machine: install, first run, removal. The winget manifests are built from the
+  actual release numbers.
+* **Three languages.** The release notes come out in all three languages at once; the dictionaries
+  are guarded by a key-parity check.
 
 ## What is missing
 
 * **There are no attachments, tables or panel data on the phone.** A file cannot be sent from the
   phone; a picture in the agent's answer is shown by its description, a table — as text; the
-  balance, prices and the server journal are not on the phone. Its traffic goes over your network
-  **unencrypted** — the sign-in is protected by the six-digit code and the device pass — and it
-  makes no external connections.
-* **There are no system notifications and no offline work.** While the phone is in your pocket the
-  panel does not ring; without a network the list does not open.
+  balance, prices and the server journal are not on the phone. The phone works **only on your own
+  network** and makes no external connections. The gate answers over **HTTPS with the panel's
+  local certificate**: the root certificate is installed on the phone once (the install wizard,
+  the "certificate" step, or by hand), and the leaf is reissued automatically; without a trusted
+  certificate the browser will warn. A fallback HTTP entry on the same port remains — it is
+  unencrypted; in both cases the sign-in is protected by the six-digit code and the device pass.
+* **There are no system notifications, and no full offline work.** While the phone is in your
+  pocket the panel does not ring. Without a network, cached snapshots of the list, the session
+  and the queue open, along with an honest offline page; new tasks wait in a local queue on the
+  phone and are sent after the network returns and a reconciliation — with your confirmation.
 * **No engine and no Node come with the download.** The installer and the archive carry neither:
   the panel installs DSH **from npm** by a verified set, so the network is needed. The system Node
   is used when it fits; otherwise the panel downloads its own.
