@@ -70,6 +70,6 @@ ReleaseDate: 2026-12-27
 Installers:
 - Architecture: x64
   InstallerUrl: https://github.com/Danerus23/dsh-panel/releases/download/v2.6.1/dsh-panel-setup.exe
-  InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+  InstallerSha256: FBEAF7AE9066FA3078D2B6A58B2BB9B2EB86438F91373AEB7BAD8B253C68728A
 ManifestType: installer
 ManifestVersion: 1.12.0
