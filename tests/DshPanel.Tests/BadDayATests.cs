@@ -382,12 +382,15 @@ public class BadDayATests
             Directory.CreateDirectory(root);
             var paths = AppPaths.Under(root);
             var script = WriteStub(root,
-                "const http=require('node:http');"
+                // ДВИЖОК ЖИВЁТ ДО СИГНАЛА ПРОВЕРКИ, А НЕ 1,2 С (DEF-350): под нагрузкой CI
+                // таймер обвала успевал убить его раньше первого пробного ответа Start.
+                "const http=require('node:http');const fs=require('node:fs');const path=require('node:path');"
                 + "const i=process.argv.indexOf('--port');const port=parseInt(process.argv[i+1],10);"
+                + "const flag=path.join(__dirname,'bad-day-a-crash.flag');"
                 + "const s=http.createServer((q,r)=>{r.writeHead(401,{'Content-Type':'text/html'});"
                 + "r.end('<html>dsh web authentication required</html>');});"
-                + "s.listen(port,'127.0.0.1',()=>{setTimeout(()=>{"
-                + "console.error('LIVE-TAIL: 403 /auth-api/v0/users/current');process.exit(1);},1200);});");
+                + "s.listen(port,'127.0.0.1',()=>{const t=setInterval(()=>{if(fs.existsSync(flag)){clearInterval(t);"
+                + "console.error('LIVE-TAIL: 403 /auth-api/v0/users/current');process.exit(1);}},50);});");
 
             using var controller = new ServerController(
                 paths.DshHome,
@@ -399,10 +402,13 @@ public class BadDayATests
                 files: ServerStateFiles.Under(paths, _ => { }),
                 allowParallelStart: true);
 
-            var started = controller.Start(TimeSpan.FromSeconds(20));
+            var started = Started(controller);
             Assert.True(started.IsRunning, "подставной движок не ответил — проверять нечего");
 
-            var deadline = DateTime.UtcNow.AddSeconds(15);
+            // ТЕПЕРЬ ОБВАЛ — ПО СИГНАЛУ ПРОВЕРКИ: движок уже ответил, гонки старта нет.
+            File.WriteAllText(Path.Combine(root, "bad-day-a-crash.flag"), "1");
+
+            var deadline = DateTime.UtcNow.AddSeconds(20);
             var state = started;
 
             while (DateTime.UtcNow < deadline)
@@ -595,6 +601,31 @@ public class BadDayATests
     // ---- helpers ------------------------------------------------------------------------
     /// <summary>Начало строки словаря без подстановки — тест не зависит от подставленного числа.</summary>
     private static string Head(string key) => Loc.T(key).Split("{0}")[0].Trim();
+
+    /// <summary>
+    /// ДОЖДАТЬСЯ ОТВЕТИВШЕГО ПОДСТАВНОГО ДВИЖКА (DEF-350, образец DEF-339 Started wait).
+    /// Мгновенный <c>Start().IsRunning</c> под параллельной нагрузкой CI ловил гонку старта; теперь
+    /// ждём наблюдаемое «работает» до 30 с, повторяя ТОЛЬКО незапуск (уже поднятый процесс второй
+    /// сервер не плодит: <c>StartCore</c> возвращает <c>Refresh</c>, если процесс жив).
+    /// Утверждения проверки не ослаблены: без работающего движка проверять нечего.
+    /// </summary>
+    private static ServerState Started(ServerController controller)
+    {
+        var until = DateTime.UtcNow.AddSeconds(30);
+
+        while (true)
+        {
+            var left = until - DateTime.UtcNow;
+            if (left <= TimeSpan.Zero) return controller.Refresh();
+
+            var started = controller.Start(left < TimeSpan.FromSeconds(10) ? left : TimeSpan.FromSeconds(10));
+            if (started.IsRunning) return started;
+            if (DateTime.UtcNow >= until) return started;
+
+            System.Threading.Thread.Sleep(50);
+        }
+    }
+
 
     private static string WriteStub(string root, string body)
     {

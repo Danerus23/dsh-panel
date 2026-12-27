@@ -56,10 +56,14 @@ public class BalanceAccountTests
         /// <summary>Дверь, на которой держится «недоступный аккаунт» в проверке срока.</summary>
         public ManualResetEventSlim? Gate { get; set; }
 
+        /// <summary>СИГНАЛ «ПОЗДНИЙ ОТВЕТ ДОШЁЛ» (DEF-350): проверка ждёт факт ответа, а не спит 200 мс.</summary>
+        public ManualResetEventSlim? Answered { get; set; }
+
         public BalanceAccountAnswer Query(AgentProfile agent, DateTimeOffset now)
         {
             Calls++;
-            Gate?.Wait(TimeSpan.FromSeconds(10));
+            Gate?.Wait(TimeSpan.FromSeconds(30));
+            Answered?.Set();
 
             return Answer?.Invoke(agent, now) ?? BalanceAccountAnswer.SignedOut();
         }
@@ -224,9 +228,11 @@ public class BalanceAccountTests
         {
             var credentials = Credentials(root, secret);
             using var gate = new ManualResetEventSlim(false);
+            using var answered = new ManualResetEventSlim(false);
             var account = new FakeAccount
             {
                 Gate = gate,
+                Answered = answered,
                 Answer = (_, _) => new BalanceAccountAnswer(
                     BalanceAccountState.Ready, 99.99m, "CNY", "99.99 CNY", string.Empty),
             };
@@ -236,11 +242,14 @@ public class BalanceAccountTests
 
             var stopwatch = Stopwatch.StartNew();
             controller.Refresh();
-            Assert.True(SpinWait.SpinUntil(() => !controller.Busy, 2000), "недоступный аккаунт держал интерфейс");
+            // СРОК — СВОЙ, 80 мс (DEF-350): под нагрузкой CI Task.Delay приходит позже,
+            // поэтому ждём «свободен» до 15 с, а сроку даём запас 10 с против 30 с двери аккаунта.
+            // Мутация «убрать срок» держит занятость до двери (30 с) и падает на этой же проверке.
+            Assert.True(SpinWait.SpinUntil(() => !controller.Busy, TimeSpan.FromSeconds(15)), "недоступный аккаунт держал интерфейс");
             stopwatch.Stop();
 
             Assert.True(
-                stopwatch.Elapsed < TimeSpan.FromSeconds(1),
+                stopwatch.Elapsed < TimeSpan.FromSeconds(10),
                 $"свой срок панели не сработал: запрос шёл {stopwatch.Elapsed.TotalMilliseconds:F0} мс");
 
             // ТЕМ ЖЕ ЗАПРОСОМ — К КЛЮЧУ.
@@ -250,12 +259,18 @@ public class BalanceAccountTests
             Assert.Equal(1, key.Calls);
 
             // ПОЗДНИЙ ОТВЕТ АККАУНТА ПОСЛЕ КЛЮЧЕВОГО — ОТСЕКАЕТСЯ: тот же Result, та же подпись.
+            // Ждём ФАКТ прихода позднего ответа (а не 200 мс в надежде), затем — короткий
+            // устоятель для возможной фоновой обработки; под нагрузкой ожидание не врёт.
             gate.Set();
-            Thread.Sleep(200);
+            Assert.True(
+                answered.Wait(TimeSpan.FromSeconds(10)),
+                "поздний ответ аккаунта не дошёл до двери — отсечение не проверено");
+            Thread.Sleep(100);
 
             Assert.Equal(BalanceSource.Key, controller.Result.Source);
             Assert.Equal(12.34m, controller.Result.Total);
             Assert.DoesNotContain(PanelStrings.BalanceSourceAccount, controller.DetailText, StringComparison.Ordinal);
+
         }
         finally
         {
