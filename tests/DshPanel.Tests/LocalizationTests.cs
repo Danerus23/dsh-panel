@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using DshPanel.Localization;
 using DshPanel.Settings;
 using DshPanel.Server;
@@ -382,6 +383,43 @@ public class LocalizationTests
         }
     }
 
+    /// <summary>
+    /// СЛОВА ВЕБ-ПУЛЬТА — НЕ «ЛИШНИЕ» (t21, DEF-344): <c>LanguageSelfTest.Run</c> обязан вычитать
+    /// webOnly (<c>PhoneWeb.Keys</c> без члена PanelStrings) из withoutMember и отдельно требовать
+    /// непустую запись ×3 (ru/en/zh); иначе <c>--lang-selftest</c> зелёным не бывает.
+    ///
+    /// Мутация «убрать вычитание webOnly» роняет этот тест: Run возвращает 1 и называет 97 веб-слов
+    /// лишними записями.
+    /// </summary>
+    [Fact]
+    public void Языковой_самотест_исключает_слова_веб_пульта_из_лишних_записей()
+    {
+        var members = Members();
+        var webOnly = PhoneWeb.Keys
+            .Where(key => !members.Contains(key))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        Assert.NotEmpty(webOnly);
+
+        var output = new StringWriter();
+        var console = Console.Out;
+        int code;
+        Console.SetOut(output);
+        try { code = LanguageSelfTest.Run(); }
+        finally { Console.SetOut(console); }
+
+        var text = output.ToString();
+        Assert.True(code == 0, "языковой самотест не зелёный: " + text);
+        Assert.Contains(
+            $"слов веб-пульта (PhoneWeb.Keys, не в PanelStrings): {webOnly.Count}",
+            text,
+            StringComparison.Ordinal);
+        Assert.Contains("нет или пусто в словарях: 0", text, StringComparison.Ordinal);
+        Assert.Contains("записей словаря без члена PanelStrings: 0", text, StringComparison.Ordinal);
+        Assert.Contains("ЯЗЫК УСПЕХ", text, StringComparison.Ordinal);
+    }
+
+
     [Fact]
     public void Строка_из_словаря_доходит_до_окна()
     {
@@ -574,6 +612,169 @@ public class LocalizationTests
                 Assert.Equal(russian, text);
             }
         }
+    }
+
+    // ---- волна «долги + баланс»: слова для человека (DEF-330/341/326 + подписи баланса) --------
+
+    /// <summary>Строка фикстуры стенда e2e: тот же ключ и тот же язык.</summary>
+    private static string OverlayText(string root, string language, string key)
+    {
+        using var document = JsonDocument.Parse(
+            File.ReadAllText(Path.Combine(root, "src", "web", "e2e", "fixtures", "words-overlay.json")));
+
+        return document.RootElement.GetProperty(language).GetProperty(key).GetString() ?? string.Empty;
+    }
+
+    private static string I18nText(string root) =>
+        File.ReadAllText(Path.Combine(root, "src", "web", "src", "i18n.ts"));
+
+    /// <summary>
+    /// DEF-330 (живая находка владельца 16.12.2026): под «Лимитом кэша» стояла приписка макета
+    /// «Как в Telegram…». Слова для человека не ссылаются на чужой продукт и на макет; формулировка
+    /// закреплена точным текстом на трёх языках. Стенд e2e и веб получают ТЕ ЖЕ слова.
+    ///
+    /// Мутация, которая обязана упасть здесь: «вернуть „Как в Telegram“ в примечание» — все три
+    /// случая красные (и по точному тексту, и по запретному слову).
+    /// </summary>
+    [Theory]
+    [InlineData("ru", "Кэш не больше лимита: при превышении старые сессии удаляются первыми, пока кэш не станет меньше лимита. Ручная очистка остаётся.")]
+    [InlineData("en", "The cache never grows beyond the limit: when it is exceeded, the oldest sessions are removed first until the cache is under the limit. Manual clearing stays.")]
+    [InlineData("zh", "缓存不超过上限：超出时先删除最早的会话，直到缓存低于上限。手动清除仍保留。")]
+    public void DEF330_Примечание_лимита_кэша_без_отсылок_к_чужим_продуктам_и_макету(string language, string expected)
+    {
+        var root = SourceStringsTests.FindRepositoryRoot(AppContext.BaseDirectory);
+        Assert.False(string.IsNullOrEmpty(root), "не нашёл корень репозитория");
+
+        // Слова веба живут литералами в PhoneWeb.Keys (не членами PanelStrings) — имя ключа и есть строка.
+        var text = Loc.TIn(language, "PhoneWebCacheLimitNote");
+        Assert.Equal(expected, text);
+
+        foreach (var banned in new[] { "telegram", "телеграм", "макет", "mockup" })
+        {
+            Assert.DoesNotContain(banned, text, StringComparison.OrdinalIgnoreCase);
+        }
+
+        Assert.Equal(text, OverlayText(root!, language, "PhoneWebCacheLimitNote"));
+        Assert.Contains("\"PhoneWebCacheLimitNote\"", I18nText(root!), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// DEF-341 (находка владельца 26.12.2026): в «то же» и «новее» кнопки «Обновить» на карточке
+    /// нет — и слова этих состояний её не зовут (правило F-1: подсказка про видимые кнопки).
+    /// «Новее» говорит о сервере DSH, а не о панели; понижения нет САМОСТОЯТЕЛЬНО, поэтому ручная
+    /// кнопка «Вернуться к версии…» словам не противоречит. Подсказка, зовущая кнопку, — только
+    /// там, где кнопка видна и подписана «Обновить».
+    /// </summary>
+    [Fact]
+    public void DEF341_Состояния_то_же_и_новее_не_зовут_скрытую_кнопку_а_новее_говорит_о_сервере_DSH()
+    {
+        var quote = new Dictionary<string, (string Open, string Close)>
+        {
+            ["ru"] = ("«", "»"),
+            ["en"] = ("\"", "\""),
+            ["zh"] = ("“", "”"),
+        };
+        var expectedNewer = new Dictionary<string, string>
+        {
+            ["ru"] = "Сервер DSH новее рекомендуемой: {0} против {1}. Сам он версию не понижает",
+            ["en"] = "The DSH server is newer than recommended: {0} vs {1}. It does not downgrade itself",
+            ["zh"] = "DSH 服务器比推荐版本新：{0} 对 {1}。它不会自行降级",
+        };
+        var engine = new Dictionary<string, string> { ["ru"] = "сервер DSH", ["en"] = "DSH server", ["zh"] = "DSH 服务器" };
+        var panel = new Dictionary<string, string> { ["ru"] = "панель", ["en"] = "panel", ["zh"] = "面板" };
+        var self = new Dictionary<string, string> { ["ru"] = "сам", ["en"] = "itself", ["zh"] = "自行" };
+        var rollback = new Dictionary<string, string> { ["ru"] = "Вернуться", ["en"] = "Return", ["zh"] = "返回" };
+
+        foreach (var language in Loc.Known)
+        {
+            var button = Loc.TIn(language, nameof(PanelStrings.EngineUpdateButton));
+            var call = quote[language].Open + button + quote[language].Close;
+            var same = Loc.TIn(language, nameof(PanelStrings.EngineUpdateSameLine));
+            var newer = Loc.TIn(language, nameof(PanelStrings.EngineUpdateNewerFormat));
+            var hint = Loc.TIn(language, nameof(PanelStrings.EngineUpdateMainHint));
+            var rollbackText = Loc.TIn(language, nameof(PanelStrings.EngineRollbackButtonFormat));
+
+            // В «то же» и «новее» кнопки «Обновить» нет — и слова её не зовут (F-1).
+            Assert.DoesNotContain(call, same, StringComparison.Ordinal);
+            Assert.DoesNotContain(call, newer, StringComparison.Ordinal);
+            Assert.Equal(expectedNewer[language], newer);
+
+            // Подсказка, которая зовёт кнопку, — у состояния, где кнопка видна и подписана «Обновить».
+            Assert.Contains(call, hint, StringComparison.Ordinal);
+
+            // Субъект «новее» — сервер DSH (движок), а не панель.
+            Assert.Contains(engine[language], newer, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(panel[language], newer, StringComparison.OrdinalIgnoreCase);
+
+            // Отрицание понижения — про самого себя; ручной возврат кнопкой не спорит со словами.
+            Assert.Contains(self[language], newer, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains(rollback[language], rollbackText, StringComparison.Ordinal);
+            Assert.Contains("{0}", rollbackText, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// DEF-326 (F2 аудита волны 8): «Очистить кэш» снимает и неотправленные задачи — итог очистки
+    /// обязан назвать их словами, а не молчать. Формулировка закреплена на трёх языках.
+    /// </summary>
+    [Theory]
+    [InlineData("ru", "неотправленных задач")]
+    [InlineData("en", "unsent tasks")]
+    [InlineData("zh", "未发送任务")]
+    public void DEF326_Итог_очистки_кэша_называет_неотправленные_задачи(string language, string phrase)
+    {
+        var root = SourceStringsTests.FindRepositoryRoot(AppContext.BaseDirectory);
+        Assert.False(string.IsNullOrEmpty(root), "не нашёл корень репозитория");
+
+        var text = Loc.TIn(language, "PhoneWebCacheClearedFormat");
+        Assert.Contains(phrase, text, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(text, OverlayText(root!, language, "PhoneWebCacheClearedFormat"));
+    }
+
+
+    /// <summary>
+    /// DEF-188 (слово ожидания для правки фото-пункта, 60-states §2а): после «Сохранить» лист
+    /// закрывается, а при медленном prompt человек видит пустоту. Слово ожидания заведено сейчас
+    /// (t2); в место его ставит t5. Оно есть ×3, в фикстуре стенда и в списке слов веба, и это
+    /// именно ожидание — не подпись «Сохранить» и не итог «сохранено».
+    /// </summary>
+    [Theory]
+    [InlineData("ru", "Сохранение…")]
+    [InlineData("en", "Saving…")]
+    [InlineData("zh", "正在保存…")]
+    public void DEF188_Слово_ожидания_после_Сохранить_фото_пункта_есть_в_трёх_языках_и_в_вебе(string language, string expected)
+    {
+        var root = SourceStringsTests.FindRepositoryRoot(AppContext.BaseDirectory);
+        Assert.False(string.IsNullOrEmpty(root), "не нашёл корень репозитория");
+
+        var text = Loc.TIn(language, "PhoneWebQueueSaving");
+        Assert.Equal(expected, text);
+        Assert.EndsWith("…", text, StringComparison.Ordinal);
+        Assert.NotEqual(Loc.TIn(language, "PhoneWebQueueSave"), text);
+
+        Assert.Equal(text, OverlayText(root!, language, "PhoneWebQueueSaving"));
+        Assert.Contains("\"PhoneWebQueueSaving\"", I18nText(root!), StringComparison.Ordinal);
+        Assert.Contains("PhoneWebQueueSaving", PhoneWeb.Keys, StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// Трек 2 «Баланс через аккаунт» (ROADMAP §«Баланс через аккаунт»): источник виден мелкой
+    /// подписью («по аккаунту» / «по ключу»), а когда оба источника недоступны — понятная строка
+    /// причины («войдите в аккаунт» / «ключ не найден»), а не пустая строка и не ноль.
+    /// Слова заведены t2; показывает их t16.
+    /// </summary>
+    [Theory]
+    [InlineData("ru", "по аккаунту", "по ключу", "войдите в аккаунт", "ключ не найден")]
+    [InlineData("en", "by account", "by key", "sign in to your account", "key not found")]
+    [InlineData("zh", "通过账户", "通过密钥", "请登录账户", "未找到密钥")]
+    public void Трек2_Подписи_источника_и_причины_баланса_есть_на_трёх_языках(
+        string language, string byAccount, string byKey, string signedOut, string keyNotFound)
+    {
+        Assert.Equal(byAccount, Loc.TIn(language, nameof(PanelStrings.BalanceSourceAccount)));
+        Assert.Equal(byKey, Loc.TIn(language, nameof(PanelStrings.BalanceSourceKey)));
+        Assert.Equal(signedOut, Loc.TIn(language, nameof(PanelStrings.BalanceAccountSignedOut)));
+        Assert.Equal(keyNotFound, Loc.TIn(language, nameof(PanelStrings.BalanceKeyNotFound)));
+        Assert.NotEqual(byAccount, byKey);
     }
 }
 
@@ -771,4 +972,5 @@ public class LanguageStateTests
                 StringComparison.OrdinalIgnoreCase);
         }
     }
+
 }

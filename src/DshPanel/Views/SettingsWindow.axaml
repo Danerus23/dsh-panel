@@ -742,6 +742,9 @@
               <TextBlock x:Name="AboutVersionText" FontSize="18" FontWeight="SemiBold"
                          TextWrapping="Wrap" />
 
+              <!-- Сборка — build-id волны (DEF-331): «Сборка: <sha7>-<волна>»; слово — из словаря (PhoneWebAboutBuild). -->
+              <TextBlock x:Name="AboutBuildText" Classes="hint" TextWrapping="Wrap" />
+
               <Border Classes="panelCard">
                 <StackPanel Spacing="8">
                   <TextBlock x:Name="AboutPurposeHeadingText" FontWeight="SemiBold"

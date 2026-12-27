@@ -6,6 +6,19 @@ using DshPanel.Shell;
 
 namespace DshPanel.Balance;
 
+/// <summary>ОТКУДА ВЗЯТА ЦИФРА БАЛАНСА — подпись источника видна человеку (t16).</summary>
+public enum BalanceSource
+{
+    /// <summary>Цифры нет (ещё не спрашивали / оба источника недоступны).</summary>
+    None,
+
+    /// <summary>Запасной путь — ключ модели из <c>.credentials.yaml</c> (подпись «по ключу»).</summary>
+    Key,
+
+    /// <summary>Основной путь — аккаунт через движок, <c>account/getBalance</c> («по аккаунту»).</summary>
+    Account,
+}
+
 /// <summary>
 /// Что панель узнала про баланс. Записи, а не класса: состояние показывается в окне и печатается
 /// в отчёте проверки целиком.
@@ -51,6 +64,18 @@ public sealed record BalanceResult(
     /// **Зачем отдельным полем.** В журнале раньше лежал ГОТОВЫЙ ТЕКСТ отказа, и «ключ не принят»
     /// от «сервис лежит» отличались только словами. Число даёт разбору то, что можно сравнить.
     /// </summary>
+    /// <summary>
+    /// ИСТОЧНИК ЦИФРЫ (t16): «по аккаунту» / «по ключу» — чтобы человек видел, откуда сумма.
+    /// Ставят его пути запроса (<c>BalanceController</c>), а подпись собирает показ.
+    /// </summary>
+    public BalanceSource Source { get; init; }
+
+    /// <summary>
+    /// АККАУНТ НЕ ВОШЁЛ (ответ <c>null</c> / вход не состоялся), а ключа тоже нет: тогда причина
+    /// «войдите в аккаунт», а не «ключ не найден». Ставится только вместе с <see cref="KeyMissing"/>.
+    /// </summary>
+    public bool AccountSignedOut { get; init; }
+
     public int HttpStatus { get; init; }
     /// <summary>Запрос ещё не делался (или его нельзя делать в этом прогоне).</summary>
     public static BalanceResult NotRequested(string agentId) =>
@@ -145,23 +170,21 @@ public sealed class HttpBalanceClient : IBalanceClient
 
         var summaries = new List<string>();
         var details = new List<string>();
-        decimal? total = null;
-        var currency = string.Empty;
+        var parsedAmounts = new List<(string Currency, decimal Amount)>();
 
         foreach (var info in infos.EnumerateArray())
         {
             var infoCurrency = Text(info, "currency", "?");
-            var amount = Text(info, "total_balance", "?");
-            summaries.Add($"{amount} {infoCurrency}");
+            var rawAmount = Text(info, "total_balance", "?");
 
-            // Числовое значение нужно для предупреждения о низком балансе: строка «12.34» годится
-            // для показа, но сравнивать с порогом её нельзя.
-            if (total is null
-                && decimal.TryParse(amount, NumberStyles.Any, CultureInfo.InvariantCulture, out var parsed))
-            {
-                total = parsed;
-                currency = infoCurrency;
-            }
+            // DEF-349: НА ЭКРАНЕ — ДВА ЗНАКА после запятой текущей культурой («1,42»); полная
+            // точность остаётся в Total для порога (округление — только отображение).
+            var parsed = decimal.TryParse(
+                rawAmount, NumberStyles.Any, CultureInfo.InvariantCulture, out var amount);
+            var shownAmount = parsed ? amount.ToString("0.00", CultureInfo.CurrentCulture) : rawAmount;
+            summaries.Add($"{shownAmount} {infoCurrency}");
+
+            if (parsed) parsedAmounts.Add((infoCurrency, amount));
 
             var parts = new List<string>();
             if (info.TryGetProperty("topped_up_balance", out _))
@@ -197,6 +220,16 @@ public sealed class HttpBalanceClient : IBalanceClient
             return new BalanceResult(true, available, null, string.Empty, PanelStrings.BalanceNoData,
                 string.Empty, string.Empty, now, agentId);
         }
+
+        // ОСНОВНАЯ ВАЛЮТА ДЛЯ ПОРОГА (решение владельца 27.12, вариант А): USD при наличии,
+        // иначе первая валюта баланса. Total — полная точность этой валюты; Summary — все валюты.
+        var primary = parsedAmounts.FirstOrDefault(
+            entry => string.Equals(entry.Currency, "USD", StringComparison.Ordinal));
+        if (primary.Currency is null && parsedAmounts.Count > 0) primary = parsedAmounts[0];
+
+        decimal? total = parsedAmounts.Count > 0 ? primary.Amount : null;
+        var currency = parsedAmounts.Count > 0 ? primary.Currency ?? string.Empty : string.Empty;
+
 
         return new BalanceResult(
             Ok: true,

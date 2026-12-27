@@ -72,7 +72,7 @@ public class MainWindowTilesTests
 
         public string StatusText => string.Empty;
 
-        public string DetailText => string.Empty;
+        public string DetailText { get; set; } = string.Empty;
 
         public string PeakText => PanelStrings.PeakOffPeak;
 
@@ -421,6 +421,223 @@ public class MainWindowTilesTests
             window.Close();
         }
     }
+
+    // ---- DEF-347: мультивалютная сумма не налезает на дверь обновления --------------------
+
+    private static Rect RectInWindow(Control control, Window window)
+    {
+        var origin = control.TranslatePoint(default, window) ?? default;
+        return new Rect(origin, control.Bounds.Size);
+    }
+
+    private static void AssertNoDoorOverlap(Window window, params Control[] rows)
+    {
+        var door = window.FindControl<Button>("RefreshBalanceButton")!;
+        var doorRect = RectInWindow(door, window);
+
+        foreach (var row in rows)
+        {
+            Assert.True(row.IsEffectivelyVisible, $"{row.Name} не виден");
+            var rect = RectInWindow(row, window);
+
+            Assert.True(rect.Width > 0 && rect.Height > 0, $"{row.Name} пуст");
+            Assert.False(
+                rect.Intersects(doorRect),
+                $"{row.Name} пересекает дверь обновления: {rect} vs {doorRect}");
+        }
+    }
+
+    /// <summary>Строка целиком лежит в поле плитки — значит, содержимое не обрезано.</summary>
+    private static void AssertInsideTile(Window window, Border tile, params Control[] rows)
+    {
+        var rect = RectInWindow(tile, window);
+        var thickness = tile.BorderThickness;
+        var padding = tile.Padding;
+        var inner = new Rect(
+            rect.X + thickness.Left + padding.Left,
+            rect.Y + thickness.Top + padding.Top,
+            rect.Width - thickness.Left - thickness.Right - padding.Left - padding.Right,
+            rect.Height - thickness.Top - thickness.Bottom - padding.Top - padding.Bottom);
+
+        foreach (var row in rows)
+        {
+            var r = RectInWindow(row, window);
+
+            Assert.True(
+                r.Left >= inner.Left - 0.5 && r.Right <= inner.Right + 0.5
+                && r.Top >= inner.Top - 0.5 && r.Bottom <= inner.Bottom + 0.5,
+                $"{row.Name} вне плитки (обрезка): {r} vs {inner}");
+        }
+    }
+
+    /// <summary>
+    /// DEF-347: ПРИ МУЛЬТИВАЛЮТНОЙ СУММЕ НИ ОДНА НИЖНЯЯ СТРОКА НЕ ЗАХОДИТ ПОД ДВЕРЬ.
+    ///
+    /// Сумма «1.42 USD + 95.75 CNY» переносится, строки опускаются в полосу двери 26×26;
+    /// резерв справа у порога/подписи/«обновлено» и растущая плитка держат их врозь.
+    /// Мутации «зафиксировать высоту плитки» и «убрать резерв под дверь» роняют этот тест.
+    /// </summary>
+    [AvaloniaFact]
+    public void Мультивалютная_сумма_плитка_не_налезает_на_дверь_обновления()
+    {
+        var balance = new StubBalance
+        {
+            WarnEnabled = true,
+            WarnThreshold = 1m,
+            DetailText = PanelStrings.BalanceSourceAccount + " · " + string.Format(
+                CultureInfo.CurrentCulture, PanelStrings.BalanceCheckedFormat, "14:56"),
+            Result = new BalanceResult(
+                Ok: true,
+                Available: true,
+                Total: 1.42187599m,
+                Currency: "USD",
+                Summary: "1.42187599 USD + 95.751576 CNY",
+                Detail: string.Empty,
+                Error: string.Empty,
+                CheckedAt: new DateTimeOffset(2026, 12, 27, 14, 56, 0, TimeSpan.FromHours(3)),
+                AgentId: AgentCatalog.DefaultId),
+        };
+
+        var window = Stand(new PanelTestStand.StubServer(ServerState.Stopped(0)), balance);
+
+        try
+        {
+            var tile = window.FindControl<Border>("BalanceTile")!;
+
+            Assert.Equal("1.42187599 USD + 95.751576 CNY", window.BalanceStatusText.Text);
+            Assert.Equal(BalanceRows.ThresholdText(1m, "USD"), window.BalanceThresholdValueText.Text);
+
+            // ПОДПИСЬ ИСТОЧНИКА ВИДНА отдельной строкой, дата — отдельной тихой строкой и один раз.
+            Assert.True(window.BalanceDetailText.IsVisible, "подпись источника скрыта");
+            Assert.Equal(PanelStrings.BalanceSourceAccount, window.BalanceDetailText.Text);
+            Assert.True(window.BalanceCheckedText.IsVisible);
+            Assert.Equal(
+                string.Format(CultureInfo.CurrentCulture, PanelStrings.BalanceCheckedFormat, "14:56"),
+                window.BalanceCheckedText.Text);
+
+            AssertNoDoorOverlap(window, window.BalanceThresholdValueText, window.BalanceCheckedText, window.BalanceDetailText);
+            AssertInsideTile(
+                window,
+                tile,
+                window.BalanceStatusText,
+                window.BalanceThresholdValueText,
+                window.BalanceCheckedText,
+                window.BalanceDetailText);
+
+            // ПЛИТКА ВЫРОСЛА ПО СОДЕРЖИМОМУ, а не обрезала строки на MinHeight 150.
+            Assert.True(tile.Bounds.Height > 150, $"плитка не выросла: {tile.Bounds.Height:0.#}");
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    /// <summary>
+    /// DEF-347: ОДНОВАЛЮТНЫЙ БАЛАНС — ПРЕЖНЯЯ ГЕОМЕТРИЯ: та же MinHeight 150, те же строки,
+    /// дверь 26×26 в углу; подпись источника видна и не пересекает дверь.
+    /// </summary>
+    [AvaloniaFact]
+    public void Одновалютный_баланс_плитка_без_регресса_по_высоте()
+    {
+        var balance = new StubBalance
+        {
+            WarnEnabled = true,
+            WarnThreshold = 1m,
+            DetailText = PanelStrings.BalanceSourceKey + " · " + string.Format(
+                CultureInfo.CurrentCulture, PanelStrings.BalanceCheckedFormat, "12:40"),
+            Result = new BalanceResult(
+                Ok: true,
+                Available: true,
+                Total: 12.34m,
+                Currency: "USD",
+                Summary: "12.34 USD",
+                Detail: string.Empty,
+                Error: string.Empty,
+                CheckedAt: new DateTimeOffset(2026, 12, 27, 12, 40, 0, TimeSpan.FromHours(3)),
+                AgentId: AgentCatalog.DefaultId),
+        };
+
+        var window = Stand(new PanelTestStand.StubServer(ServerState.Stopped(0)), balance);
+
+        try
+        {
+            var tile = window.FindControl<Border>("BalanceTile")!;
+            var door = window.FindControl<Button>("RefreshBalanceButton")!;
+
+            Assert.Equal(150d, tile.Bounds.Height, 1);
+            Assert.Equal(26d, door.Bounds.Width, 1);
+            Assert.Equal(26d, door.Bounds.Height, 1);
+            Assert.Equal("12.34 USD", window.BalanceStatusText.Text);
+            Assert.Equal(PanelStrings.BalanceSourceKey, window.BalanceDetailText.Text);
+            Assert.True(window.BalanceDetailText.IsVisible, "подпись источника скрыта");
+
+            AssertNoDoorOverlap(window, window.BalanceThresholdValueText, window.BalanceCheckedText, window.BalanceDetailText);
+            AssertInsideTile(
+                window,
+                tile,
+                window.BalanceStatusText,
+                window.BalanceThresholdValueText,
+                window.BalanceCheckedText,
+                window.BalanceDetailText);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+
+    /// <summary>
+    /// DEF-348: ПОДПИСЬ ИСТОЧНИКА ВИДНА НА ЗАГРУЖЕННОМ БАЛАНСЕ ВМЕСТЕ С «обновлено».
+    ///
+    /// Прежде BalanceDetailText подавлялся правилом «дата один раз» (`&& !BalanceCheckedText.IsVisible`),
+    /// и на загруженном балансе «по ключу»/«по аккаунту» не показывалось вовсе. Теперь это отдельная
+    /// видимая строка, а дата — в своей тихой строке и один раз. Мутация «вернуть подавление» красна.
+    /// </summary>
+    [AvaloniaFact]
+    public void Подпись_источника_видна_при_загруженном_балансе_с_обновлено()
+    {
+        var balance = new StubBalance
+        {
+            DetailText = PanelStrings.BalanceSourceKey + " · " + string.Format(
+                CultureInfo.CurrentCulture, PanelStrings.BalanceCheckedFormat, "12:40"),
+            Result = new BalanceResult(
+                Ok: true,
+                Available: true,
+                Total: 12.34m,
+                Currency: "USD",
+                Summary: "12.34 USD",
+                Detail: string.Empty,
+                Error: string.Empty,
+                CheckedAt: new DateTimeOffset(2026, 12, 27, 12, 40, 0, TimeSpan.FromHours(3)),
+                AgentId: AgentCatalog.DefaultId),
+        };
+
+        var window = Stand(new PanelTestStand.StubServer(ServerState.Stopped(0)), balance);
+
+        try
+        {
+            Assert.True(window.BalanceDetailText.IsVisible, "подпись источника подавлена датой");
+            Assert.Equal(PanelStrings.BalanceSourceKey, window.BalanceDetailText.Text);
+            Assert.True(window.BalanceCheckedText.IsVisible);
+            Assert.Equal(
+                string.Format(CultureInfo.CurrentCulture, PanelStrings.BalanceCheckedFormat, "12:40"),
+                window.BalanceCheckedText.Text);
+            Assert.DoesNotContain("обновлено", window.BalanceDetailText.Text ?? string.Empty, StringComparison.Ordinal);
+
+            AssertNoDoorOverlap(
+                window,
+                window.BalanceThresholdValueText,
+                window.BalanceCheckedText,
+                window.BalanceDetailText);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
 
     /// <summary>
     /// ПЛИТКА «ЖУРНАЛ» — ДВЕ СТРОКИ КЛЮЧ-ЗНАЧЕНИЕ, А ОБЩИЙ ВЕС — В ПОДСКАЗКЕ ПЛИТКИ (макет, t28):

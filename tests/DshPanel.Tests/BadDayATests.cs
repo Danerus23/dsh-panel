@@ -144,6 +144,38 @@ public class BadDayATests
         }
     }
 
+    /// <summary>
+    /// F7 (DEF-213): `--server-selftest` пишет собственный журнал панели `panel.log` под корнем
+    /// прогона. Прежде улика «панель написала в журнал» на артефакте была только у
+    /// `--isolation-selftest`. Здесь — та же дверь и та же маска, что у панели; настоящий сервер
+    /// не поднимается (подставная дверь движка), достаточен честный код 2 и начало журнала.
+    /// </summary>
+    [Fact]
+    public void Самотест_сервера_пишет_panel_log_под_корнем_прогона()
+    {
+        var root = TempRoots.For("bad-day-a-selftest-log");
+
+        try
+        {
+            Directory.CreateDirectory(root);
+            var context = RunContext.Create(RunRequest.Parse(new[] { "--run-root", root }, _ => null));
+
+            var code = ServerSelfTest.Run(TimeSpan.FromSeconds(1), context, () => null);
+
+            Assert.Equal(2, code); // движка нет — «неприменимо», а не «панель сломана»
+
+            var log = context.Paths.LogFile;
+            var rootWithSeparator = Path.TrimEndingDirectorySeparator(root) + Path.DirectorySeparatorChar;
+            Assert.StartsWith(rootWithSeparator, Path.GetFullPath(log), StringComparison.OrdinalIgnoreCase);
+            Assert.True(File.Exists(log), "panel.log под корнем прогона не создан");
+            Assert.Contains("самотест сервера", File.ReadAllText(log), StringComparison.Ordinal);
+        }
+        finally
+        {
+            TempRoots.Remove(root);
+        }
+    }
+
     // ---- A-9/S01: повреждённый сервер назван числом и первым пакетом --------------------
 
     [Fact]

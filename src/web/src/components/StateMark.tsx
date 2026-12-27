@@ -29,31 +29,36 @@ const ICONS = {
 /** Кружок работы: кольцо с просветом — ровно как в макете вида S6 (16.11.2026). */
 function Ring({ spin }: { spin: boolean }) {
   return (
-    <svg
-      className={spin ? "dp-ring dp-ring-spin" : "dp-ring"}
-      viewBox="0 0 24 24"
-      width="1em"
-      height="1em"
-      aria-hidden="true"
-      focusable="false"
-    >
-      <circle
-        cx="12"
-        cy="12"
-        r="9"
-        fill="none"
-        stroke="currentColor"
-        strokeOpacity="0.28"
-        strokeWidth="3"
-      />
-      <path
-        d="M21 12a9 9 0 0 0-9-9"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="3"
-        strokeLinecap="round"
-      />
-    </svg>
+    // Коробка обрезает поворот svg (DEF-280/d16: повёрнутый svg расширял scrollWidth меты на 1–2 px).
+    // Кольцо целиком в коробке 1em (r=9 из 24 — внешний радиус 7 px < 8); классы `.dp-ring` и
+    // `.dp-ring-spin` остаются НА САМОМ svg (их требуют s6-groups / w4-live / def315).
+    <span className="dp-ring-box">
+      <svg
+        className={spin ? "dp-ring dp-ring-spin" : "dp-ring"}
+        viewBox="0 0 24 24"
+        width="1em"
+        height="1em"
+        aria-hidden="true"
+        focusable="false"
+      >
+        <circle
+          cx="12"
+          cy="12"
+          r="9"
+          fill="none"
+          stroke="currentColor"
+          strokeOpacity="0.28"
+          strokeWidth="3"
+        />
+        <path
+          d="M21 12a9 9 0 0 0-9-9"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="3"
+          strokeLinecap="round"
+        />
+      </svg>
+    </span>
   );
 }
 

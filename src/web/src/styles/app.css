@@ -88,7 +88,10 @@ body {
    нижняя волосяная граница отделяет шапку от содержимого. Слева — кнопка-иконка 44×44. */
 .dp-head-session {
   position: sticky;
-  top: 0;
+  /* DEF-324: при открытой клавиатуре браузер панорамирует ВИДИМУЮ область вниз (`offsetTop`),
+     а layout-вьюпорт остаётся. `top: 0` держал шапку у layout-верха — выше видимого; теперь шапка
+     у верха ВИДИМОЙ области: `--dp-vv-top` пишет `useKeyboardInset` (offsetTop, px; 0 без панорамы). */
+  top: var(--dp-vv-top, 0px);
   z-index: 4;
   margin-inline: -16px;
   padding: 8px 16px;
@@ -2104,6 +2107,17 @@ h2.dp-composer-label {
   font-size: 16px;
   line-height: 1;
 }
+/* Коробка кружка работы: обёртка ОБРЕЗАЕТ поворот своего svg. Без неё повёрнутый svg расширяет
+   scrollWidth меты на 1–2 px (угол анимации — то 17, то 18), и замер `d16-adaptive` «мета строки не
+   обрезана по горизонтали» мигает на 390. Кольцо целиком в коробке (r=9 из 24 при 16 px — внешний
+   радиус 7 px < 8), обрезка его НЕ режет; сам svg остаётся с классом `.dp-ring-spin`. */
+.dp-ring-box {
+  display: inline-flex;
+  flex: none;
+  inline-size: 1em;
+  block-size: 1em;
+  overflow: clip;
+}
 .dp-state-good {
   color: var(--dp-good);
 }
@@ -2978,7 +2992,10 @@ main.dp-enter {
 .dp-page-chats .dp-head,
 .dp-page-session .dp-head {
   position: sticky;
-  top: 0;
+  /* DEF-324: та же привязка к верху ВИДИМОЙ области, что у `.dp-head-session` выше; это правило
+     позже и специфичнее (`<страница> .dp-head`), поэтому `top` повторён здесь. Без клавиатуры
+     `--dp-vv-top` = 0px — прежний вид (ListScreen хук не монтирует, переменной нет — запасной 0). */
+  top: var(--dp-vv-top, 0px);
   z-index: 6;
   display: flex;
   align-items: center;

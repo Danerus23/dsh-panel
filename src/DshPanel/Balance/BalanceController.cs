@@ -179,6 +179,12 @@ public sealed class BalanceController : IBalanceControl, IDisposable
     public static readonly TimeSpan TickInterval = TimeSpan.FromSeconds(30);
 
     private readonly IBalanceClient _client;
+
+    /// <summary>ОСНОВНОЙ ПУТЬ (t16): аккаунт через движок. Запасной — <see cref="_client"/> (ключ).</summary>
+    private readonly IBalanceAccount _account;
+
+    /// <summary>Свой срок панели на вопрос к аккаунту: 12 с (10–15 с), короче 30 с движка.</summary>
+    private readonly TimeSpan _accountTimeout;
     private readonly string _credentialsPath;
     private readonly Func<PanelSettings> _settings;
     private readonly Func<DateTimeOffset> _clock;
@@ -199,6 +205,13 @@ public sealed class BalanceController : IBalanceControl, IDisposable
     private int _generation;
 
     /// <summary>
+    /// Номер попытки запроса. Сторож (DEF-246) снимает занятость по сроку, не дожидаясь ответа;
+    /// продолжение прежней попытки поэтому не имеет права ни показать ответ, ни снять занятость
+    /// новой попытки — оба конца сверяют свой номер. Как у смены агента, но про срок, а не про агента.
+    /// </summary>
+    private int _refreshAttempt;
+
+    /// <summary>
     /// Смена агента случилась, пока запрос был в пути. Тогда нового агента надо спросить СРАЗУ,
     /// как панель освободится: сам по себе <see cref="Refresh()"/> во время запроса — молчаливый
     /// пропуск (<c>Busy</c>), и человек до такта часов остался бы без баланса нового агента.
@@ -207,6 +220,12 @@ public sealed class BalanceController : IBalanceControl, IDisposable
 
     /// <summary>Отказ гейта по умениям словами (пусто — умения на месте). См. <c>Server\SkillGate.cs</c>.</summary>
     private readonly Func<string> _skillsBlock;
+
+    /// <summary>Срок операции «запрос баланса» (DEF-246, аудит §7.5): 25 с — таймаут клиента 20 с + запас.</summary>
+    private readonly TimeSpan _operationLimit;
+
+    /// <summary>После этого «идёт долго» (wd.slow) — без снятия, окно честно говорит «идёт».</summary>
+    private readonly TimeSpan _slowAfter;
 
     public BalanceController(
         IBalanceClient client,
@@ -218,7 +237,12 @@ public sealed class BalanceController : IBalanceControl, IDisposable
         Action<string> log,
         Action<NoticeKind, string, string> notify,
         bool isolatedRun = false,
-        Func<string>? skillsBlock = null)
+        Func<string>? skillsBlock = null,
+        TimeSpan? operationLimit = null,
+        TimeSpan? slowAfter = null,
+        Func<string>? entryLink = null,
+        IBalanceAccount? account = null,
+        TimeSpan? accountTimeout = null)
     {
         _client = client ?? throw new ArgumentNullException(nameof(client));
         _credentialsPath = credentialsPath ?? string.Empty;
@@ -228,7 +252,10 @@ public sealed class BalanceController : IBalanceControl, IDisposable
         _log = log ?? throw new ArgumentNullException(nameof(log));
         _notify = notify ?? throw new ArgumentNullException(nameof(notify));
         _skillsBlock = skillsBlock ?? (() => string.Empty);
-
+        _operationLimit = operationLimit ?? TimeSpan.FromSeconds(25);
+        _slowAfter = slowAfter ?? TimeSpan.FromSeconds(10);
+        _accountTimeout = accountTimeout ?? BalanceAccountWire.DefaultTimeout;
+        _account = account ?? new HttpAccountBalanceClient(entryLink ?? DefaultEntryLink, _accountTimeout);
         Allowed = allowed;
         IsolatedRun = isolatedRun;
         Result = BalanceResult.NotRequested(Agent.Id);
@@ -275,6 +302,11 @@ public sealed class BalanceController : IBalanceControl, IDisposable
             {
                 if (Result.Rejected) return PanelStrings.BalanceKeyRejected;
 
+                // ОБА НЕДОСТУПНЫ — ПРИЧИНА СЛОВАМИ (t16): «войдите в аккаунт» / «ключ не найден».
+                if (Result.KeyMissing)
+                    return Result.AccountSignedOut ? PanelStrings.BalanceAccountSignedOut : PanelStrings.BalanceKeyNotFound;
+                if (Result.AccountSignedOut) return PanelStrings.BalanceAccountSignedOut;
+
                 return Result.Error.Length > 0 ? PanelStrings.BalanceFailed : PanelStrings.BalanceNotRequested;
             }
 
@@ -301,20 +333,42 @@ public sealed class BalanceController : IBalanceControl, IDisposable
 
             if (!Result.Ok)
             {
-                return Result.Error.Length > 0
+                // Оба источника недоступны — причина уже сказана крупной строкой, второй раз — нет.
+                if (Result.KeyMissing || Result.AccountSignedOut) return string.Empty;
+
+                var failure = Result.Error.Length > 0
                     ? string.Format(CultureInfo.CurrentCulture, PanelStrings.BalanceFailedFormat, Result.Error)
                     : PanelStrings.BalanceNotRequested;
+
+                return AppendSource(failure);
             }
 
-            var checkedAt = Result.CheckedAt == default
-                ? string.Empty
-                : " · " + string.Format(
-                    CultureInfo.CurrentCulture, PanelStrings.BalanceCheckedFormat, Result.CheckedAt.ToString("HH:mm"));
+            var parts = new List<string>();
+            if (Result.Detail.Length > 0) parts.Add(Result.Detail);
 
-            return Result.Detail.Length > 0 ? Result.Detail + checkedAt : checkedAt.TrimStart(' ', '·');
+            var source = SourceLabel();
+            if (source.Length > 0) parts.Add(source);
+
+            if (Result.CheckedAt != default)
+                parts.Add(string.Format(
+                    CultureInfo.CurrentCulture, PanelStrings.BalanceCheckedFormat, Result.CheckedAt.ToString("HH:mm")));
+
+            return string.Join(" · ", parts);
         }
     }
+    private string AppendSource(string text)
+    {
+        var label = SourceLabel();
+        return label.Length == 0 ? text : text + " · " + label;
+    }
 
+    /// <summary>Подпись источника цифры: «по аккаунту» / «по ключу» (t16). Пусто — источника нет.</summary>
+    private string SourceLabel() => Result.Source switch
+    {
+        BalanceSource.Account => PanelStrings.BalanceSourceAccount,
+        BalanceSource.Key => PanelStrings.BalanceSourceKey,
+        _ => string.Empty,
+    };
     public string PeakText => PeakTable.NowText(Peak);
 
     public string NextText => PeakTable.NextText(Peak);
@@ -480,6 +534,94 @@ public sealed class BalanceController : IBalanceControl, IDisposable
     }
 
     /// <summary>
+    /// СПРОСИТЬ АККАУНТ, НЕ ДЕРЖА ИНТЕРФЕЙС: ждём не дольше <paramref name="timeout"/> (12 с
+    /// по умолчанию — короче 30 с движка). Готовый ответ — показываем; `null`/`failed`/таймаут —
+    /// идём к ключу ТЕМ ЖЕ запросом. Ответ, пришедший после срока, уже никто не читает — та же
+    /// защита от позднего ответа, что у поколения агента.
+    /// </summary>
+    private static BalanceResult? AskAccount(
+        AgentProfile agent,
+        DateTimeOffset now,
+        IBalanceAccount account,
+        TimeSpan timeout,
+        out bool signedOut)
+    {
+        signedOut = false;
+
+        Task<BalanceAccountAnswer> probe;
+        try
+        {
+            probe = Task.Run(() => account.Query(agent, now));
+        }
+        catch
+        {
+            return null;
+        }
+
+        using var cancel = new CancellationTokenSource();
+        var wait = Task.Delay(timeout, cancel.Token);
+        var finished = Task.WhenAny(probe, wait).GetAwaiter().GetResult();
+        cancel.Cancel();
+
+        if (!ReferenceEquals(finished, probe) || !probe.IsCompletedSuccessfully) return null;
+
+        var answer = probe.Result;
+        if (answer.Ready) return answer.ToResult(agent.Id, now);
+
+        signedOut = answer.State == BalanceAccountState.SignedOut;
+        return null;
+    }
+
+    /// <summary>
+    /// ССЫЛКА ВХОДА ДЛЯ АККАУНТА, если её не дали явно: своя запись панели под корнем прогона
+    /// (<c>state\entry-link.txt</c>); в обычном запуске человека — ещё и запись прежней панели 1.x
+    /// (тем же правом, каким её читает <c>ServerController</c>). В изолированном прогоне чужой
+    /// файл не читается никогда. Ссылка — секрет: остаётся в памяти, наружу не выходит.
+    /// </summary>
+    private static string DefaultEntryLink()
+    {
+        try
+        {
+            var context = RunContext.Current;
+            var own = ReadLink(context.Paths.EntryLinkFile);
+            if (own.Length > 0) return own;
+
+            return RunRights.MachineData(context, humanLaunch: true)
+                ? ReadLink(AppPaths.V1.EntryLinkFile)
+                : string.Empty;
+        }
+        catch (Exception)
+        {
+            // Контекста прогона нет (проверка без панели) или файл не прочитался:
+            // ссылки нет — и это честный отказ, а не повод читать чужое.
+            return string.Empty;
+        }
+    }
+
+    private static string ReadLink(string path)
+    {
+        try
+        {
+            return File.Exists(path) ? File.ReadAllText(path).Trim() : string.Empty;
+        }
+        catch (Exception)
+        {
+            return string.Empty;
+        }
+    }
+
+    private static string SourceToken(BalanceSource source) => source switch
+    {
+        BalanceSource.Account => "account",
+        BalanceSource.Key => "credentials",
+        _ => "none",
+    };
+
+    private static string KeyToken(BalanceResult result) => result.Source == BalanceSource.Key
+        ? (result.KeyMissing ? "missing" : "found")
+        : "not-read";
+
+    /// <summary>
     /// Спросить баланс. Момент приходит СНАРУЖИ одним значением — и для запроса, и для отметки
     /// «когда спрашивали». Двух источников «сейчас» здесь быть не должно: с ними расписание
     /// обновления начинает зависеть от того, кто кого обогнал (на этом и поймала проверка).
@@ -505,6 +647,7 @@ public sealed class BalanceController : IBalanceControl, IDisposable
 
         var agent = Agent;
         var generation = _generation;
+        var attempt = ++_refreshAttempt;
         Busy = true;
         Changed?.Invoke();
 
@@ -514,82 +657,120 @@ public sealed class BalanceController : IBalanceControl, IDisposable
 
         var credentialsPath = _credentialsPath;
         var client = _client;
+        var account = _account;
+        var accountTimeout = _accountTimeout;
+
+        // СТОРОЖ ОПЕРАЦИИ (DEF-246, аудит §7.5): 25 с — срок, 10 с — «идёт долго». Срок истёк —
+        // занятость снимается (окно оживает), операция остаётся в фоне; её поздний ответ не
+        // показывается, если уже начата другая попытка. Таймаут HttpClient (20 с) остаётся первым рубежом.
+        void Release()
+        {
+            if (attempt != _refreshAttempt) return;
+
+            Busy = false;
+            Changed?.Invoke();
+
+            // Смена агента ждала этого мгновения: спрашиваем нового агента теперь, своим ходом.
+            if (_askAgainAfterBusy)
+            {
+                _askAgainAfterBusy = false;
+                Refresh(_clock());
+            }
+        }
+
+        var watch = OperationWatch.Start(
+            op: "bal.refresh",
+            clause: "запрос баланса",
+            limit: _operationLimit,
+            log: _log,
+            onTimeout: () => _dispatch(Release),
+            slowAfter: _slowAfter);
 
         Task.Run(() =>
-        {
-            var lookup = CredentialsKey.Read(credentialsPath, agent.KeyName);
-
-            // ПОПЫТКА — СТРОКОЙ ДО ЗАПРОСА (t8): видно агента, откуда ключ и есть ли он. Без суммы:
-            // деньги в журнал не пишутся вовсе, потому и уезжать в отчёт им нечем (DEF-241).
-            _log(LogEvent.Info(LogCode.BalanceTry, "спрашиваю баланс")
-                .With("agent", agent.Id)
-                .With("source", "credentials")
-                .With("key", lookup.Found ? "found" : "missing")
-                .Format(_clock()));
-            // КЛЮЧА НЕТ — ЭТО ОТДЕЛЬНЫЙ ФАКТ (t45): окно говорит «ключ модели не найден»,
-            // а не «запрос не удался». Признак ставит тот, кто разбирал файл ключей.
-            return lookup.Found
-                ? client.Query(agent, lookup.Value, now)
-                : BalanceResult.Failed(lookup.Problem, agent.Id, now) with { KeyMissing = true };
-        })
-        .ContinueWith(task => _dispatch(() =>
-        {
-            try
             {
-                if (generation != _generation) return;
+                // ОСНОВНОЙ ПУТЬ — АККАУНТ (решение владельца 16.11.2026): спрашиваем его первым.
+                // Не вошёл / не ответил / не влез в свой срок — ТЕМ ЖЕ запросом идём к ключу.
+                var accountAnswer = AskAccount(agent, now, account, accountTimeout, out var signedOut);
+                if (accountAnswer is not null) return accountAnswer;
 
-                Result = task.IsCompletedSuccessfully
-                    ? task.Result
-                    : BalanceResult.Failed($"{task.Exception?.GetType().Name}", agent.Id, now);
+                var lookup = CredentialsKey.Read(credentialsPath, agent.KeyName);
 
-                _lastCheck = now;
+                // ПОПЫТКА — СТРОКОЙ ДО ЗАПРОСА (t8): видно агента, откуда ключ и есть ли он. Без суммы:
+                // деньги в журнал не пишутся вовсе, потому и уезжать в отчёт им нечем (DEF-241).
+                _log(LogEvent.Info(LogCode.BalanceTry, "спрашиваю баланс")
+                    .With("agent", agent.Id)
+                    .With("source", "credentials")
+                    .With("key", lookup.Found ? "found" : "missing")
+                    .Format(_clock()));
+                // КЛЮЧА НЕТ — ЭТО ОТДЕЛЬНЫЙ ФАКТ (t45): окно говорит «ключ модели не найден»,
+                // а не «запрос не удался». Признак ставит тот, кто разбирал файл ключей.
+                var keyResult = lookup.Found
+                    ? client.Query(agent, lookup.Value, now)
+                    : BalanceResult.Failed(lookup.Problem, agent.Id, now) with { KeyMissing = true };
 
-                // ИТОГ — БЕЗ СУММЫ (t8, аудит §7.3): агент, источник, код ответа и время.
-                // Сумма остаётся в окне и в шарике — там она и нужна человеку.
-                var took = _clock() - askedAt;
-
-                if (Result.Ok)
+                // ИСТОЧНИК ВИДЕН: у ключа — «по ключу»; если ключа нет — источника нет вовсе.
+                // Причина «войдите в аккаунт» — только когда аккаунт не вошёл И ключа тоже нет.
+                return keyResult with
                 {
-                    _log(LogEvent.Info(LogCode.BalanceOk, "баланс получен")
-                        .With("agent", Result.AgentId)
-                        .With("source", "credentials")
-                        .With("key", Result.KeyMissing ? "missing" : "found")
-                        .With("http", Result.HttpStatus)
-                        .With("available", Result.Available)
-                        .With("dur", took)
-                        .Format(_clock()));
-                }
-                else
-                {
-                    _log(LogEvent.Warning(LogCode.BalanceFail, "баланс не получен")
-                        .With("agent", Result.AgentId)
-                        .With("source", "credentials")
-                        .With("key", Result.KeyMissing ? "missing" : "found")
-                        .With("http", Result.HttpStatus)
-                        .With("rejected", Result.Rejected)
-                        .With("reason", Result.Error)
-                        .With("dur", took)
-                        .Format(_clock()));
-                }
-
-                WarnAboutLowBalance(_settings());
-            }
-            finally
+                    Source = lookup.Found ? BalanceSource.Key : BalanceSource.None,
+                    AccountSignedOut = signedOut && keyResult.KeyMissing,
+                };
+            })
+            .ContinueWith(task =>
             {
-                // Последним действием — и обе двери наружу открываются здесь же: сначала «свободен»,
-                // потом «состояние изменилось», чтобы подписчик, читающий по событию, видел уже
-                // и снятый флаг, и отправленное предупреждение.
-                Busy = false;
-                Changed?.Invoke();
-
-                // Смена агента ждала этого мгновения: спрашиваем нового агента теперь, своим ходом.
-                if (_askAgainAfterBusy)
+                watch.Complete();
+                _dispatch(() =>
                 {
-                    _askAgainAfterBusy = false;
-                    Refresh(_clock());
-                }
-            }
-        }));
+                    try
+                    {
+                        if (attempt != _refreshAttempt) return;
+                        if (generation != _generation) return;
+
+                        Result = task.IsCompletedSuccessfully
+                            ? task.Result
+                            : BalanceResult.Failed($"{task.Exception?.GetType().Name}", agent.Id, now);
+
+                        _lastCheck = now;
+
+                        // ИТОГ — БЕЗ СУММЫ (t8, аудит §7.3): агент, источник, код ответа и время.
+                        // Сумма остаётся в окне и в шарике — там она и нужна человеку.
+                        var took = _clock() - askedAt;
+
+                        if (Result.Ok)
+                        {
+                            _log(LogEvent.Info(LogCode.BalanceOk, "баланс получен")
+                                .With("agent", Result.AgentId)
+                                .With("source", SourceToken(Result.Source))
+                                .With("key", KeyToken(Result))
+                                .With("http", Result.HttpStatus)
+                                .With("available", Result.Available)
+                                .With("dur", took)
+                                .Format(_clock()));
+                        }
+                        else
+                        {
+                            _log(LogEvent.Warning(LogCode.BalanceFail, "баланс не получен")
+                                .With("agent", Result.AgentId)
+                                .With("source", SourceToken(Result.Source))
+                                .With("key", KeyToken(Result))
+                                .With("http", Result.HttpStatus)
+                                .With("rejected", Result.Rejected)
+                                .With("reason", Result.Error)
+                                .With("dur", took)
+                                .Format(_clock()));
+                        }
+
+                        WarnAboutLowBalance(_settings());
+                    }
+                    finally
+                    {
+                        // Последним действием — и обе двери наружу открываются здесь же: сначала «свободен»,
+                        // потом «состояние изменилось», чтобы подписчик, читающий по событию, видел уже
+                        // и снятый флаг, и отправленное предупреждение.
+                        Release();
+                    }
+                });
+            });
     }
 
     /// <summary>

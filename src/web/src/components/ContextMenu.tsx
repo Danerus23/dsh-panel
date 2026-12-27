@@ -15,7 +15,7 @@ import type {
 import { createPortal } from "react-dom";
 import { LONG_PRESS_MS, LONG_PRESS_SLOP_PX } from "../config";
 import { vibrate } from "../view/haptics";
-
+import { focusBack } from "./Sheet";
 export type ContextMenuAction = {
   key: string;
   label: string;
@@ -96,11 +96,15 @@ export function ContextMenu({ anchor, label, actions, onClose }: MenuProps): Rea
     const onPointerDown = (event: PointerEvent) => {
       const menu = menuRef.current;
       if (menu !== null && event.target instanceof Node && menu.contains(event.target)) return;
+      // DEF-327: меню закрыто — фокус возвращается на цель (а не падает в `body`); образец —
+      // `focusBack` из Sheet.tsx (повторяет попытки, пока фокус не встанет).
+      focusBack(anchor);
       onClose();
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
+      focusBack(anchor);
       onClose();
     };
     const onViewportChange = (): void => onClose();
@@ -146,6 +150,9 @@ export function ContextMenu({ anchor, label, actions, onClose }: MenuProps): Rea
           role="menuitem"
           className="dp-context-menu-item"
           onClick={() => {
+            // DEF-327: выбор пункта закрывает меню и возвращает фокус цели (после копирования
+            // человек остаётся на том же сообщении; archive-меню строки ведёт себя так же).
+            if (anchor !== null) focusBack(anchor);
             onClose();
             action.onSelect();
           }}

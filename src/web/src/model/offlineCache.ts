@@ -5,6 +5,7 @@ import type { SessionsPayload } from "../api";
 import type { FeedRecord } from "./records";
 import type { QueueView } from "./queue";
 import { clearOfflineQueue } from "./offlineQueue";
+import { clearDrafts } from "./draft";
 
 const PREFIX = "dsh.phone.cache.";
 const LIST_KEY = `${PREFIX}list`;
@@ -299,4 +300,12 @@ export function clearOfflineCache(): void {
   }
   // Очередь — ПОСЛЕ своего try: даже если обход ключей упал, задача не должна пережить очистку.
   clearOfflineQueue();
+  // DEF-325: черновики — тот же локальный текст человека, что и очередь; снимаем их здесь, на общем
+  // пути 401/отвязки (`reloadForLogin`) и кнопки «Очистить кэш». Доступ к хранилищу мог быть утерян —
+  // `clearDrafts` молчит, путь входа не роняем.
+  try {
+    clearDrafts(window.localStorage);
+  } catch {
+    // нет доступа к хранилищу — и черновиков для чистки нет
+  }
 }

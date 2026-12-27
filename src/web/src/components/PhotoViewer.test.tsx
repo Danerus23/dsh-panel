@@ -11,7 +11,7 @@
 // нажатия). Проверка ниже повторяет именно это: открывашка ВНУТРИ инертного контейнера.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   PhotoViewer,
   VIEWER_DOUBLE_TAP_SCALE,
@@ -209,6 +209,10 @@ describe("просмотр по норме t1: числа и ось жеста",
 // у мыши отпускание не задержано. Здесь события — как у пальца: `pointerType: "touch"`, а у ВТОРОГО
 // тапа отпускание приходит с задержкой браузера (+650 мс).
 
+// DEF-211 (волна долгов, t11): ЧАСЫ ИНЪЕКТИВНЫЕ. При 7 параллельных сборках реальные паузы
+// 60/120/200/260 мс растягивались за окно 300 мс (218/219). Теперь время двигает сама проверка
+// (`vi.useFakeTimers`, `performance.now` подменён): пауза между касаниями ровно та, что названа, —
+// нагрузка машины на неё не влияет. Ассерты прежние; продукт не менялся.
 describe("двойной тап: два касания (t15)", () => {
   const PHOTO = {
     id: "sha256:0000000000000000000000000000000000000000000000000000000000000001",
@@ -218,7 +222,8 @@ describe("двойной тап: два касания (t15)", () => {
   let host: HTMLDivElement;
   let root: Root;
   const frame = () => document.querySelector(".dp-photo-viewer-frame") as HTMLElement | null;
-  const wait = (ms: number) => new Promise((done) => window.setTimeout(done, ms));
+  /** DEF-211: время идёт только по команде проверки — `performance.now()` и таймеры подменены. */
+  const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 
   /** Касание пальца: `pointerdown`/`pointerup` с типом touch (у jsdom нет `PointerEvent`). */
   const touch = (type: "pointerdown" | "pointerup", id: number, x = 100, y = 200) => {
@@ -264,6 +269,9 @@ describe("двойной тап: два касания (t15)", () => {
   };
 
   beforeEach(() => {
+    // DEF-211: подменяем ровно то, чем меряет двойной тап (`performance.now`) и чем ждёт проверка
+    // (`setTimeout`); `queueMicrotask`/промисы не трогаем — на них живёт React `act`.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     host = document.createElement("div");
     document.body.append(host);
@@ -285,6 +293,7 @@ describe("двойной тап: два касания (t15)", () => {
   afterEach(() => {
     act(() => root.unmount());
     host.remove();
+    vi.useRealTimers();
   });
 
   it("паузы 60/120/200/260 мс дают зум ДАЖЕ когда отпускание задержано браузером (+650 мс)", async () => {

@@ -210,6 +210,8 @@ export const NEW_WORD_KEYS = [
   "PhoneWebQueueEdit",
   "PhoneWebQueueEditLabel",
   "PhoneWebQueueSave",
+  // Волна долгов (26.12.2026, DEF-188): ожидание после «Сохранить» фото-пункта — до ответа двери.
+  "PhoneWebQueueSaving",
   "PhoneWebQueueCancel",
   "PhoneQueueSaved",
   "PhoneQueueEditFailedFormat",

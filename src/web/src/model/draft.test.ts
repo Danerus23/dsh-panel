@@ -9,6 +9,8 @@ import {
   removeDraft,
   writeDraft,
   type DraftStore,
+  clearDrafts,
+  type DraftStorage,
 } from "./draft";
 
 /** Подделка `localStorage`: ровно три операции, как у настоящего. */
@@ -26,6 +28,24 @@ function fakeStore(): DraftStore & { map: Map<string, string> } {
   };
 }
 
+/** Подделка `localStorage` с перечислением ключей — для общей чистки (DEF-325). */
+function fakeStorage(): DraftStorage & { map: Map<string, string> } {
+  const map = new Map<string, string>();
+  return {
+    map,
+    get length() {
+      return map.size;
+    },
+    key: (index: number) => [...map.keys()][index] ?? null,
+    getItem: (key: string) => map.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      map.set(key, value);
+    },
+    removeItem: (key: string) => {
+      map.delete(key);
+    },
+  };
+}
 describe("ключи черновика", () => {
   it("у нового разговора свой ключ, у сессии — свой", () => {
     expect(draftKey(null)).toBe(DRAFT_NEW_KEY);
@@ -107,5 +127,20 @@ describe("доступность хранилища", () => {
     expect(writeDraft(broken, DRAFT_NEW_KEY, "задача", "req-1", 1_000)).toBe(false);
     expect(draftAvailable(fakeStore())).toBe(true);
     expect(draftAvailable(null)).toBe(false);
+  });
+});
+
+describe("DEF-325: черновики не переживают 401/отвязку/очистку кэша", () => {
+  it("clearDrafts снимает все dsh.phone.draft.*, чужие ключи не трогает", () => {
+    const store = fakeStorage();
+    store.setItem(DRAFT_NEW_KEY, "задача нового разговора");
+    store.setItem("dsh.phone.draft.session-1", "задача сессии");
+    store.setItem("dsh.phone.theme", "dark");
+
+    expect(clearDrafts(store), "сняты оба черновика").toBe(2);
+    expect(store.getItem(DRAFT_NEW_KEY)).toBeNull();
+    expect(store.getItem("dsh.phone.draft.session-1")).toBeNull();
+    expect(store.getItem("dsh.phone.theme"), "не черновик — цел").toBe("dark");
+    expect(clearDrafts(null), "нет хранилища — не падаем").toBe(0);
   });
 });

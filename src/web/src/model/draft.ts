@@ -95,3 +95,31 @@ export function removeDraft(store: DraftStore | null, key: string): boolean {
     return false;
   }
 }
+
+/** Хранилище с перечислением ключей (для общей чистки DEF-325); `Storage` подходит, подделка — тоже. */
+export type DraftStorage = DraftStore & Pick<Storage, "key" | "length">;
+
+/**
+ * DEF-325: снять ВСЕ черновики (`dsh.phone.draft.*`). Общий путь 401/отвязки и кнопки «Очистить
+ * кэш» — `clearOfflineCache`; черновик — такой же локальный текст человека, как неотправленная
+ * задача (DEF-313), и истёкший вход/отвязка не должны его переживать. Чужие ключи не трогаем.
+ * Возвращает число снятых; отказ хранилища — сколько успели, путь входа не роняем.
+ */
+export function clearDrafts(store: DraftStorage | null): number {
+  if (store === null) return 0;
+  let removed = 0;
+  try {
+    const doomed: string[] = [];
+    for (let index = 0; index < store.length; index += 1) {
+      const key = store.key(index);
+      if (key !== null && key.startsWith(DRAFT_PREFIX)) doomed.push(key);
+    }
+    for (const key of doomed) {
+      store.removeItem(key);
+      removed += 1;
+    }
+  } catch {
+    return removed;
+  }
+  return removed;
+}

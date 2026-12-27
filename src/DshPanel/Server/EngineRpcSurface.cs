@@ -53,8 +53,10 @@ public sealed record EngineRpcMethod(string Endpoint, EngineRpcMode Mode, bool R
 ///
 
 /// **Что здесь НЕ утверждается.** Список говорит «эти имена у движка ЕСТЬ», и ничего про то,
-/// что каждое из них панель уже использует: сегодня панель ходит в движок только запуском
-/// процесса, а RPC не зовёт вовсе. Список — договор на будущее и сторож на сегодня.
+/// что каждое из них панель уже использует. Сегодня панель зовёт RPC ТОЛЬКО для баланса по
+/// аккаунту (`account/getBalance`, `<c>BalanceAccountWire</c>`, t16); остальные имена —
+/// договор на будущее и сторож на сегодня. Список поверхности ради одного вызова не
+/// пересматривается: `account/getBalance` уже лежит в знакомых новых и пробу устраивает.
 /// </summary>
 public static class EngineRpcSurface
 {
@@ -235,7 +237,7 @@ public static class EngineRpcSurface
         "pluginManager/registries", "pluginManager/removeBundle", "pluginManager/setBundleEnabled",
         "pluginManager/setPluginEnabled", "pluginManager/setVersionExemption", "pluginManager/waitForInstall",
 
-        // account = 11
+        // account = 11 (getBalance зовётся балансом по аккаунту, t16; снимок не пересматривался)
         "account/ackBonusNotified", "account/cancelSignIn", "account/getBalance", "account/getProfile",
         "account/getState", "account/getUnnotifiedBonuses", "account/hasRunningAccountTasks",
         "account/signOut", "account/startSignIn", "account/watch", "account/watchExpiry",

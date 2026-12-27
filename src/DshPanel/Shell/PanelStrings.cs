@@ -977,6 +977,27 @@ public static class PanelStrings
     /// <summary>В ответе не оказалось ни одной суммы.</summary>
     public static string BalanceNoData => Loc.T(nameof(BalanceNoData));
 
+    /// <summary>
+    /// ИСТОЧНИК БАЛАНСА: цифра получена по аккаунту DeepSeek (основной путь — ROADMAP §«Баланс
+    /// через аккаунт»). Мелкая подпись рядом с числом: человек видит, откуда цифра.
+    ///
+    /// Слова заведены словами волны 26.12.2026 (t2); показывает их код трека 2 (t16). До него
+    /// член назван в `StagedForNextWindows` (SourceStringsTests).
+    /// </summary>
+    public static string BalanceSourceAccount => Loc.T(nameof(BalanceSourceAccount));
+
+    /// <summary>ИСТОЧНИК БАЛАНСА: цифра получена по ключу модели из `.credentials.yaml` (запасной путь).</summary>
+    public static string BalanceSourceKey => Loc.T(nameof(BalanceSourceKey));
+
+    /// <summary>
+    /// ПРИЧИНА, КОГДА ОБА ИСТОЧНИКА НЕДОСТУПНЫ: аккаунта нет или вход истёк — «войдите в
+    /// аккаунт». Второй половины пары достаточно, чтобы человек знал, что сделать.
+    /// </summary>
+    public static string BalanceAccountSignedOut => Loc.T(nameof(BalanceAccountSignedOut));
+
+    /// <summary>ПРИЧИНА, КОГДА ОБА ИСТОЧНИКА НЕДОСТУПНЫ: ключ модели не найден — «ключ не найден».</summary>
+    public static string BalanceKeyNotFound => Loc.T(nameof(BalanceKeyNotFound));
+
     /// <summary>Когда баланс обновлён.</summary>
     public static string BalanceCheckedFormat => Loc.T(nameof(BalanceCheckedFormat));
 

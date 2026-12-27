@@ -145,9 +145,28 @@ public class BackupScopeWindowTests
 
             // Пояснение автоматического режима — первое, что видит человек; ниже к нему
             // дописывается размер (он считается в фоне, поэтому проверка идёт по началу строки).
+            // СТАРТОВЫЙ ЗАМЕР — ДО ВЫБОРА: его ответ приходит из фоновой нити через очередь
+            // диспетчера (`UiThread.PostTo`, StartEstimate) и перерисовывает окно. Если он ляжет
+            // ПОСЛЕ выбора, ComboBox вернётся к прежнему значению — так и был получен ложный
+            // красный «выбор режима не дошёл» (DEF-197). Ждём наблюдаемое «Примерно».
+            Assert.True(
+                WaitFor(() => Text(window, "ScopeHintText").Contains("Примерно", StringComparison.Ordinal)),
+                "стартовый размер копии так и не посчитался");
+
+            // Пояснение автоматического режима — первое, что видит человек; ниже к нему
+            // дописывается размер (он считается в фоне, поэтому проверка идёт по началу строки).
             Assert.StartsWith(PanelStrings.BackupScopeAutoNote, Text(window, "ScopeHintText"), StringComparison.Ordinal);
 
+            // ВЫБОР ЧЕЛОВЕКА. Он не обязан быть виден в настройках в ту же строку: под нагрузкой
+            // между `SelectedIndex` и записью настроек может лечь очередь диспетчера/фоновая
+            // перерисовка (DEF-197). Ждём НАБЛЮДАЕМОЕ состояние — память и файл, — прокатывая
+            // очередь; прежде здесь был немедленный Assert, и он видел «auto».
             scope.SelectedIndex = 1;
+
+            Assert.True(
+                WaitFor(() => settings.Settings.BackupScope == BackupScopeDecisions.Full
+                    && new SettingsStore(file).Load().Settings.BackupScope == BackupScopeDecisions.Full),
+                "выбор режима «полный» не дошёл до памяти настроек и файла");
 
             Assert.Equal(BackupScopeDecisions.Full, settings.Settings.BackupScope);
             Assert.Equal(BackupScopeDecisions.Full, new SettingsStore(file).Load().Settings.BackupScope);

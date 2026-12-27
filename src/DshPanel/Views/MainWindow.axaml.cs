@@ -1269,6 +1269,15 @@ public partial class MainWindow : Window
     /// </summary>
     private void RenderBalanceStructure()
     {
+        // ШАГ СТРОК (DEF-347): при мультивалютной сумме строк больше (сумма занимает две,
+        // плюс подпись источника), и шаг 2 вместо 4 держит окно 640×640 без прокрутки;
+        // одновалютная вёрстка остаётся с шагом 4 — как была.
+        BalanceTileHost.Spacing = _balance is not null
+            && _balance.Result.Summary.Contains(" + ", StringComparison.Ordinal)
+                ? 2
+                : 4;
+
+
         // ПОРОГ И «КОГДА ПРОЧИТАН» — из того же домена, что и пометка: второго числа
         // и второй даты окно не выдумывает.
         BalanceThresholdValueText.Text = _balance is null
@@ -1306,19 +1315,21 @@ public partial class MainWindow : Window
         // КЛЮЧ — КОРОТКО (DEF-233/k3): у «ключа нет» крупная строка УЖЕ говорит «ключ модели
         // не найден», а имя переменной и путь остаются в развороте и журнале. У отвергнутого
         // ключа короткое слово даёт сам домен (BalanceRows.Note).
-        BalanceDetailText.Text = face == BalanceFace.NoKey
+        var detail = face == BalanceFace.NoKey
             ? string.Empty
             : BalanceRows.Note(face, _balance.DetailText);
 
-        // ОДНО И ТО ЖЕ ДВА РАЗА НЕ ГОВОРИМ: тихая строка «обновлено 21:48» и подробность
-        // домена несут ОДНУ И ТУ ЖЕ дату — вторая строка не добавляет смысла, а плитку удлиняет
-        // на 30 точек (в тесном состоянии этого хватало, чтобы включить прокрутку).
-        // Решается ДО подробности: сверять надо с уже решённым состоянием тихой строки.
+        // ОТМЕТКА «обновлено» — ОДИН РАЗ (DEF-347): контроллер уже вписал её в Detail (t16),
+        // а плитка показывает её отдельной тихой строкой. Срезаем точный хвост, чтобы дата не
+        // двоилась; подпись источника («по аккаунту»/«по ключу») при этом ОСТАЁТСЯ видна.
+        BalanceDetailText.Text = BalanceRows.DetailWithoutChecked(detail, BalanceCheckedText.Text);
+
+        // ТИХАЯ СТРОКА «обновлено 21:48» и подробность — ДВЕ РАЗНЫЕ СТРОКИ: дату уже срезали
+        // из подробности выше, а подпись источника не прячем за датой (DEF-347).
         BalanceCheckedText.IsVisible = BalanceCheckedText.Text.Length > 0;
 
         BalanceDetailText.IsVisible = BalanceDetailText.Text.Length > 0
-            && !string.Equals(BalanceDetailText.Text, big, StringComparison.Ordinal)
-            && !BalanceCheckedText.IsVisible;
+            && !string.Equals(BalanceDetailText.Text, big, StringComparison.Ordinal);
 
         // СУММА — 20, СЛОВО — 16 (в макете `tile__big` 16 для не-числа): длинная фраза
         // «Баланс не читается: проверка панели» в 20 точек занимала три строки и поднимала
@@ -2568,13 +2579,27 @@ public partial class MainWindow : Window
         AutomationProperties.SetName(BalanceBusyBar, PanelStrings.BalanceRefreshRunning);
         BalanceTileHost.Children.Add(BalanceBusyBar);
 
-        BalanceTileHost.Children.Add(KeyRow(PanelStrings.DetailsThresholdLabel, BalanceThresholdValueText));
+        // ⚠️ НИЖНИЕ СТРОКИ НЕ ЗАХОДЯТ ПОД ДВЕРЬ (DEF-347): клетка 26×26 стоит в правом
+        // нижнем углу поверх строк; при мультивалютной сумме строки опускаются в её полосу.
+        // Резервируем 30 (26 + 4 — шаг шкалы) справа у порога, пометки, подписи и «обновлено»;
+        // сумма выше по-прежнему занимает всю ширину и переносится, а плитка растёт по содержимому.
+        const double doorReserve = 30;
+
+        var thresholdRow = KeyRow(PanelStrings.DetailsThresholdLabel, BalanceThresholdValueText);
+        thresholdRow.Margin = new Thickness(0, 0, doorReserve, 0);
+        BalanceTileHost.Children.Add(thresholdRow);
+
+        BalanceThresholdPlate.Margin = new Thickness(0, 0, doorReserve, 0);
         BalanceTileHost.Children.Add(BalanceThresholdPlate);
+
+        BalanceDetailText.Margin = new Thickness(0, 0, doorReserve, 0);
         BalanceTileHost.Children.Add(BalanceDetailText);
+
         // ТИХАЯ СТРОКА СЛЕВА — ТОЛЬКО СЛОВО, БЕЗ ДВЕРИ: дверь «Обновить» стоит В УГЛУ ПЛИТКИ
         // (макет `.balrefresh`, как три соседние двери) и в строку «обновлено» не входит — иначе
         // она тянула строку вниз и расходилась с макетом по вертикали (t28).
         BalanceCheckedText.VerticalAlignment = VerticalAlignment.Center;
+        BalanceCheckedText.Margin = new Thickness(0, 0, doorReserve, 0);
         BalanceTileHost.Children.Add(BalanceCheckedText);
 
         // ДВЕРЬ — ПОВЕРХ СТРОК, В ПРАВОМ НИЖНЕМ УГЛУ: та же клетка 26×26, что у соседних дверей.

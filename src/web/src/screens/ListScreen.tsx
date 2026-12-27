@@ -49,7 +49,7 @@ import { Toast, ToastStack } from "../components/Toast";
 import { QuestionCard } from "../components/QuestionCard";
 import { RenameSheet } from "../components/RenameSheet";
 import "../styles/settings.css";
-import { Sheet } from "../components/Sheet";
+import { Sheet, focusBack } from "../components/Sheet";
 import { StateMark } from "../components/StateMark";
 import { WaitingBell } from "../components/WaitingBell";
 import type { QuestionApi } from "../hooks/useQuestion";
@@ -413,6 +413,18 @@ type CacheOutcome =
   | { kind: "empty" }
   | { kind: "failed" };
 
+/**
+ * DEF-327: после архивации строка исчезает. Куда вернуть фокус — на СЛЕДУЮЩУЮ строку списка
+ * (или предыдущую, если архивирована последняя), иначе на заголовок (`null`). Зовётся ДО того,
+ * как строка снята локально: после снятия её уже не найти.
+ */
+function nextFocusAfterArchive(sessionId: string): string | null {
+  const links = [...document.querySelectorAll<HTMLElement>(".dp-row.chat[data-session]")];
+  const index = links.findIndex((link) => link.dataset["session"] === sessionId);
+  if (index < 0) return null;
+  const next = links[index + 1] ?? links[index - 1] ?? null;
+  return next === null ? null : (next.dataset["session"] ?? null);
+}
 export function ListScreen({ t, lang, onOpen, onNew, focusSessionId, question }: ListScreenProps) {
   const visible = useVisible();
   const online = useConnectionStatus() === "ONLINE";
@@ -432,6 +444,11 @@ export function ListScreen({ t, lang, onOpen, onNew, focusSessionId, question }:
     { kind: "undo"; sessionId: string } | { kind: "error"; message: string } | null
   >(null);
   const toastTimer = useRef<number | null>(null);
+  /** DEF-326: «в очереди» — то, что тоже снимает «Очистить кэш» (счётчик в карточке, ×3 языка). */
+  const [queuedCount, setQueuedCount] = useState(0);
+  /** DEF-328: сессии, чей архив ещё в полёте — «Вернуть» для них погашено (429 в полёте не шлём). */
+  const [archiving, setArchiving] = useState<Set<string>>(new Set());
+  const archivingRef = useRef(new Set<string>());
   /** Меню строки (долгое нажатие/клавиша/правая кнопка) — у места строки, без скрима. */
   const [rowMenu, setRowMenu] = useState<(RowMenuTarget & { left: number; top: number }) | null>(
     null,
@@ -521,6 +538,7 @@ export function ListScreen({ t, lang, onOpen, onNew, focusSessionId, question }:
     setCacheLimit(readCacheLimit());
     setAutoNotice(takePruneNotice());
     setLimitRefusal(false);
+    setQueuedCount(getOfflineQueueSnapshot().length);
   }, [settingsOpen]);
 
   /**
@@ -536,6 +554,7 @@ export function ListScreen({ t, lang, onOpen, onNew, focusSessionId, question }:
     const queued = getOfflineQueueSnapshot().length;
     if (before.sessions === 0 && before.messages === 0 && queued === 0) {
       setCacheStats(before);
+      setQueuedCount(queued);
       setCacheOutcome({ kind: "empty" });
       return;
     }
@@ -547,6 +566,7 @@ export function ListScreen({ t, lang, onOpen, onNew, focusSessionId, question }:
       }
       clearOfflineCache();
       setCacheStats(cacheUsage());
+      setQueuedCount(getOfflineQueueSnapshot().length);
       setCacheOutcome({
         kind: "cleared",
         sessions: before.sessions,
@@ -600,12 +620,25 @@ export function ListScreen({ t, lang, onOpen, onNew, focusSessionId, question }:
   const archiveNow = (sessionId: string) => {
     // Вибро 10 мс — ровно в причинный момент (архив уже решён), как в утверждённом макете.
     if (typeof navigator.vibrate === "function") navigator.vibrate(10);
+    // DEF-327: куда вернуть фокус, когда строка исчезнет (следующая/предыдущая/заголовок).
+    const focusTarget = nextFocusAfterArchive(sessionId);
+    // DEF-328: «Вернуть» погашено, пока дверь архива не ответила (иначе 429 в полёте).
+    archivingRef.current.add(sessionId);
+    setArchiving(new Set(archivingRef.current));
     setOpenRowId(null);
     setRowMenu(null);
     setArchivedIds((was) => {
       const next = new Set(was);
       next.add(sessionId);
       return next;
+    });
+    // DEF-327: строка уходит оптимистично — фокус на следующую или на заголовок (не в `body`).
+    window.requestAnimationFrame(() => {
+      const next =
+        focusTarget === null
+          ? null
+          : document.querySelector<HTMLElement>(`.dp-row.chat[data-session="${focusTarget}"]`);
+      focusBack(next ?? document.querySelector<HTMLElement>(".dp-head h1"));
     });
     showToast({ kind: "undo", sessionId }, UNDO_MS);
     void sendSessionArchive(sessionId)
@@ -629,6 +662,10 @@ export function ListScreen({ t, lang, onOpen, onNew, focusSessionId, question }:
           },
           ERROR_TOAST_MS,
         );
+      })
+      .finally(() => {
+        archivingRef.current.delete(sessionId);
+        setArchiving(new Set(archivingRef.current));
       });
   };
 
@@ -636,6 +673,9 @@ export function ListScreen({ t, lang, onOpen, onNew, focusSessionId, question }:
   const undoArchive = () => {
     if (toast === null || toast.kind !== "undo") return;
     const sessionId = toast.sessionId;
+    // DEF-328: пока дверь архива этой сессии не ответила, «Вернуть» недоступно — и кнопка погашена,
+    // и здесь гард: 429 в полёте не шлём, строка не остаётся скрытой из-за порядка catch.
+    if (archivingRef.current.has(sessionId)) return;
     if (toastTimer.current !== null) {
       window.clearTimeout(toastTimer.current);
       toastTimer.current = null;
@@ -680,13 +720,16 @@ export function ListScreen({ t, lang, onOpen, onNew, focusSessionId, question }:
       const anchor = menuReturn.current;
       menuReturn.current = null;
       setRowMenu(null);
-      anchor?.focus();
+      focusBack(anchor);
     };
     const onDown = (event: PointerEvent) => {
       const node = event.target;
       if (node instanceof Node && menuRef.current?.contains(node) === true) return;
-      setRowMenu(null);
+      const anchor = menuReturn.current;
       menuReturn.current = null;
+      setRowMenu(null);
+      // DEF-327: клик мимо закрывает меню и возвращает фокус строке, а не в `body`.
+      focusBack(anchor);
     };
     document.addEventListener("keydown", onKey);
     document.addEventListener("pointerdown", onDown, true);
@@ -829,7 +872,9 @@ export function ListScreen({ t, lang, onOpen, onNew, focusSessionId, question }:
     >
       <header className="hdr hdr--list dp-head">
         <div className="hdr__title-block dp-head-row">
-          <h1 className="hdr__h1">{t("PhoneWebListTitle")}</h1>
+          <h1 className="hdr__h1" tabIndex={-1}>
+            {t("PhoneWebListTitle")}
+          </h1>
           <p className="hdr__status dp-meta">
             {[
               counts === null ? null : sessionsCountLabel(counts.count, lang, t),
@@ -1160,6 +1205,12 @@ export function ListScreen({ t, lang, onOpen, onNew, focusSessionId, question }:
                   {t("PhoneWebCacheSizeMb", cacheMegabytes(cacheStats.bytes, lang))}
                 </span>
               </div>
+              {/* DEF-326: счётчик очереди — «Очистить кэш» снимает и неотправленные задачи; слово
+                  одно на три языка (`PhoneWebQueueChip`), число — как у сессий/сообщений. */}
+              <div className="dp-kv">
+                <span>{t("PhoneWebQueueChip")}</span>
+                <span className="dp-kv__v">{queuedCount}</span>
+              </div>
               <div className="dp-cache-actions">
                 <button
                   type="button"
@@ -1331,7 +1382,14 @@ export function ListScreen({ t, lang, onOpen, onNew, focusSessionId, question }:
           {toast.kind === "undo" ? (
             <Toast className="dp-toast-undo">
               <span className="dp-toast-text">{t("PhoneWebArchived")}</span>
-              <button type="button" className="dp-toast-action" onClick={undoArchive}>
+              <button
+                type="button"
+                className="dp-toast-action"
+                // DEF-328: пока архив в полёте, «Вернуть» погашено (aria-disabled, не disabled:
+                // орган остаётся на месте и включается сразу по ответу двери).
+                aria-disabled={archiving.has(toast.sessionId)}
+                onClick={archiving.has(toast.sessionId) ? undefined : undoArchive}
+              >
                 {t("PhoneWebArchiveUndo")}
               </button>
             </Toast>

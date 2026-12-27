@@ -16,6 +16,8 @@ namespace DshPanel.Shell;
 ///   Так стерегут старт, остановку, баланс, проверку обновлений — их можно прервать без потерь.
 /// * <c>slowAfter</c> задан — ВНИМАНИЕ БЕЗ СНЯТИЯ: копию и накат убивать нельзя, недописанный архив
 ///   хуже медленного; в журнале <c>wd.slow</c>, операция продолжается, окно честно говорит «идёт».
+/// * <see cref="StartSlow"/> — ТОЛЬКО ВНИМАНИЕ (DEF-246): срока и снятия нет вовсе; так стерегут
+///   копию и накат — там нет <c>wd.timeout</c>, только <c>wd.slow</c>.
 ///
 /// **Почему отдельный класс, а не строчка в каждом месте.** Срок, состояние «уже сказали» и сброс
 /// — это решение, и оно обязано проверяться прогоном: часы и «что сбросить» приходят доводами
@@ -30,7 +32,7 @@ public sealed class OperationWatch : IDisposable
     private readonly string _op;
     private readonly string _clause;
     private readonly string _action;
-    private readonly TimeSpan _limit;
+    private readonly TimeSpan? _limit;
     private readonly TimeSpan? _slowAfter;
     private readonly Action<string> _log;
     private readonly Action? _onTimeout;
@@ -46,7 +48,7 @@ public sealed class OperationWatch : IDisposable
         string op,
         string clause,
         string action,
-        TimeSpan limit,
+        TimeSpan? limit,
         TimeSpan? slowAfter,
         Action<string> log,
         Action? onTimeout,
@@ -66,17 +68,19 @@ public sealed class OperationWatch : IDisposable
         if (!armTimer) return;
 
         // Первый тик — у ближайшего срока: копия с slow-строкой не должна ждать получаса молча.
-        var due = slowAfter is { } slow && slow < limit ? slow : limit;
-        var period = TimeSpan.FromMilliseconds(Math.Clamp(due.TotalMilliseconds / 4, 250, 5_000));
+        TimeSpan? due = slowAfter is { } slow && (limit is null || slow < limit.Value) ? slow : limit;
+        if (due is not { } first) return;
 
-        _timer = new Timer(_ => Check(_clock()), null, due, period);
+        var period = TimeSpan.FromMilliseconds(Math.Clamp(first.TotalMilliseconds / 4, 250, 5_000));
+
+        _timer = new Timer(_ => Check(_clock()), null, first, period);
     }
 
     /// <summary>Код операции — для поля <c>op=</c> (<c>srv.start</c>, <c>bk.copy</c>…).</summary>
     public string Op => _op;
 
-    /// <summary>Срок, который стерегут.</summary>
-    public TimeSpan Limit => _limit;
+    /// <summary>Срок, который стерегут; <c>null</c> — сторож только предупреждает (<see cref="StartSlow"/>).</summary>
+    public TimeSpan? Limit => _limit;
 
     /// <summary>Сказано ли уже «не уложилась» — для проверок и для вызывающего.</summary>
     public bool TimedOut => _timeoutSaid;
@@ -105,6 +109,25 @@ public sealed class OperationWatch : IDisposable
     }
 
     /// <summary>
+    /// СТОРОЖ ТОЛЬКО ВНИМАНИЕМ (DEF-246): у копии и наката НЕТ срока — их нельзя снимать, недописанный
+    /// архив хуже медленного. Поэтому ни <c>wd.timeout</c>, ни <c>onTimeout</c> здесь не бывает вовсе:
+    /// по истечении <paramref name="after"/> в журнал идёт одна строка <c>wd.slow</c>, операция идёт дальше.
+    /// </summary>
+    public static OperationWatch StartSlow(
+        string op,
+        string clause,
+        TimeSpan after,
+        Action<string> log,
+        Func<DateTimeOffset>? clock = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(op);
+        ArgumentNullException.ThrowIfNull(log);
+
+        return new OperationWatch(
+            op, clause, "slow", limit: null, slowAfter: after, log, onTimeout: null, clock ?? (() => DateTimeOffset.Now), armTimer: true);
+    }
+
+    /// <summary>
     /// ШОВ ПРОВЕРОК: тот же сторож без таймера. Время двигает сам проверяющий через
     /// <see cref="Check"/>, поэтому «срок истёк» проверяется мгновенно и без флаки.
     /// </summary>
@@ -118,6 +141,17 @@ public sealed class OperationWatch : IDisposable
         string action = "busy-off",
         Func<DateTimeOffset>? clock = null) =>
         new(op, clause, action, limit, slowAfter, log, onTimeout, clock ?? (() => DateTimeOffset.Now), armTimer: false);
+
+    /// <summary>
+    /// ШОВ ПРОВЕРОК для slow-only: тот же сторож, но <see cref="Check"/> двигает время проверяющего.
+    /// </summary>
+    internal static OperationWatch ForTestSlow(
+        string op,
+        string clause,
+        TimeSpan after,
+        Action<string> log,
+        Func<DateTimeOffset>? clock = null) =>
+        new(op, clause, "slow", limit: null, slowAfter: after, log, onTimeout: null, clock ?? (() => DateTimeOffset.Now), armTimer: false);
 
     /// <summary>Операция кончилась своим ходом: сторож больше не пишет и ничего не снимает.</summary>
     public void Complete()
@@ -150,8 +184,7 @@ public sealed class OperationWatch : IDisposable
                 .With("state", "running")
                 .Format(now));
         }
-
-        if (elapsed < _limit) return;
+        if (_limit is not { } limit || elapsed < limit) return;
 
         _timeoutSaid = true;
         _timer?.Dispose();
@@ -173,7 +206,7 @@ public sealed class OperationWatch : IDisposable
 
         _log(LogEvent.Warning(LogCode.WatchdogTimeout, TimeoutWords())
             .With("op", _op)
-            .With("limit", _limit)
+            .With("limit", limit)
             .With("elapsed", elapsed)
             .With("state", "reset")
             .With("action", _action)
@@ -182,7 +215,7 @@ public sealed class OperationWatch : IDisposable
 
     /// <summary>Слова «не уложилась» — с числами, а не «долго».</summary>
     private string TimeoutWords() =>
-        "сторож: " + _clause + " — срок " + Seconds(_limit) + " с истёк, операция снята, состояние сброшено";
+        "сторож: " + _clause + " — срок " + Seconds(_limit ?? TimeSpan.Zero) + " с истёк, операция снята, состояние сброшено";
 
     /// <summary>Слова «идёт долго» — без снятия, потому что операцию убивать нельзя.</summary>
     private string SlowWords(TimeSpan slow) =>

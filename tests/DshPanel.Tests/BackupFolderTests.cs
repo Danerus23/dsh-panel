@@ -348,7 +348,8 @@ public class BackupFolderTests
 
             var next = controller.NextArchivePath();
             Assert.Equal(folder, Path.GetDirectoryName(next));
-            Assert.Equal("dsh2-backup-2026-09-26-013500-full.zip", Path.GetFileName(next));
+            // ДВИЖКА НЕТ — ЗНАЧИТ КОПИЯ ТОНКАЯ (DEF-214): имя следует составу, а не константе.
+            Assert.Equal("dsh2-backup-2026-09-26-013500-thin.zip", Path.GetFileName(next));
         }
         finally
         {

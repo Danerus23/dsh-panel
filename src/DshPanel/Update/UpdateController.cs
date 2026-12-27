@@ -113,6 +113,15 @@ public sealed class UpdateController : IUpdateControl, IDisposable
     private readonly Action<string> _rememberCheckedAt;
     private readonly Action<UpdateAttempt> _rememberAttempt;
 
+    /// <summary>Срок проверки обновлений (DEF-246, аудит §7.5): 30 с — таймаут клиента 20 с + запас.</summary>
+    private readonly TimeSpan _operationLimit;
+
+    /// <summary>После этого «идёт долго» (wd.slow) — без снятия, окно честно говорит «идёт».</summary>
+    private readonly TimeSpan _slowAfter;
+
+    /// <summary>Номер попытки проверки: сторож снимает занятость по сроку, и поздний ответ прежней попытки не показывается.</summary>
+    private int _checkAttempt;
+
     private DispatcherTimer? _timer;
     private DateTimeOffset? _lastCheck;
     private string _checkedNotes = string.Empty;
@@ -140,7 +149,9 @@ public sealed class UpdateController : IUpdateControl, IDisposable
         Action<UpdateTraces> remember,
         Action<string> rememberCheckedAt,
         bool isolatedRun,
-        Action<UpdateAttempt> rememberAttempt)
+        Action<UpdateAttempt> rememberAttempt,
+        TimeSpan? operationLimit = null,
+        TimeSpan? slowAfter = null)
     {
         _client = client ?? throw new ArgumentNullException(nameof(client));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
@@ -152,6 +163,8 @@ public sealed class UpdateController : IUpdateControl, IDisposable
         _remember = remember ?? throw new ArgumentNullException(nameof(remember));
         _rememberCheckedAt = rememberCheckedAt ?? throw new ArgumentNullException(nameof(rememberCheckedAt));
         _rememberAttempt = rememberAttempt ?? throw new ArgumentNullException(nameof(rememberAttempt));
+        _operationLimit = operationLimit ?? TimeSpan.FromSeconds(30);
+        _slowAfter = slowAfter ?? TimeSpan.FromSeconds(10);
 
         Allowed = allowed;
         IsolatedRun = isolatedRun;
@@ -449,77 +462,102 @@ public sealed class UpdateController : IUpdateControl, IDisposable
     {
         if (!Allowed || Busy) return;
 
+        var checkNumber = ++_checkAttempt;
         Busy = true;
         Changed?.Invoke();
 
         var language = Language();
         var client = _client;
 
+        // СТОРОЖ (DEF-246, аудит §7.5): 30 с — срок, 10 с — «идёт долго». Срок истёк — занятость
+        // снимается (окно оживает), поздний ответ прежней попытки не показывается и не снимает
+        // занятость новой: оба конца сверяют НОМЕР ПОПЫТКИ.
+        void Release()
+        {
+            if (checkNumber != _checkAttempt) return;
+
+            Busy = false;
+            Changed?.Invoke();
+        }
+
+        var watch = OperationWatch.Start(
+            op: "upd.check",
+            clause: "проверка обновлений",
+            limit: _operationLimit,
+            log: _log,
+            onTimeout: () => _dispatch(Release),
+            slowAfter: _slowAfter);
+
         Task.Run(() => client.Latest(language, now))
-            .ContinueWith(task => _dispatch(() =>
+            .ContinueWith(task =>
             {
-                try
+                watch.Complete();
+                _dispatch(() =>
                 {
-                    var answer = task.IsCompletedSuccessfully
-                        ? task.Result
+                    try
+                    {
+                        if (checkNumber != _checkAttempt) return;
 
-                        // Фоновая задача упала целиком (не сеть ответила отказом, а сама работа
-                        // не досчиталась): человеку — те же слова, что и у отказа сети, а след
-                        // исключения — в журнал (DEF-007: техстрока человеку не показывается).
-                        : UpdateRelease.Failed(PanelStrings.UpdateNetworkError, now) with
-                        {
-                            Technical = (task.Exception?.InnerException ?? task.Exception)?.GetType().Name
-                                        ?? nameof(System.Threading.Tasks.Task),
-                        };
+                        var answer = task.IsCompletedSuccessfully
+                            ? task.Result
 
-                    // ПОПЫТКА ЗАПОМИНАЕТСЯ ВСЕГДА — и удачная, и нет: человек обязан видеть,
-                    // что панель стучалась и чем это кончилось, а часы — знать про отступ.
-                    var attempt = new UpdateAttempt(now, answer.Ok, answer.RateLimited, answer.Ok ? string.Empty : answer.Error);
+                            // Фоновая задача упала целиком (не сеть ответила отказом, а сама работа
+                            // не досчиталась): человеку — те же слова, что и у отказа сети, а след
+                            // исключения — в журнал (DEF-007: техстрока человеку не показывается).
+                            : UpdateRelease.Failed(PanelStrings.UpdateNetworkError, now) with
+                            {
+                                Technical = (task.Exception?.InnerException ?? task.Exception)?.GetType().Name
+                                            ?? nameof(System.Threading.Tasks.Task),
+                            };
 
-                    Attempt = attempt;
-                    _lastCheck = now;
-                    _waitLogged = false;
-                    _rememberAttempt(attempt);
+                        // ПОПЫТКА ЗАПОМИНАЕТСЯ ВСЕГДА — и удачная, и нет: человек обязан видеть,
+                        // что панель стучалась и чем это кончилось, а часы — знать про отступ.
+                        var attempt = new UpdateAttempt(now, answer.Ok, answer.RateLimited, answer.Ok ? string.Empty : answer.Error);
 
-                    _log(string.Format(
-                        CultureInfo.CurrentCulture,
-                        PanelStrings.UpdateLogFormat,
-                        FailureJournal(answer)));
+                        Attempt = attempt;
+                        _lastCheck = now;
+                        _waitLogged = false;
+                        _rememberAttempt(attempt);
 
-                    // ОТКАЗ НЕ УНОСИТ ПРЕЖНИЙ ОТВЕТ: `Result` остаётся последним УДАЧНЫМ.
-                    // Иначе отказ сети стирал бы и версию, и заметки, и окно выглядело бы
-                    // как «ещё не проверялось» после настоящей работы.
-                    if (!answer.Ok) return;
+                        _log(string.Format(
+                            CultureInfo.CurrentCulture,
+                            PanelStrings.UpdateLogFormat,
+                            FailureJournal(answer)));
 
-                    Result = answer;
-                    _checkedNotes = Result.Notes;
+                        // ОТКАЗ НЕ УНОСИТ ПРЕЖНИЙ ОТВЕТ: `Result` остаётся последним УДАЧНЫМ.
+                        // Иначе отказ сети стирал бы и версию, и заметки, и окно выглядело бы
+                        // как «ещё не проверялось» после настоящей работы.
+                        if (!answer.Ok) return;
 
-                    // Отметка времени — ВСЕГДА, и у автоматической проверки тоже: именно ею
-                    // закрыто правило «не чаще раза в сутки». ⚠️ Пишется она ТОЛЬКО про удачную
-                    // проверку: отметка после отказа соврала бы («проверено», хотя нет)
-                    // и заперла бы проверку на сутки.
-                    _rememberCheckedAt(PricingDecisions.Stamp(now));
+                        Result = answer;
+                        _checkedNotes = Result.Notes;
 
-                    // «Один раз на версию» считается ДО записи новой отметки: запись затрёт
-                    // прежнюю увиденную версию, и сравнить с ней было бы уже нечем.
-                    var announce = humanRequest == false
-                        && UpdateDecisions.ShouldAnnounce(
-                            Result.Latest,
-                            _settings().UpdateSkippedVersion,
-                            Current,
-                            _settings().UpdateLatest);
+                        // Отметка времени — ВСЕГДА, и у автоматической проверки тоже: именно ею
+                        // закрыто правило «не чаще раза в сутки». ⚠️ Пишется она ТОЛЬКО про удачную
+                        // проверку: отметка после отказа соврала бы («проверено», хотя нет)
+                        // и заперла бы проверку на сутки.
+                        _rememberCheckedAt(PricingDecisions.Stamp(now));
 
-                    _remember(new UpdateTraces(
-                        Result.Latest, Result.Published, Result.PageUrl, Result.Notes, Result.NotesRaw));
+                        // «Один раз на версию» считается ДО записи новой отметки: запись затрёт
+                        // прежнюю увиденную версию, и сравнить с ней было бы уже нечем.
+                        var announce = humanRequest == false
+                            && UpdateDecisions.ShouldAnnounce(
+                                Result.Latest,
+                                _settings().UpdateSkippedVersion,
+                                Current,
+                                _settings().UpdateLatest);
 
-                    if (announce) Announce?.Invoke(Result.Latest);
-                }
-                finally
-                {
-                    Busy = false;
-                    Changed?.Invoke();
-                }
-            }));
+                        _remember(new UpdateTraces(
+                            Result.Latest, Result.Published, Result.PageUrl, Result.Notes, Result.NotesRaw));
+
+                        if (announce) Announce?.Invoke(Result.Latest);
+                    }
+                    finally
+                    {
+                        Release();
+                    }
+                });
+            });
     }
 
     /// <summary>Заметки к выпуску на языке панели — те, что взяты при последней проверке.</summary>

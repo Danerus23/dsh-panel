@@ -2,6 +2,21 @@
 
 The history of **DSH Panel 2.0**. The history starts with the first release — **2.0.0**.
 
+## 2.6.1 - 2026-12-27
+
+**A small release after 2.6.0: the balance is easier to read and several long-standing rough edges are gone.** The version in "About" is **2.6.1**.
+
+### What is new for you
+
+* **Balance from your account.** If you are signed in to your DSH account, the panel takes the balance from the account — even when no model key is set. If the account does not answer, it quietly asks by key. Next to the amount you can see where the number came from: "by account" or "by key". When neither is available, the panel names the reason — "sign in to your account" or "key not found" — instead of showing zero. The account request is limited to 12 seconds and does not hold the window.
+* **Balances in several currencies.** Amounts are shown with two decimal places. The source label is visible next to the date, and the lines no longer run into the refresh button. The warning threshold applies to the primary currency: US dollars when present in the balance, otherwise the first currency.
+* **Copies and restore.** The archive name says whether the copy is full or thin; an abandoned incomplete `.part` file is named and removed in the command-line copy too; the embedded engine version in the manifest comes from the version lock; the server self-test writes its own `panel.log`.
+* **Words and hints.** The "DSH server" card hints again talk about visible buttons; the cache limit no longer refers to someone else's app; after "Save" in photo editing a waiting word appears.
+* **Phone remote.** Drafts are cleared on sign-out and unpair; cache clearing honestly mentions unsent tasks; focus returns after the menu and archive; undo after a 409 error does not hide the row; the composer no longer runs into the feed, and the header no longer slips off screen when the keyboard opens.
+* **Reliability.** If the panel closes unexpectedly, a record of the cause stays in the log; a stalled operation releases the window's busy state on time and says it did not finish; when the engine dies quietly it leaves a report.
+* **About.** The "Build" line now shows the short commit and the build wave name — an installed build is easy to tell apart.
+
+
 ## 2.6.0 - 2026-12-26
 
 **Your DSH in your pocket — and the panel is ready for the new DSH 0.3.0 engine.** The phone remote shows live sessions and a session itself, answers the agent's questions, sends tasks and stops a run. Everything the panel does has been checked live on the new engine. Updating is calm: a safety copy is taken before anything is replaced, the result is checked live after the install, and the previous version stays on disk — you can go back to it. The panel brings its own runtime for the engine and does not touch what is already installed on your computer. Sessions stay visible in both directions between 0.2.1 and 0.3.0: moving forward or rolling back hides nothing. Update the panel from the "Update" section, as usual; the order of the next steps is written below. The version is in "About": it says **2.6.0**.

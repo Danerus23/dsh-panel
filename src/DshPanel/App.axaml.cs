@@ -159,6 +159,67 @@ public partial class App : Application
         base.OnFrameworkInitializationCompleted();
     }
 
+    private static int _fatalHandlersInstalled;
+
+    /// <summary>
+    /// ГЛОБАЛЬНЫЕ ОБРАБОТЧИКИ ПАДЕНИЯ ПАНЕЛИ (DEF-244): три двери — домен, задачи, диспетчер —
+    /// пишут строку <c>panel.fatal</c> ДО того, как процесс умрёт. До этого у падения процесса
+    /// не было ни строки в журнале, и «панель просто пропала» было нечем объяснить.
+    ///
+    /// ⚠️ Обработчик не имеет права бросить сам: его отказ во время падения некому поймать.
+    /// Строку собирает <see cref="FatalLine"/> (чистая, проверяется прогоном), пишет <see cref="WriteFatal"/>.
+    /// Доменные и диспетчерские падения процесс по-прежнему завершают — строка пишется ПЕРЕД смертью,
+    /// а не вместо неё; у необслуженной задачи исключение помечается наблюдённым, чтобы не подняться снова.
+    /// </summary>
+    internal static void InstallFatalHandlers(Action<string> log)
+    {
+        ArgumentNullException.ThrowIfNull(log);
+        if (Interlocked.Exchange(ref _fatalHandlersInstalled, 1) != 0) return;
+
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+            WriteFatal(log, "appdomain", e.ExceptionObject as Exception);
+
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+        {
+            WriteFatal(log, "task", e.Exception);
+            e.SetObserved();
+        };
+
+        // ДИСПЕТЧЕР — ЧЕРЕЗ ДВЕРЬ (UiThread): прямой Dispatcher.UIThread запрещён правилом
+        // (он создал бы диспетчер чужой нитке), поэтому подписываемся на уже захваченный.
+        var dispatcher = UiThread.Capture();
+        if (dispatcher is not null)
+        {
+            dispatcher.UnhandledException += (_, e) => WriteFatal(log, "dispatcher", e.Exception);
+        }
+    }
+
+    /// <summary>
+    /// СТРОКА <c>panel.fatal</c> (DEF-244, аудит §7): где случилось — домен/задача/диспетчер,
+    /// тип исключения и его слова. Чистая: момент приходит доводом, поэтому формат проверяется
+    /// без порчи процесса. Пустое исключение — <c>ex=unknown</c>, а не пустое поле.
+    /// </summary>
+    internal static string FatalLine(string where, Exception? error, DateTimeOffset at) =>
+        LogEvent.Error(LogCode.PanelFatal, "необработанное исключение панели")
+            .With("where", where)
+            .With("ex", error?.GetType().Name ?? "unknown")
+            .With("msg", error?.Message ?? string.Empty)
+            .Format(at);
+
+    /// <summary>Записать фатальное падение последним действием. Свой отказ не бросается наружу.</summary>
+    internal static void WriteFatal(Action<string> log, string where, Exception? error)
+    {
+        try
+        {
+            log(FatalLine(where, error, DateTimeOffset.Now));
+        }
+        catch
+        {
+            // Обработчик падения — последняя линия: его отказ некому поймать, а вторая попытка
+            // записи всё равно не гарантирована. Молчим осознанно (не глотаем чужое — своё).
+        }
+    }
+
     /// <summary>
     /// Применить тему ко ВСЕМУ приложению. Тема — свойство приложения, а не окна: иначе
     /// настройки были бы тёмными, а панель светлой.
@@ -203,6 +264,10 @@ public partial class App : Application
         var selfTest = ProgramOptions.ShellSelfTest;
         Action<string> log = selfTest is null ? PanelLog.Write : selfTest.CollectLog;
         _log = log;
+
+        // ГЛОБАЛЬНЫЕ ОБРАБОТЧИКИ ПАДЕНИЯ — ДО ВСЕГО ОСТАЛЬНОГО (DEF-244): первая же беда после
+        // этой строки обязана оставить panel.fatal, а не молчаливый выход процесса.
+        InstallFatalHandlers(log);
 
         var paths = RunContext.Current.Paths;
         Directory.CreateDirectory(paths.DataDir);

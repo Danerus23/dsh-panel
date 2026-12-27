@@ -40,31 +40,56 @@
 
   <PropertyGroup>
     <!--
-      ШТАМП СБОРКИ НЕ ЗАВИСИТ ОТ КОММИТА, ИЗ КОТОРОГО СОБРАНО (t4, 18.10.2026).
+      BUILD-ID ВОЛНЫ (DEF-331; решение владельца 26.12.2026 — «рекомендации принимаю»).
 
-      .NET по умолчанию дописывает к `ProductVersion` хеш коммита сборки
-      (`2.1.0+<sha>`, `IncludeSourceRevisionInInformationalVersion=true`). Отсюда — «один выпуск,
-      разные байты», замерено 18.10.2026 при одном и том же `<Version>2.1.0`:
-        * `dist\DshPanel.exe` (сборка CI) — `2.1.0+37878f0b…`;
-        * `upd-build\dist-next\DshPanel.exe` (цикл V-02) — `2.1.0+507675e4…`;
-        * сборка на `593ea03` — `2.1.0+593ea03e…`.
+      Версия по-прежнему bump-ится ТОЛЬКО на выпуске: `<Version>` — 2.6.0 и волной не
+      двигается. Но у сборки волны теперь есть СВОЙ ОТЛИЧИМЫЙ build-id — короткий коммит
+      плюс имя волны (`<sha7>-debt-balance`). Он и показывается в «О приложении → Сборка»
+      (ключ PhoneWebAboutBuild: телефонный экран и раздел «О программе» настроек).
 
-      Тег и коммит с ОДНИМИ И ТЕМИ ЖЕ исходниками и `<Version>` тоже расходятся байтами
-      (`AFEE15F69F2E…` против `39E7752A9857…`), и единственный вход, который у них разный, — штамп:
-      две сборки ОДНОГО коммита в разных каталогах совпадают побайтово. То есть «пересобери —
-      получишь те же байты» было неправдой ровно из-за него.
+      Прежнее правило «штамп не зависит от коммита» (t4, 18.10.2026: один выпуск — разные
+      байты, потому что .NET дописывал полный sha к ProductVersion) остаётся в силе ЧАСТИЧНО:
+      `IncludeSourceRevisionInInformationalVersion=false` — полный sha .NET не дописывает.
+      Но build-id по решению владельца собирает НАШ target: короткий коммит из git + имя
+      волны. Одна и та же пара коммит+волна даёт один и тот же build-id (сборка из разных
+      каталогов не расходится), а разные коммиты/волны — разные сборки, как и хотел владелец:
+      установленную сборку волны видно отличить. Числовая версия выпуска от build-id не
+      меняется: `<Version>` — отдельно, её трогает только выпуск.
 
-      Поэтому штамп отключён: `ProductVersion` = `<Version>` (числовая часть), а ревизия выпуска
-      живёт ТАМ, ГДЕ ЕЙ МЕСТО — в теге, в `SHA256SUMS.txt` и в описании выпуска
-      (reproducible-builds: артефакт не должен помнить, откуда его собрали).
-
-      ⚠️ **Цена названа вслух:** окно «О программе» и отчёт о проблеме больше НЕ показывают
-      «ревизию сборки» — её строку собирал хеш из `ProductVersion` (`App.Revision()`); хеша нет,
-      строки нет. У ВЫПУСКА её и не должно быть (она у всех одна — тег), а у промежуточной сборки
-      ревизию видно по коммиту, из которого она собрана.
+      Если git недоступен (или передан `-p:WaveCommit=…`), коммит берётся из свойства/
+      «unknown» — build-id не пустеет молча; проверить сборку — named-тест AboutBuildTests.
     -->
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- Имя волны — часть build-id; по умолчанию текущая волна. Переопределяется -p:WaveName=…. -->
+    <WaveName Condition="'$(WaveName)' == ''">debt-balance</WaveName>
+  </PropertyGroup>
+
+  <!--
+    BUILD-ID = КОРОТКИЙ КОММИТ + ВОЛНА. Собирается ДО GetAssemblyAttributes, чтобы
+    AssemblyInformationalVersion получил `<Version>+<build-id>` (PhoneWeb.Boot режет его по «+»:
+    version → «Версия», build → «Сборка»). Тест AboutBuildTests читает готовую сборку, а не
+    переменные MSBuild, — поэтому «обнулить build-id» ловится сборкой и тестом.
+  -->
+  <Target Name="SetWaveBuildId" BeforeTargets="GetAssemblyAttributes" Condition="'$(BuildId)' == ''">
+    <Exec Condition="'$(WaveCommit)' == ''"
+          Command="git rev-parse --short=7 HEAD"
+          WorkingDirectory="$(MSBuildThisFileDirectory)"
+          ConsoleToMSBuild="true"
+          IgnoreExitCode="true"
+          StandardOutputImportance="low"
+          StandardErrorImportance="low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="WaveCommitOutput" />
+    </Exec>
+    <PropertyGroup>
+      <WaveCommit Condition="'$(WaveCommit)' == ''">$(WaveCommitOutput.Trim())</WaveCommit>
+      <WaveCommit Condition="'$(WaveCommit)' == ''">unknown</WaveCommit>
+      <BuildId Condition="'$(BuildId)' == ''">$(WaveCommit)-$(WaveName)</BuildId>
+      <InformationalVersion>$(Version)+$(BuildId)</InformationalVersion>
+    </PropertyGroup>
+  </Target>
 
   <PropertyGroup>
     <!--

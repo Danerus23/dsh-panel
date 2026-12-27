@@ -2440,6 +2440,28 @@ public sealed class ServerController : IServerControl, IDisposable
         }
     }
 
+    /// <summary>
+    /// КАТАЛОГ ОТЧЁТОВ NODE О ФАТАЛЬНОЙ ОШИБКЕ (DEF-094) — под state прогона, отдельной папкой:
+    /// <c>state\node-reports</c>. Пусто — прогон без права на свои данные (<c>state</c> пуст): тогда
+    /// место отчёту не выбирается, и NODE_OPTIONS не ставится — граница названа, а не забыта.
+    /// </summary>
+    internal static string NodeReportDirectory(string stateDirectory) =>
+        string.IsNullOrWhiteSpace(stateDirectory) ? string.Empty : Path.Combine(stateDirectory, "node-reports");
+
+    /// <summary>
+    /// ЧТО ПИШЕТСЯ В <c>NODE_OPTIONS</c> УЗЛУ (DEF-094): при фатальной ошибке Node кладёт отчёт
+    /// <c>report-*.json</c> в каталог под state прогона. Путь — в кавычках: он может быть с пробелом.
+    /// Пусто — state нет (прогон без права): NODE_OPTIONS не трогается.
+    /// </summary>
+    internal static string NodeOptionsFor(string stateDirectory)
+    {
+        var directory = NodeReportDirectory(stateDirectory);
+
+        return directory.Length == 0
+            ? string.Empty
+            : "--report-on-fatalerror --report-directory=\"" + directory + "\"";
+    }
+
     internal bool TryStartProcess(DshEngine engine, int port, string workDir, out string error)
     {
         error = string.Empty;
@@ -2489,6 +2511,31 @@ public sealed class ServerController : IServerControl, IDisposable
         }
         // Домашний каталог движка — СВОЙ. Это и есть изоляция: панель не касается ~/.dsh владельца.
         start.Environment["DSH_HOME"] = _dshHome;
+
+        // ОТЧЁТ NODE О ФАТАЛЬНОЙ ОШИБКЕ (DEF-094): код выхода 1 с пустым хвостом перестаёт быть немым.
+        // Каталог — от ТОГО ЖЕ права, что и файл вывода: в прогоне без права state пуст, и тогда
+        // NODE_OPTIONS не ставится вовсе. Рядом с уже заданным значением (чужой NODE_OPTIONS) — не
+        // затираем: наши доводы дописываются к нему через пробел.
+        var nodeOptions = NodeOptionsFor(logsDirectory);
+        if (nodeOptions.Length > 0)
+        {
+            try
+            {
+                Directory.CreateDirectory(NodeReportDirectory(logsDirectory));
+            }
+            catch (Exception failure)
+            {
+                // Каталог отчёта не завести — запуск от этого не отменяется: отчёт — улика, а не условие.
+                _log("отчёт Node: каталог не создался (" + failure.GetType().Name + "): "
+                    + DisplayMask.Path(NodeReportDirectory(logsDirectory)));
+            }
+
+            var existing = start.Environment.TryGetValue("NODE_OPTIONS", out var configured) ? configured : string.Empty;
+
+            start.Environment["NODE_OPTIONS"] = string.IsNullOrWhiteSpace(existing)
+                ? nodeOptions
+                : existing.TrimEnd() + " " + nodeOptions;
+        }
 
         // PATH собираем сами: движок зовёт npm и pnpm, а панель могла быть запущена раньше, чем
         // Node появился в окружении (урок v1: после установки сервер не поднимался до перезапуска).

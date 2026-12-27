@@ -401,6 +401,228 @@ public class IsolationRepairTests
             TempRoots.Remove(root);
         }
     }
+    // ---- DEF-214/217/212 (волна «долги + баланс») --------------------------------------
+
+    [Fact]
+    public void Имя_архива_следует_составу_копии()
+    {
+        var root = TempRoots.For("bad-day-214-name");
+
+        try
+        {
+            var (paths, work) = Fixture(root, "проекты");
+            var settings = new PanelSettings
+            {
+                BackupFolder = paths.BackupsDir,
+                ServerWorkingDir = work,
+            };
+
+            BackupController Controller(Func<DshEngine?> engine) => new(
+                paths, () => settings, allowed: true, mayTakeMachineEngineData: false,
+                locateEngine: engine,
+                clock: () => new DateTimeOffset(2026, 11, 19, 10, 0, 0, TimeSpan.Zero),
+                confineToRunRoot: true);
+
+            // ДВИЖКА НЕТ — копия тонкая, и имя обязано сказать «тонкая», а не «-full» (DEF-214).
+            var thin = Controller(() => null).NextArchivePath();
+            Assert.Equal("dsh2-backup-2026-11-19-100000-thin.zip", Path.GetFileName(thin));
+
+            // СВОЙ движок под корнем — копия с движком, имя «-full»: одно правило, два исхода.
+            var engine = OwnEngineUnder(paths, "0.2.1-rc.2");
+            var full = Controller(() => engine).NextArchivePath();
+            Assert.Equal("dsh2-backup-2026-11-19-100000-full.zip", Path.GetFileName(full));
+        }
+        finally
+        {
+            TempRoots.Remove(root);
+        }
+    }
+
+    [Fact]
+    public void Встроенный_движок_в_группе_панели_пишет_версию_из_замка()
+    {
+        var root = TempRoots.For("bad-day-217-panel-engine");
+        var machine = TempRoots.For("bad-day-217-node");
+        var archiveRoot = TempRoots.For("bad-day-217-copy");
+
+        try
+        {
+            var (paths, work) = Fixture(root, "проекты");
+            const string version = "0.2.1-rc.2";
+
+            // СВОЙ движок лежит ВНУТРИ корня (группа панели), а Node — ВНЕ корня: машинный без
+            // права не берётся, поэтому отдельной группы движка в плане НЕТ (как в S01 bad-day).
+            var dsh = Path.Combine(
+                OwnEngine.VersionDir(paths.EngineDir, version), "node_modules", "@deepseek-ai", "dsh");
+            Write(Path.Combine(dsh, "lib", "bin.js"), "// own\n");
+
+            // Version in package.json is deliberately wrong: the version must come from the LOCK.
+            Write(Path.Combine(dsh, "package.json"), "{\"version\":\"9.9.9\"}\n");
+            var node = Path.Combine(machine, "node.exe");
+            Write(node, "MZ\n");
+            var engine = new DshEngine(node, Path.Combine(dsh, "lib", "bin.js"));
+
+            var plan = BackupPlanner.Full(paths, work, engine, mayTakeMachineEngineData: false);
+            Assert.DoesNotContain(plan.Roots, root => BackupRootKinds.IsEngine(root.Kind));
+
+            var archive = Path.Combine(archiveRoot, "embedded.zip");
+            var copy = BackupEngine.Run(plan, new BackupRequest(archive), paths, engine);
+            Assert.True(copy.Ok, copy.Summary());
+
+            var manifest = ZipReader.ReadManifestOnly(archive).Manifest;
+            Assert.NotNull(manifest);
+            // Отдельной группы движка нет (флаг WithEngine — про группу), но файлы движка в копии
+            // есть: версия обязана быть в описи (DEF-217).
+            Assert.Equal(version, manifest.Versions["dsh"]);
+
+            // Накат читает ту же версию и говорит «та же», а не «не записана».
+            Assert.Equal(
+                string.Format(
+                    System.Globalization.CultureInfo.CurrentCulture,
+                    PanelStrings.RestoreVersionSameFormat, version),
+                RestoreEngine.VersionNote(manifest.Versions["dsh"], version));
+        }
+        finally
+        {
+            TempRoots.Remove(root);
+            TempRoots.Remove(machine);
+            TempRoots.Remove(archiveRoot);
+        }
+    }
+
+    [Fact]
+    public void Headless_копия_называет_и_убирает_брошенный_part()
+    {
+        var root = TempRoots.For("bad-day-f6-part");
+
+        try
+        {
+            _ = Fixture(root, "проекты");
+            var context = RunContext.Create(RunRequest.Parse(new[] { "--run-root", root }, _ => null));
+            var folder = Path.Combine(root, "copies");
+            Directory.CreateDirectory(folder);
+
+            var stray = Path.Combine(folder, "dsh2-backup-2026-11-19-100000-full.zip.part");
+            File.WriteAllText(stray, "недоделанная копия\n");
+
+            var probe = new ServerProbe(
+                ListenerPid: _ => 0,
+                Listeners: () => Array.Empty<PortTable.Listener>(),
+                CommandLine: _ => string.Empty,
+                ProcessName: _ => string.Empty,
+                StartTicks: _ => 0,
+                AnswersFingerprint: _ => false);
+
+            var output = new StringWriter();
+            var console = Console.Out;
+            int code;
+            Console.SetOut(output);
+            try { code = HeadlessRun.Run(new[] { "--backup", folder }, probe, context: context); }
+            finally { Console.SetOut(console); }
+
+            var text = output.ToString();
+            Assert.True(code == 0, "headless-копия отказала: " + text);
+
+            // БРОШЕННЫЙ .part НАЗВАН В ОТЧЁТЕ (журнал) И УБРАН ДО НАЧАЛА КОПИИ (DEF-212).
+            Assert.Contains(Path.GetFileName(stray), text, StringComparison.Ordinal);
+            Assert.False(File.Exists(stray), "брошенный .part остался на диске");
+            Assert.Empty(Directory.GetFiles(folder, "*.part"));
+            Assert.Single(Directory.GetFiles(folder, "*.zip"));
+        }
+        finally
+        {
+            TempRoots.Remove(root);
+        }
+    }
+
+    /// <summary>
+    /// ГАРД ИЗОЛЯЦИИ ПОСЛЕ ИНЦИДЕНТА t14: headless-копия зовёт Refresh/SweepParts ТОЛЬКО по
+    /// пути `--backup`; папка копий из настроек (sentinel) НЕ читается и НЕ трогается.
+    ///
+    /// Sentinel — подставной каталог под ВРЕМЕННЫМ корнем прогона (не живые «Документы»
+    /// владельца): в нём лежит `.part`-маркер и чужая копия. Если бы `Refresh` шёл по
+    /// `settings.BackupFolder`, маркер был бы назван в отчёте и убран; тест требует обратного —
+    /// маркер цел, содержимое и список файлов не изменились, отчёт его не называет, а
+    /// `.part` пути `--backup` назван и убран. Мутация «вернуть Refresh по настройке» красна.
+    /// </summary>
+    [Fact]
+    public void Headless_копия_чистит_только_путь_backup_а_папку_из_настроек_не_читает()
+    {
+        var root = TempRoots.For("bad-day-t20-guard");
+
+        try
+        {
+            var (paths, work) = Fixture(root, "проекты");
+
+            // SENTINEL — ПОДСТАВНАЯ папка копий, НЕ «Документы» владельца: всё под временным
+            // корнем прогона, сносится TempRoots.Remove. В ней два маркера: .part и архив.
+            var sentinel = Path.Combine(root, "sentinel-owner-backups");
+            Directory.CreateDirectory(sentinel);
+            var sentinelPart = Path.Combine(sentinel, "owner-sentinel.zip.part");
+            const string marker = "чужой .part: его нельзя ни называть, ни убирать\n";
+            File.WriteAllText(sentinelPart, marker);
+            var sentinelArchive = Path.Combine(sentinel, "старая-копия.zip");
+            File.WriteAllText(sentinelArchive, "чужая копия\n");
+            var sentinelSeenAt = Directory.GetLastWriteTimeUtc(sentinel);
+            var sentinelFiles = Directory.GetFiles(sentinel).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+
+            // НАСТРОЙКИ ПРОГОНА: папка копий по умолчанию — sentinel (как у владельца — его папка).
+            var store = new SettingsStore(paths.SettingsFile);
+            Assert.True(
+                store.Save(new PanelSettings { BackupFolder = sentinel, ServerWorkingDir = work }),
+                "настройки прогона не записались");
+            var loaded = new SettingsStore(paths.SettingsFile).Load();
+            Assert.True(loaded.Ok);
+            Assert.Equal(sentinel, loaded.Settings.BackupFolder);
+
+            var context = RunContext.Create(RunRequest.Parse(new[] { "--run-root", root }, _ => null));
+            var folder = Path.Combine(root, "copies");
+            Directory.CreateDirectory(folder);
+            var stray = Path.Combine(folder, "dsh2-backup-2026-11-19-100000-full.zip.part");
+            File.WriteAllText(stray, "недоделанная копия\n");
+
+            var probe = new ServerProbe(
+                ListenerPid: _ => 0,
+                Listeners: () => Array.Empty<PortTable.Listener>(),
+                CommandLine: _ => string.Empty,
+                ProcessName: _ => string.Empty,
+                StartTicks: _ => 0,
+                AnswersFingerprint: _ => false);
+
+            var output = new StringWriter();
+            var console = Console.Out;
+            int code;
+            Console.SetOut(output);
+            try { code = HeadlessRun.Run(new[] { "--backup", folder }, probe, context: context); }
+            finally { Console.SetOut(console); }
+
+            var text = output.ToString();
+            Assert.True(code == 0, "headless-копия отказала: " + text);
+
+            // ПУТЬ `--backup` ОБСЛУЖЕН: свой .part назван и убран, копия легла туда же.
+            Assert.Contains(Path.GetFileName(stray), text, StringComparison.Ordinal);
+            Assert.False(File.Exists(stray), "брошенный .part пути --backup остался");
+            Assert.Empty(Directory.GetFiles(folder, "*.part"));
+            Assert.Single(Directory.GetFiles(folder, "*.zip"));
+
+            // ПАПКА ИЗ НАСТРОЕК НЕ ЧИТАЛАСЬ И НЕ ТРОГАЛАСЬ: маркеры целы, список тот же,
+            // время каталога то же, отчёт её не называет.
+            Assert.True(File.Exists(sentinelPart), "sentinel .part убран: Refresh/SweepParts шёл по settings.BackupFolder");
+            Assert.Equal(marker, File.ReadAllText(sentinelPart));
+            Assert.True(File.Exists(sentinelArchive), "sentinel-архив исчез");
+            Assert.Equal(sentinelFiles, Directory.GetFiles(sentinel).OrderBy(x => x, StringComparer.Ordinal).ToArray());
+            Assert.Equal(sentinelSeenAt, Directory.GetLastWriteTimeUtc(sentinel));
+            Assert.DoesNotContain(Path.GetFileName(sentinelPart), text, StringComparison.Ordinal);
+            Assert.DoesNotContain(sentinelArchive, text, StringComparison.Ordinal);
+            Assert.DoesNotContain(sentinel, text, StringComparison.Ordinal);
+        }
+        finally
+        {
+            TempRoots.Remove(root);
+        }
+    }
+
+
     // ---- helpers ---------------------------------------------------------------------------
 
     private static (AppPaths Paths, string Work) Fixture(string root, string workName)

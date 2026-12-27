@@ -341,8 +341,29 @@ public static class BackupEngine
 
     // --- опись ---------------------------------------------------------------
 
+    /// <summary>
+    /// ЕСТЬ ЛИ ФАЙЛЫ ДВИЖКА В КОПИИ ПО ЭТОМУ ПЛАНУ (DEF-217) — по СОСТАВУ, а не по виду группы:
+    /// либо он едет своей группой (<see cref="BackupRootKinds.IsEngine"/>), либо его пакет лежит
+    /// внутри другой группы (в изолированном прогоне — внутри группы панели). Во втором случае
+    /// отдельной группы движка нет, но файлы движка в копии есть, и версия обязана это знать.
+    /// </summary>
+    public static bool EngineInPlan(BackupPlan plan, DshEngine? engine)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+
+        if (engine is null) return false;
+        if (plan.Roots.Any(root => BackupRootKinds.IsEngine(root.Kind))) return true;
+
+        var npm = BackupPlanner.NpmDirectory(engine);
+        return npm is not null && plan.Roots.Any(root => BackupPlanner.IsInside(npm, root.Directory));
+    }
+
     private static BackupManifest BuildManifest(BackupPlan plan, AppPaths paths, DshEngine? engine, bool live)
     {
+        // WithEngine — про ОТДЕЛЬНУЮ группу движка (как и было): движок внутри группы панели
+        // отдельной группой не идёт, и его наличие в копии несёт versions (DEF-217), а не флаг.
+        var withEngine = plan.Roots.Any(root => BackupRootKinds.IsEngine(root.Kind));
+
         var manifest = new BackupManifest
         {
             CreatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
@@ -351,7 +372,7 @@ public static class BackupEngine
             Machine = Environment.MachineName,
             User = Environment.UserName,
             Windows = Environment.OSVersion.VersionString,
-            WithEngine = plan.Roots.Any(root => BackupRootKinds.IsEngine(root.Kind)),
+            WithEngine = withEngine,
             WithSessions = plan.Roots.Any(root => root.Kind == BackupRootKind.DshHome),
 
             // Заполняется ПО ЗАПИСЯМ АРХИВА в двери описи (см. ниже): до записи честного ответа
@@ -398,8 +419,7 @@ public static class BackupEngine
         // машинная установка без права): накат читал «копия снята сервером DSH X — той же версии»
         // и предлагал «поставить ту же», хотя внутри архива движка нет. Теперь ноль версий = «движка
         // в копии нет», и VersionNote говорит именно это.
-        var withEngine = plan.Roots.Any(root => BackupRootKinds.IsEngine(root.Kind));
-        FillVersions(manifest, engine, withEngine);
+        FillVersions(manifest, plan, engine, paths);
         return manifest;
     }
 
@@ -429,18 +449,29 @@ public static class BackupEngine
     /// у программ значило бы запускать чужие процессы во время копии. v1 так делала; в 2.0
     /// это названо, а не унаследовано молча.
     /// </summary>
-    private static void FillVersions(BackupManifest manifest, DshEngine? engine, bool withEngine)
+    private static void FillVersions(BackupManifest manifest, BackupPlan plan, DshEngine? engine, AppPaths paths)
     {
         // ДВИЖКА В КОПИИ НЕТ — И ВЕРСИИ ЕГО В ОПИСИ НЕТ (t26, F3). Иначе накат читает версию
         // машинной установки как «движок внутри» и сравнивает её с той, что стоит сейчас.
-        if (!withEngine) return;
+        // ДВИЖКА В КОПИИ НЕТ — И ВЕРСИИ ЕГО В ОПИСИ НЕТ (t26, F3). Иначе накат читает версию
+        // машинной установки как «движок внутри» и сравнивает её с той, что стоит сейчас.
+        // Состав берётся по плану (DEF-217): движок может ехать и внутри группы панели.
+        if (engine is null || !EngineInPlan(plan, engine)) return;
 
-        var npm = engine is null ? null : BackupPlanner.NpmDirectory(engine);
+        var npm = BackupPlanner.NpmDirectory(engine);
         if (npm is null) return;
+
+        // ВСТРОЕННЫЙ ДВИЖОК (свой, под engineDir) — ВЕРСИЯ ИЗ ЗАМКА (DEF-217): папка версии
+        // названа по замку, для этой версии есть проверенный набор. Прежде версия бралась
+        // только из package.json, а у движка внутри группы панели не бралась вовсе.
+        var ownVersion = OwnEngine.VersionFolder(engine.BinPath, paths.EngineDir);
+        if (ownVersion.Length > 0 && EngineTreeLocks.Load().Has(ownVersion))
+            manifest.Versions["dsh"] = ownVersion;
+        else
+            Put(manifest, "dsh", Path.Combine(npm, "node_modules", "@deepseek-ai", "dsh"));
 
         // Пакеты глобальной установки лежат ПОД каталогом, который мы кладём в копию:
         // `%APPDATA%\npm\node_modules\@deepseek-ai\dsh`.
-        Put(manifest, "dsh", Path.Combine(npm, "node_modules", "@deepseek-ai", "dsh"));
         Put(manifest, "npm", Path.Combine(npm, "node_modules", "npm"));
         Put(manifest, "pnpm", Path.Combine(npm, "node_modules", "pnpm"));
     }

@@ -26,6 +26,12 @@ public enum BalanceFace
     /// <summary>Файла ключа модели нет — спрашивать нечего.</summary>
     NoKey,
 
+    /// <summary>Аккаунт не вошёл, а ключ не найден: причина — «войдите в аккаунт» (t16).</summary>
+    AccountSignedOut,
+
+    /// <summary>Ключ не найден, а аккаунт не дал баланса: причина — «ключ не найден» (t16).</summary>
+    KeyNotFound,
+
     /// <summary>Сервер DSH отверг ключ модели (401/403) — это НЕ «счёт исчерпан».</summary>
     KeyRejected,
 
@@ -66,7 +72,9 @@ public static class BalanceRows
         if (!result.Ok)
         {
             if (result.Rejected) return BalanceFace.KeyRejected;
-            if (result.KeyMissing) return BalanceFace.NoKey;
+            if (result.KeyMissing)
+                return result.AccountSignedOut ? BalanceFace.AccountSignedOut : BalanceFace.KeyNotFound;
+            if (result.AccountSignedOut) return BalanceFace.AccountSignedOut;
 
             return result.Error.Length > 0 ? BalanceFace.Failed : BalanceFace.NotRequested;
         }
@@ -86,6 +94,8 @@ public static class BalanceRows
 
         BalanceFace.NotRequested => PanelStrings.BalanceNotRequested,
         BalanceFace.NoKey => PanelStrings.DetailsKeyMissing,
+        BalanceFace.AccountSignedOut => PanelStrings.BalanceAccountSignedOut,
+        BalanceFace.KeyNotFound => PanelStrings.BalanceKeyNotFound,
 
         // КОРОТКОЕ «Счёт недоступен» — слово владельца для отвергнутого ключа (R4): длинная
         // инструкция живёт в подсказке и в подробностях, а строка остаётся читаемой.
@@ -136,6 +146,23 @@ public static class BalanceRows
                 threshold.ToString("0.00", System.Globalization.CultureInfo.CurrentCulture),
                 currency)
             : null;
+
+    /// <summary>
+    /// ПОДРОБНОСТЬ БЕЗ ПОВТОРА ОТМЕТКИ «обновлено HH:mm» (t25, DEF-347): контроллер уже
+    /// вписывает дату в Detail (t16), а плитка показывает её отдельной тихой строкой; две даты —
+    /// лишняя строка и шум. Срезаем только точный хвост « · {checked}» или равную строку.
+    /// </summary>
+    public static string DetailWithoutChecked(string detailText, string checkedText)
+    {
+        if (detailText.Length == 0 || checkedText.Length == 0) return detailText;
+        if (string.Equals(detailText, checkedText, StringComparison.Ordinal)) return string.Empty;
+
+        var suffix = " · " + checkedText;
+        return detailText.EndsWith(suffix, StringComparison.Ordinal)
+            ? detailText[..^suffix.Length]
+            : detailText;
+    }
+
 
     /// <summary>Строка «Порог» в подробностях: число и код валюты как отдал сервер.</summary>
     public static string ThresholdText(decimal threshold, string currency)

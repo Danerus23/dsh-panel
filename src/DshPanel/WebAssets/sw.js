@@ -11,8 +11,8 @@
 // Оболочка `/` НЕ входит в PRECACHE (её нет на диске: её собирает калитка с boot), манифест
 // остаётся вне PRECACHE (DEF-269/283), `/api/*` не кэшируется и не перехватывается.
 
-const CACHE = "dsh-phone-ea24096575326e99";
-const PRECACHE = ["/assets/icon-192.png","/assets/icon-512.png","/assets/icon-maskable-512.png","/assets/main-B2hjFnVB.js","/assets/main-CZuimCVP.css","/assets/offline.css","/assets/offline.html","/assets/offline.js"];
+const CACHE = "dsh-phone-774b664851c4b4bd";
+const PRECACHE = ["/assets/icon-192.png","/assets/icon-512.png","/assets/icon-maskable-512.png","/assets/main-DlAkGI8T.js","/assets/main-Dvcliljl.css","/assets/offline.css","/assets/offline.html","/assets/offline.js"];
 const OFFLINE = "/assets/offline.html";
 /** Ключ оболочки: один и тот же для `/`, `/?session=…`, `/?new=1` — boot даёт калитка. */
 const SHELL = "/";

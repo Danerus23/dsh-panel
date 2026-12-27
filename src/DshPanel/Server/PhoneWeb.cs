@@ -477,6 +477,9 @@ public static class PhoneWeb
         nameof(PanelStrings.PhoneWebQueueEdit),
         nameof(PanelStrings.PhoneWebQueueEditLabel),
         nameof(PanelStrings.PhoneWebQueueSave),
+        // Волна долгов (26.12.2026, DEF-188): ожидание после «Сохранить» фото-пункта.
+        // Слово зовёт только веб (t5), поэтому оно литералом — как слова кэша ниже, без члена PanelStrings.
+        "PhoneWebQueueSaving",
         nameof(PanelStrings.PhoneWebQueueCancel),
         nameof(PanelStrings.PhoneQueueSaved),
         nameof(PanelStrings.PhoneQueueEditFailedFormat),

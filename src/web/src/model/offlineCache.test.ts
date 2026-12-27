@@ -237,6 +237,29 @@ describe("t37 офлайн-кэш", () => {
     expect(window.localStorage.getItem("dsh.phone.offlineQueue"), "ключ очереди снят").toBeNull();
     expect(getOfflineQueueSnapshot(), "снимок в памяти тоже пуст").toHaveLength(0);
   });
+  it("DEF-325: полная очистка снимает и черновики — общий путь 401/отвязки и «Очистить кэш»", () => {
+    window.localStorage.setItem(
+      "dsh.phone.draft.new",
+      JSON.stringify({ v: 1, text: "неотправленная задача", requestId: "r1", savedAt: 1 }),
+    );
+    window.localStorage.setItem(
+      "dsh.phone.draft.session-done",
+      JSON.stringify({ v: 1, text: "правка сессии", requestId: "r2", savedAt: 2 }),
+    );
+    window.localStorage.setItem("dsh.phone.theme", "dark");
+
+    clearOfflineCache();
+
+    expect(
+      window.localStorage.getItem("dsh.phone.draft.new"),
+      "черновик нового разговора снят",
+    ).toBeNull();
+    expect(
+      window.localStorage.getItem("dsh.phone.draft.session-done"),
+      "черновик сессии снят",
+    ).toBeNull();
+    expect(window.localStorage.getItem("dsh.phone.theme"), "не черновик — цел").toBe("dark");
+  });
 });
 
 /** Запись сессии с заданным временем снимка — для проверки LRU-порядка. */

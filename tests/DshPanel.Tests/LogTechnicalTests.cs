@@ -3,9 +3,15 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
+using DshPanel.Agents;
+using DshPanel.Balance;
+using DshPanel.Isolation;
 using DshPanel.Issue;
 using DshPanel.Server;
+using DshPanel.Settings;
 using DshPanel.Shell;
+using DshPanel.Update;
 using Xunit;
 
 namespace DshPanel.Tests;
@@ -458,6 +464,296 @@ public class LogTechnicalTests
         Assert.Contains("LogCode.UiOperationFailed", code, StringComparison.Ordinal);
     }
 
+    // ---------------------------------------------------------------- 7. падение панели (DEF-244)
+
+    /// <summary>
+    /// ПАДЕНИЕ ПАНЕЛИ ОСТАВЛЯЕТ СТРОКУ `panel.fatal` (DEF-244): строка называет, ГДЕ случилось
+    /// (appdomain/task/dispatcher), тип исключения и его слова; пишется перед смертью процесса,
+    /// а не вместо неё. Мутация «убрать обработчик» роняет соседнюю проверку «Три_двери_...».
+    /// </summary>
+    [Fact]
+    public void Обработчик_необработанного_пишет_panel_fatal()
+    {
+        var line = App.FatalLine("appdomain", new InvalidOperationException("boom"), At);
+
+        Assert.Contains(" E panel.fatal ", line, StringComparison.Ordinal);
+        Assert.Contains("where=appdomain", line, StringComparison.Ordinal);
+        Assert.Contains("ex=InvalidOperationException", line, StringComparison.Ordinal);
+        Assert.Contains("msg=boom", line, StringComparison.Ordinal);
+
+        // Исключения нет — поле не пустое, а честно «неизвестно».
+        Assert.Contains("ex=unknown", App.FatalLine("task", null, At), StringComparison.Ordinal);
+
+        // Дверь писателя: строка уходит в переданный журнал целиком.
+        var written = new List<string>();
+        App.WriteFatal(written.Add, "dispatcher", new ArgumentException("bad"));
+        var single = Assert.Single(written);
+        Assert.Contains("panel.fatal", single, StringComparison.Ordinal);
+        Assert.Contains("where=dispatcher", single, StringComparison.Ordinal);
+
+        // И это не «формат есть, а подключения нет»: все три двери подписаны в StartPanel.
+        // Мутация «убрать обработчик» обязана уронить ИМЕННО эту проверку.
+        var app = File.ReadAllText(SourceFile("src", "DshPanel", "App.axaml.cs"));
+        Assert.Contains("AppDomain.CurrentDomain.UnhandledException", app, StringComparison.Ordinal);
+        Assert.Contains("TaskScheduler.UnobservedTaskException", app, StringComparison.Ordinal);
+        // Диспетчер — ТОЛЬКО через дверь UiThread (прямой Dispatcher.UIThread запрещён её сторожем).
+        Assert.Contains("UiThread.Capture()", app, StringComparison.Ordinal);
+        Assert.Contains("dispatcher.UnhandledException +=", app, StringComparison.Ordinal);
+        Assert.Contains("InstallFatalHandlers(log)", app, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// ТРИ ДВЕРИ ПАДЕНИЯ ПОДКЛЮЧЕНЫ В StartPanel (DEF-244): домен, необслуженная задача и
+    /// диспетчер. Проверка по исходнику — мутация «убрать обработчик» обязана её уронить.
+    /// </summary>
+    [Fact]
+    public void Три_двери_падения_подключены_в_StartPanel()
+    {
+        var app = File.ReadAllText(SourceFile("src", "DshPanel", "App.axaml.cs"));
+
+        Assert.Contains("AppDomain.CurrentDomain.UnhandledException", app, StringComparison.Ordinal);
+        Assert.Contains("TaskScheduler.UnobservedTaskException", app, StringComparison.Ordinal);
+        Assert.Contains("UiThread.Capture()", app, StringComparison.Ordinal);
+        Assert.Contains("dispatcher.UnhandledException +=", app, StringComparison.Ordinal);
+        Assert.Contains("InstallFatalHandlers(log)", app, StringComparison.Ordinal);
+    }
+
+    // ---------------------------------------------------------------- 8. сторож у операций (DEF-246)
+
+    /// <summary>
+    /// СТОРОЖ БАЛАНСА СНИМАЕТ ЗАНЯТОСТЬ ПО СРОКУ (DEF-246, аудит §7.5: 25 с / 10 с): подставной
+    /// клиент стоит дольше срока — окно оживает (Busy=false), в журнале wd.timeout op=bal.refresh
+    /// state=reset, и до срока было wd.slow. Мутация «убрать сторожа из BalanceController» красная.
+    /// </summary>
+    [Fact]
+    public void Сторож_баланса_снимает_занятость_по_сроку()
+    {
+        var root = TempRoots.For("log-t8-balance");
+
+        try
+        {
+            Directory.CreateDirectory(root);
+            var credentials = Path.Combine(root, ".credentials.yaml");
+            File.WriteAllText(credentials, "DEEPSEEK_API_KEY: sk-test-0000000000000000\n");
+
+            var logged = new List<string>();
+            using var client = new BlockingBalanceClient();
+            using var controller = new BalanceController(
+                client,
+                credentials,
+                () => new PanelSettings(),
+                allowed: true,
+                clock: () => At,
+                dispatch: action => action(),
+                log: line => { lock (logged) logged.Add(line); },
+                notify: (_, _, _) => { },
+                operationLimit: TimeSpan.FromMilliseconds(120),
+                slowAfter: TimeSpan.FromMilliseconds(60));
+
+            controller.Refresh();
+
+            var until = DateTime.UtcNow.AddSeconds(10);
+            while (controller.Busy && DateTime.UtcNow < until) Thread.Sleep(10);
+
+            Assert.False(controller.Busy, "сторож не снял занятость баланса по сроку");
+
+            string[] lines;
+            lock (logged) lines = logged.ToArray();
+
+            var timeout = Assert.Single(lines, line => line.Contains("wd.timeout", StringComparison.Ordinal));
+            Assert.Contains("op=bal.refresh", timeout, StringComparison.Ordinal);
+            Assert.Contains("state=reset", timeout, StringComparison.Ordinal);
+            Assert.Contains(lines, line => line.Contains("wd.slow", StringComparison.Ordinal));
+
+            client.Release();
+            Assert.True(client.WaitFinished(TimeSpan.FromSeconds(5)), "подставной клиент не отпущен");
+        }
+        finally
+        {
+            TempRoots.Remove(root);
+        }
+    }
+
+    /// <summary>
+    /// СТОРОЖ ПРОВЕРКИ ОБНОВЛЕНИЙ СНИМАЕТ ЗАНЯТОСТЬ ПО СРОКУ (DEF-246, аудит §7.5: 30 с / 10 с):
+    /// подставной клиент стоит дольше срока — Busy=false, в журнале wd.timeout op=upd.check state=reset.
+    /// </summary>
+    [Fact]
+    public void Сторож_проверки_обновлений_снимает_занятость_по_сроку()
+    {
+        var logged = new List<string>();
+        using var client = new BlockingUpdateClient();
+        using var controller = new UpdateController(
+            client,
+            () => new PanelSettings(),
+            () => "ru",
+            () => "2.0.0",
+            allowed: true,
+            clock: () => At,
+            dispatch: action => action(),
+            log: line => { lock (logged) logged.Add(line); },
+            remember: _ => { },
+            rememberCheckedAt: _ => { },
+            isolatedRun: false,
+            rememberAttempt: _ => { },
+            operationLimit: TimeSpan.FromMilliseconds(120),
+            slowAfter: TimeSpan.FromMilliseconds(60));
+
+        controller.Check();
+
+        var until = DateTime.UtcNow.AddSeconds(10);
+        while (controller.Busy && DateTime.UtcNow < until) Thread.Sleep(10);
+
+        Assert.False(controller.Busy, "сторож не снял занятость проверки обновлений по сроку");
+
+        string[] lines;
+        lock (logged) lines = logged.ToArray();
+
+        var timeout = Assert.Single(lines, line => line.Contains("wd.timeout", StringComparison.Ordinal));
+        Assert.Contains("op=upd.check", timeout, StringComparison.Ordinal);
+        Assert.Contains("state=reset", timeout, StringComparison.Ordinal);
+        Assert.Contains(lines, line => line.Contains("wd.slow", StringComparison.Ordinal));
+
+        client.Release();
+    }
+
+    /// <summary>
+    /// КОПИЯ — ТОЛЬКО wd.slow, БЕЗ СНЯТИЯ (DEF-246, аудит §7.5: 30 мин): в контроллере стоит
+    /// StartSlow, жёсткого срока нет. Мутация «убрать сторож копии» красная.
+    /// </summary>
+    [Fact]
+    public void Сторож_копии_только_предупреждает()
+    {
+        var code = File.ReadAllText(SourceFile("src", "DshPanel", "Backup", "BackupController.cs"));
+
+        Assert.Contains(
+            "OperationWatch.StartSlow(\"bk.copy\", \"снятие копии\", TimeSpan.FromMinutes(30), _log)",
+            code,
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// НАКАТ — ТОЛЬКО wd.slow, БЕЗ СНЯТИЯ (DEF-246, аудит §7.5: 15 мин): в контроллере стоит
+    /// StartSlow, жёсткого срока нет. Мутация «убрать сторож наката» красная.
+    /// </summary>
+    [Fact]
+    public void Сторож_наката_только_предупреждает()
+    {
+        var code = File.ReadAllText(SourceFile("src", "DshPanel", "Backup", "BackupController.cs"));
+
+        Assert.Contains(
+            "OperationWatch.StartSlow(\"bk.restore\", \"накат копии\", TimeSpan.FromMinutes(15), _log)",
+            code,
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// СТОРОЖ ТОЛЬКО ВНИМАНИЕМ (StartSlow, DEF-246): у копии/наката срока нет — после slowAfter
+    /// одна строка wd.slow, ни wd.timeout, ни снятия даже через много времени; сказано один раз.
+    /// </summary>
+    [Fact]
+    public void Сторож_медленный_без_срока_не_снимает()
+    {
+        var log = new List<string>();
+        var start = At;
+
+        using var watch = OperationWatch.ForTestSlow(
+            "bk.copy", "снятие копии", TimeSpan.FromMinutes(30), log.Add, clock: () => start);
+
+        watch.Check(start.AddMinutes(31));
+
+        var line = Assert.Single(log);
+        Assert.Contains("wd.slow", line, StringComparison.Ordinal);
+        Assert.Contains("op=bk.copy", line, StringComparison.Ordinal);
+        Assert.Contains("state=running", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("wd.timeout", line, StringComparison.Ordinal);
+        Assert.False(watch.TimedOut);
+
+        // Второй осмотр после сказанного — молчит: «сказали один раз» держится флагом.
+        watch.Check(start.AddMinutes(120));
+        Assert.Single(log);
+    }
+
+    /// <summary>
+    /// УЗЕЛ ПОЛУЧАЕТ ОТЧЁТ О ФАТАЛЬНОЙ ОШИБКЕ (DEF-094): NODE_OPTIONS=--report-on-fatalerror
+    /// --report-directory=<state>\node-reports — каталог ПОД state прогона, не каталог владельца;
+    /// без права (state пуст) NODE_OPTIONS не ставится. Живой report не провоцируется — граница названа.
+    /// </summary>
+    [Fact]
+    public void Окружение_узла_получает_отчёт_о_падении()
+    {
+        var state = Path.Combine(Path.GetTempPath(), "dsh-t8-node-report");
+        var options = ServerController.NodeOptionsFor(state);
+
+        Assert.Contains("--report-on-fatalerror", options, StringComparison.Ordinal);
+        Assert.Contains(
+            "--report-directory=\"" + Path.Combine(state, "node-reports") + "\"",
+            options,
+            StringComparison.Ordinal);
+        Assert.Equal(string.Empty, ServerController.NodeOptionsFor(string.Empty));
+
+        // И это не «написано, но не подключено»: окружение узла получает именно эти доводы.
+        var code = File.ReadAllText(SourceFile("src", "DshPanel", "Server", "ServerController.cs"));
+        Assert.Contains("start.Environment[\"NODE_OPTIONS\"]", code, StringComparison.Ordinal);
+        Assert.Contains("NodeOptionsFor(logsDirectory)", code, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// ЖИВАЯ ПРОВЕРКА ОКРУЖЕНИЯ, НЕ ПАДЕНИЯ (DEF-094): подставной «движок» — настоящий node
+    /// в своём временном корне — пишет process.env.NODE_OPTIONS в файл; доводы отчёта дошли до
+    /// узла-движка через хост. Сам fatal-report НЕ провоцируется: это названная граница.
+    /// </summary>
+    [Fact]
+    public void Подставной_движок_видит_отчёт_в_окружении()
+    {
+        var node = DshEngine.FindNode();
+        if (node is null) Assert.Skip("на машине нет Node — окружение узла нечем проверить");
+
+        var root = TempRoots.For("log-t8-node-env");
+        var paths = AppPaths.Under(root);
+
+        try
+        {
+            Directory.CreateDirectory(root);
+
+            var seen = Path.Combine(root, "node-options.txt");
+            var stub = Path.Combine(root, "stub.js");
+            File.WriteAllText(stub,
+                "require('node:fs').writeFileSync(" + System.Text.Json.JsonSerializer.Serialize(seen)
+                + ", process.env.NODE_OPTIONS || '');\nsetInterval(() => {}, 1000);\n");
+
+            var logged = new List<string>();
+            using var controller = new ServerController(
+                paths.DshHome,
+                () => root,
+                line => { lock (logged) logged.Add(line); },
+                mayOccupyOwnerPort: false,
+                files: ServerStateFiles.Under(paths, line => { lock (logged) logged.Add(line); }),
+                clock: () => At,
+                allowParallelStart: true);
+
+            Assert.True(
+                controller.TryStartProcess(new DshEngine(node!, stub), FreePort.Find(), root, out var error),
+                $"подставной движок не запустился: {error}");
+
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (!File.Exists(seen) && DateTime.UtcNow < deadline) Thread.Sleep(50);
+
+            Assert.True(File.Exists(seen), "подставной движок не записал NODE_OPTIONS");
+            var options = File.ReadAllText(seen);
+            Assert.Contains("--report-on-fatalerror", options, StringComparison.Ordinal);
+            Assert.Contains(
+                "--report-directory=\"" + Path.Combine(paths.StateDir, "node-reports") + "\"",
+                options,
+                StringComparison.Ordinal);
+        }
+        finally
+        {
+            KillEngineProcesses(paths.StateDir);
+            TempRoots.Remove(root);
+        }
+    }
+
     // ---------------------------------------------------------------- мелочи
     /// <summary>Корень репозитория — тот же способ, что у остальных проверок исходников.</summary>
     private static string SourceFile(params string[] parts)
@@ -467,5 +763,83 @@ public class LogTechnicalTests
         Assert.False(string.IsNullOrEmpty(root), "не нашёл корень репозитория");
 
         return Path.Combine(new[] { root! }.Concat(parts).ToArray());
+    }
+    /// <summary>Подставной клиент баланса: стоит до команды, чтобы сторож успел сработать.</summary>
+    private sealed class BlockingBalanceClient : IBalanceClient, IDisposable
+    {
+        private readonly ManualResetEventSlim _release = new(false);
+        private readonly ManualResetEventSlim _finished = new(false);
+
+        public void Release() => _release.Set();
+
+        public bool WaitFinished(TimeSpan limit) => _finished.Wait(limit);
+
+        public BalanceResult Query(AgentProfile agent, string key, DateTimeOffset now)
+        {
+            try
+            {
+                _release.Wait(TimeSpan.FromSeconds(10));
+                return new BalanceResult(true, true, 1m, "CNY", "1.00 CNY", string.Empty, string.Empty, now, agent.Id);
+            }
+            finally
+            {
+                _finished.Set();
+            }
+        }
+
+        public void Dispose()
+        {
+            _release.Dispose();
+            _finished.Dispose();
+        }
+    }
+
+    /// <summary>Подставной клиент обновлений: стоит до команды, чтобы сторож успел сработать.</summary>
+    private sealed class BlockingUpdateClient : IUpdateClient, IDisposable
+    {
+        private readonly ManualResetEventSlim _release = new(false);
+
+        public void Release() => _release.Set();
+
+        public UpdateRelease Latest(string language, DateTimeOffset now)
+        {
+            _release.Wait(TimeSpan.FromSeconds(10));
+            return UpdateRelease.Failed("стоп", now);
+        }
+
+        public void Dispose() => _release.Dispose();
+    }
+
+    /// <summary>Уборка подставного движка: движок и хост — по номерам из имён файлов состояния.</summary>
+    private static void KillEngineProcesses(string stateDir)
+    {
+        if (!Directory.Exists(stateDir)) return;
+
+        foreach (var file in Directory.GetFiles(stateDir, EngineStderrLog.NamePrefix + "*.log"))
+        {
+            var name = Path.GetFileNameWithoutExtension(file);
+            var dash = name.IndexOf('-', StringComparison.Ordinal);
+            if (dash >= 0 && int.TryParse(name[(dash + 1)..], out var pid)) Kill(pid);
+        }
+
+        foreach (var file in Directory.GetFiles(stateDir, EngineHostScript.HandshakePrefix + "*.txt"))
+        {
+            var name = Path.GetFileNameWithoutExtension(file);
+            if (int.TryParse(name[EngineHostScript.HandshakePrefix.Length..], out var pid)) Kill(pid);
+        }
+    }
+
+    private static void Kill(int pid)
+    {
+        try
+        {
+            using var process = System.Diagnostics.Process.GetProcessById(pid);
+            if (!process.HasExited) process.Kill(entireProcessTree: true);
+            process.WaitForExit(5000);
+        }
+        catch
+        {
+            // Процесса уже нет — цель достигнута.
+        }
     }
 }

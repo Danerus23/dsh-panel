@@ -15,6 +15,7 @@ using DshPanel.Agents;
 using DshPanel.Autostart;
 using DshPanel.Backup;
 using DshPanel.Balance;
+using DshPanel.Localization;
 using DshPanel.Peak;
 using DshPanel.Pricing;
 using DshPanel.Server;
@@ -441,6 +442,14 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
             System.Globalization.CultureInfo.CurrentCulture,
             PanelStrings.AboutVersionFormat,
             AboutInfo.PanelVersion);
+
+        // BUILD-ID ВОЛНЫ (DEF-331): короткий коммит + имя волны, словарь — PhoneWebAboutBuild.
+        // Пуст (сборка без атрибута) — строки нет вовсе, а не «Сборка: —».
+        var buildId = AboutBuild.Id(typeof(SettingsWindow).Assembly);
+        AboutBuildText.Text = buildId.Length > 0
+            ? DshPanel.Localization.Loc.T("PhoneWebAboutBuild") + ": " + buildId
+            : string.Empty;
+        AboutBuildText.IsVisible = buildId.Length > 0;
         AboutPurposeHeadingText.Text = PanelStrings.AboutPurposeHeading;
         AboutPurposeText.Text = PanelStrings.AboutPurpose;
         AboutLinksHeadingText.Text = PanelStrings.AboutLinksHeading;
@@ -973,6 +982,9 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
 
     /// <summary>Строка версии в разделе «О программе».</summary>
     public string AboutVersionLine => AboutVersionText.Text ?? string.Empty;
+
+    /// <summary>Строка сборки в разделе «О программе»: build-id волны (DEF-331, t19).</summary>
+    public string AboutBuildLine => AboutBuildText.Text ?? string.Empty;
 
     /// <summary>«Что делает панель» — ответ на вопрос, а не визитка.</summary>
     public string AboutPurposeLine => AboutPurposeText.Text ?? string.Empty;
@@ -3793,8 +3805,9 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
             EngineVersionStanding.Newer => string.Format(
                 culture, PanelStrings.EngineUpdateNewerFormat, installed, door.Recommended),
 
-            // Версию не прочитали — говорим рекомендацию и оставляем кнопку: поставить или
-            // починить сервер DSH этим и надо. Сравнивать не с чем, и это названо первой строкой.
+            // Версию не прочитали — говорим рекомендацию. Главной кнопки в этом состоянии нет
+            // (она видна только в Older/Absent — `MainActionVisible`), поэтому нет и подсказки о ней.
+            // Сравнивать не с чем, и это названо первой строкой.
             _ => string.Format(culture, PanelStrings.EngineUpdateRecommendedFormat, door.Recommended),
         };
 
@@ -3805,8 +3818,9 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
         //                          называть то, что произойдёт. Это и есть выход из тупика:
         //                          прежде в этом состоянии не было НИ ОДНОЙ кнопки.
         // Ни «то же самое», ни «своя новее» кнопки не получают: первое — обновлять нечего,
-        // второе — понижение, а его панель не делает.
-        var installAction = standing is EngineVersionStanding.Older or EngineVersionStanding.Absent;
+        // второе — понижение, а его панель не делает. Правило видимости ОДНО (`MainActionVisible`):
+        // им же пользуется подсказка, чтобы не звать скрытую кнопку (DEF-341, F-1).
+        var installAction = MainActionVisible(standing);
 
         EngineUpdateButton.IsVisible = installAction;
         EngineUpdateButton.IsEnabled = !_engineBusy;
@@ -3863,29 +3877,52 @@ public partial class SettingsWindow : Window, IQuietClose, IUpdateSectionWindow,
     }
 
     /// <summary>
-    /// ПОДСКАЗКА КАРТОЧКИ ДВИЖКА — ПО СОСТОЯНИЮ, ОДНИМ МЕСТОМ (находка F-1).
+    /// ПОДСКАЗКА КАРТОЧКИ ДВИЖКА — ПО СОСТОЯНИЮ, ОДНИМ МЕСТОМ (находка F-1, DEF-341).
     ///
     /// Правило простое и названное: подсказка говорит про ТЕ кнопки, которые человек видит.
-    /// В состоянии «сервера DSH нет» это «Установить» (и только она), в остальных — «Обновить»,
-    /// а вторая половина (про непроверенную версию) — только когда её кнопка действительно видима.
+    /// Главная кнопка карточки видна ровно в двух состояниях — «стоит старше» («Обновить») и
+    /// «сервера DSH нет» («Установить»); в «то же», «новее» и «версию не прочитали» её нет
+    /// (<see cref="MainActionVisible"/>), поэтому и подсказки о ней нет. Вторая половина
+    /// (про непроверенную версию) — только когда её кнопка действительно видима.
     ///
     /// ⚠️ Отдельным членом, а не строкой в отрисовке: иначе проверке до правила не дотянуться —
     /// окно на проверках собирается без двери движка, и «подсказка совпадает с подписью» нечем измерить.
     /// </summary>
-    internal static string EngineHintParts(EngineVersionStanding standing, bool freshButtonVisible)
+    internal static string EngineHintParts(EngineVersionStanding standing, bool freshButtonVisible) =>
+        EngineHintParts(standing, freshButtonVisible, key => Loc.T(key));
+
+    /// <summary>
+    /// ТА ЖЕ ПОДСКАЗКА, НО СЛОВА — СНАРУЖИ (для проверки всех трёх языков без смены языка прогона):
+    /// ключ выбирается по состоянию, а текст берёт переданная дверь (<c>Loc.T</c> в окне, <c>Loc.TIn</c>
+    /// в проверках). Так проверка видит не только ключи, но и то, какие именно кнопки названы словами.
+    /// </summary>
+    internal static string EngineHintParts(EngineVersionStanding standing, bool freshButtonVisible, Func<string, string> text)
     {
-        var main = standing == EngineVersionStanding.Absent
-            ? PanelStrings.EngineInstallHint
-            : PanelStrings.EngineUpdateMainHint;
+        var main = !MainActionVisible(standing)
+            ? string.Empty
+            : standing == EngineVersionStanding.Absent
+                ? text(nameof(PanelStrings.EngineInstallHint))
+                : text(nameof(PanelStrings.EngineUpdateMainHint));
 
         // ⚠️ ДВЕ ФРАЗЫ — ДВЕ СТРОКИ (находка F-1, слово владельца 20.10.2026). Прежде они
         // склеивались ПРОБЕЛОМ, и на карточке получалось «…панель проверила сама непроверенная
         // версия ставится только этой кнопкой…» — две мысли в одном предложении. Вторая строка
         // видна ТОЛЬКО вместе со своей кнопкой: правило F-1 действует и здесь.
-        return freshButtonVisible
-            ? main + System.Environment.NewLine + PanelStrings.EngineUpdateFreshHint
-            : main;
+        if (!freshButtonVisible) return main;
+
+        var fresh = text(nameof(PanelStrings.EngineUpdateFreshHint));
+        return main.Length > 0
+            ? main + System.Environment.NewLine + fresh
+            : fresh;
     }
+
+    /// <summary>
+    /// ВИДНА ЛИ ГЛАВНАЯ КНОПКА КАРТОЧКИ — ОДНО РЕШЕНИЕ НА ДВОИХ: им ставится видимость кнопки
+    /// в отрисовке и им же подсказка решает, звать ли её (DEF-341, F-1). Кнопка есть ровно в двух
+    /// состояниях: «стоит старше» — «Обновить», «сервера DSH нет» — «Установить».
+    /// </summary>
+    internal static bool MainActionVisible(EngineVersionStanding standing) =>
+        standing is EngineVersionStanding.Older or EngineVersionStanding.Absent;
 
     /// <summary>
     /// ПОКАЗАТЬ ВЫЖИМКУ ПРО ВЕРСИИ: заметки и беды из файла подсказок — строками в СВОЁМ поле.

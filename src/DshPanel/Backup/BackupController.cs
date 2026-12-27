@@ -654,8 +654,21 @@ public sealed class BackupController : IBackupControl, IDisposable
         return _settingsOwner.SetBackupKeyDirs(next);
     }
 
-    public string NextArchivePath() =>
-        Path.Combine(Folder, BackupNaming.ArchiveName(_clock(), withEngine: true));
+    /// <summary>
+    /// КУДА ЛЯЖЕТ НОВАЯ КОПИЯ: имя следует СОСТАВУ (DEF-214), а не константе «полная».
+    /// Состав — тот же план, что снимет копию (<see cref="BuildPlan"/>): движок может ехать
+    /// своей группой, лежать внутри группы панели (изолированный прогон) или не ехать вовсе.
+    /// </summary>
+    public string NextArchivePath()
+    {
+        var settings = _settings();
+        var engine = _locateEngine();
+        var plan = BuildPlan(settings, engine, BackupScopeDecisions.Parse(settings.BackupScope), shareable: false);
+        // Имя следует составу плана: движок едет своей группой — «-full», иначе «-thin».
+        var withEngine = plan.Roots.Any(root => BackupRootKinds.IsEngine(root.Kind));
+
+        return Path.Combine(Folder, BackupNaming.ArchiveName(_clock(), withEngine));
+    }
 
     /// <summary>
     /// Название режима объёма словами — ОДНО место на всю панель: то же слово человек читает
@@ -724,6 +737,11 @@ public sealed class BackupController : IBackupControl, IDisposable
             _log(PanelStrings.BackupBusy);
             return new CopyOutcome(false, PanelStrings.BackupBusy, null);
         }
+
+        // СТОРОЖ ТОЛЬКО ВНИМАНИЕМ (DEF-246, аудит §7.5): копию снимать на сроке НЕЛЬЗЯ —
+        // недописанный архив хуже медленного. Через 30 минут — одна строка wd.slow, работа идёт дальше;
+        // wd.timeout здесь не бывает вовсе.
+        var watch = OperationWatch.StartSlow("bk.copy", "снятие копии", TimeSpan.FromMinutes(30), _log);
 
         _lastAttempt = _clock();
 
@@ -806,6 +824,7 @@ public sealed class BackupController : IBackupControl, IDisposable
         }
         finally
         {
+            watch.Complete();
             End();
         }
     }
@@ -935,6 +954,10 @@ public sealed class BackupController : IBackupControl, IDisposable
             return new RestoreOutcome(false, PanelStrings.BackupBusy, null);
         }
 
+        // СТОРОЖ ТОЛЬКО ВНИМАНИЕМ (DEF-246, аудит §7.5): накат не снимается по сроку —
+        // через 15 минут одна строка wd.slow, работа идёт дальше; wd.timeout здесь не бывает вовсе.
+        var watch = OperationWatch.StartSlow("bk.restore", "накат копии", TimeSpan.FromMinutes(15), _log);
+
         try
         {
             var options = new RestoreOptions(
@@ -956,6 +979,7 @@ public sealed class BackupController : IBackupControl, IDisposable
         }
         finally
         {
+            watch.Complete();
             End();
         }
     }

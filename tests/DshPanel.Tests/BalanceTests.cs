@@ -308,10 +308,17 @@ public class BalanceTests
 
         Assert.True(parsed.Ok);
         Assert.True(parsed.Available);
-        Assert.Equal(12.34m, parsed.Total);
-        Assert.Equal("CNY", parsed.Currency);
-        Assert.Contains("12.34 CNY", parsed.Summary, StringComparison.Ordinal);
-        Assert.Contains("1.00 USD", parsed.Summary, StringComparison.Ordinal);
+        // ОСНОВНАЯ ВАЛЮТА (решение 27.12, вариант А): USD при наличии → Total/Currency — USD, а Summary — все валюты.
+        Assert.Equal(1.00m, parsed.Total);
+        Assert.Equal("USD", parsed.Currency);
+        Assert.Contains(
+            12.34m.ToString("0.00", System.Globalization.CultureInfo.CurrentCulture) + " CNY",
+            parsed.Summary,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            1.00m.ToString("0.00", System.Globalization.CultureInfo.CurrentCulture) + " USD",
+            parsed.Summary,
+            StringComparison.Ordinal);
         Assert.Contains("пополнено", parsed.Detail, StringComparison.Ordinal);
 
         Assert.DoesNotContain(key, HttpBalanceClient.Redact($"Authorization: Bearer {key}", key), StringComparison.Ordinal);
@@ -1404,7 +1411,10 @@ public class BalanceTests
         Assert.False(parsed.Available);
         Assert.False(parsed.Rejected, "исчерпанный счёт — это не отвергнутый ключ");
         Assert.Equal(-0.01m, parsed.Total!.Value);
-        Assert.Contains("-0.01 CNY", parsed.Summary, StringComparison.Ordinal);
+        Assert.Contains(
+            (-0.01m).ToString("0.00", System.Globalization.CultureInfo.CurrentCulture) + " CNY",
+            parsed.Summary,
+            StringComparison.Ordinal);
 
         var dir = TempDir();
         var client = new FakeClient();

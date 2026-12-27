@@ -1514,7 +1514,10 @@ function QueueEditSheet({ t, panel }: { t: T; panel: EditPanel }) {
           }
           role="status"
         >
-          {panel.refusal !== "" ? panel.refusal : null}
+          {/* DEF-188 (волна долгов, t5): ПОКА дверь не ответила на «Сохранить», лист — видимая
+              поверхность ожидания (портал z40+scrim закрывает панель очереди): в том же слоте,
+              где потом встанет отказ, стоит слово t2. Отказ приоритетнее — он важнее ожидания. */}
+          {panel.refusal !== "" ? panel.refusal : panel.saving ? t("PhoneWebQueueSaving") : null}
         </p>
 
         {/* Вопрос выхода — В ТОМ ЖЕ листе, в строке исхода (t15): причина и два прямых ответа. */}

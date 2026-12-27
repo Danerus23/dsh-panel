@@ -108,6 +108,8 @@ let scenario = {
   // ВОЛНА 8 (6.1): как отвечают двери архива: ok / active (409) / gone (404) / fail (502 без слов).
   archive: "ok",
   unarchive: "ok",
+  // DEF-328 (t12): задержка ответа двери архива в мс (проверка «Вернуть» в полёте); 0 — сразу.
+  archiveDelay: 0,
 };
 
 /** Последнее тело `POST /answer` — чтобы проверка видела, что ушло, а не только что показалось. */
@@ -1103,6 +1105,8 @@ const server = http.createServer((req, res) => {
         // стояло `w5Running = true` — в strict-модуле это ReferenceError ПОСЛЕ применения патча,
         // и стенд отвечал 400 при живом патче (находка L1 F3).
         scenario.w5Running = true;
+        // DEF-328 (t12): медленная дверь архива — только по заказу проверки, не липнет к следующей.
+        scenario.archiveDelay = Number(patch.archiveDelay) > 0 ? Number(patch.archiveDelay) : 0;
         // W14: строка живой сессии — снова «работает»: иначе `turn-end` прошлого теста оставил бы
         // шапку следующего в «Закончила» (тот же класс дефекта, что `olderPage` в W12).
         scenario.liveRunning = patch.liveRunning !== false;
@@ -1950,24 +1954,30 @@ const server = http.createServer((req, res) => {
         lastArchive = { raw };
       }
       const sessionId = typeof lastArchive?.sessionId === "string" ? lastArchive.sessionId : "";
+      // DEF-328 (t12): `archiveDelay` — медленная дверь; и успех, и ошибки уходят по этим часам.
+      const wait = Number(scenario.archiveDelay) > 0 ? Number(scenario.archiveDelay) : 0;
+      const answer = (status, body) => {
+        if (wait > 0) setTimeout(() => json(res, status, body), wait);
+        else json(res, status, body);
+      };
       if (scenario.archive === "active") {
-        json(res, 409, { ok: false, message: words.PhoneArchiveActive });
+        answer(409, { ok: false, message: words.PhoneArchiveActive });
         return;
       }
       if (scenario.archive === "gone") {
-        json(res, 404, { ok: false, message: words.PhoneArchiveSessionGone });
+        answer(404, { ok: false, message: words.PhoneArchiveSessionGone });
         return;
       }
       if (scenario.archive === "fail") {
-        json(res, 502, { ok: false, message: "" });
+        answer(502, { ok: false, message: "" });
         return;
       }
       if (sessionId === "") {
-        json(res, 400, { ok: false, message: words.PhoneTaskBadSession });
+        answer(400, { ok: false, message: words.PhoneTaskBadSession });
         return;
       }
       archivedMock.add(sessionId);
-      json(res, 200, { ok: true });
+      answer(200, { ok: true });
     });
     return;
   }

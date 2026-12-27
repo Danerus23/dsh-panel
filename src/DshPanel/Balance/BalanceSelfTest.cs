@@ -108,6 +108,50 @@ public static class BalanceSelfTest
                 "ключ вырезается из текста ошибки",
                 !HttpBalanceClient.Redact("Authorization: Bearer " + key, key).Contains(key, StringComparison.Ordinal));
 
+            // --- 2б. БАЛАНС ПО АККАУНТУ (t16): ФОРМАТ ИЗ ЗАМЕРА t1 --------
+
+            var wireReady = "{\"type\":\"server-response\",\"rpcId\":\"r\",\"result\":{\"ok\":true,\"value\":{\"status\":\"ready\",\"value\":[{\"currency\":\"CNY\",\"balance\":\"10.00\"}],\"bonusWallets\":[{\"currency\":\"CNY\",\"balance\":\"5.34\"}]}}}";
+            var accountReady = BalanceAccountWire.Parse(200, wireReady);
+            Check(
+                "аккаунт: ready — сумма кошельков value+bonusWallets",
+                accountReady.Ready && accountReady.Total == 15.34m && accountReady.Currency == "CNY");
+            Check("аккаунт: в сводке кошельки сложены", accountReady.Summary.Contains("15.34", StringComparison.Ordinal));
+            Check(
+                "аккаунт: null — это «не вошёл», а не ноль",
+                BalanceAccountWire.Parse(200, "{\"result\":{\"ok\":true,\"value\":null}}").State
+                    == BalanceAccountState.SignedOut);
+            Check(
+                "аккаунт: failed — это «не ответил», а не ноль",
+                BalanceAccountWire.Parse(200, "{\"result\":{\"ok\":true,\"value\":{\"status\":\"failed\"}}}").State
+                    == BalanceAccountState.Failed);
+
+            using (var args = System.Text.Json.JsonDocument.Parse(
+                       BalanceAccountWire.ClientArgs("2.6.0", "ru-RU", 10800)))
+            {
+                var client = args.RootElement.GetProperty("client");
+                Check("аккаунт: в доводах ровно три поля client", client.EnumerateObject().Count() == 3);
+                Check(
+                    "аккаунт: version, locale, timezoneOffsetSeconds на месте",
+                    client.GetProperty("version").GetString() == "2.6.0"
+                    && client.GetProperty("locale").GetString() == "ru-RU"
+                    && client.GetProperty("timezoneOffsetSeconds").GetInt32() == 10800);
+            }
+
+            Check(
+                "аккаунт: подпись источника «по аккаунту»",
+                accountReady.ToResult(agent.Id, DateTimeOffset.Now).Source == BalanceSource.Account);
+
+            var bothOut = BalanceResult.Failed("нет", agent.Id, DateTimeOffset.Now)
+                with { KeyMissing = true, AccountSignedOut = true };
+            Check(
+                "аккаунт: оба недоступны — «войдите в аккаунт»",
+                BalanceRows.Face(true, bothOut, false, 0m) == BalanceFace.AccountSignedOut);
+
+            var keyMissing = BalanceResult.Failed("нет", agent.Id, DateTimeOffset.Now) with { KeyMissing = true };
+            Check(
+                "аккаунт: ключа нет — «ключ не найден»",
+                BalanceRows.Face(true, keyMissing, false, 0m) == BalanceFace.KeyNotFound);
+
             // --- 3. решения о предупреждениях --------------------------------------
 
             Check("порог: баланс ниже — предупредить", BalanceDecisions.ShouldWarnLow(true, 5m, 10m, alreadyWarned: false));

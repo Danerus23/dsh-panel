@@ -2085,29 +2085,29 @@ internal static class Program
         /// на всех трёх языках панели.
         /// </summary>
         private const string Body =
-            "## RU\n\n### Что изменилось\n\n- Панель готова к новому движку DSH 0.3.0 — все умения проверены на нём живьём\n" +
-            "- Обновление движка — спокойное: копия до, живая проверка после, прежняя версия остаётся на диске\n" +
-            "- Сессии между 0.2.1 и 0.3.0 видны в обе стороны — переезд и возврат их не прячут\n" +
-            "- Телефонный пульт готов к новому движку\n\n" +
+            "## RU\n\n### Что изменилось\n\n- Баланс по аккаунту: если вы вошли в DSH, цифра берётся из аккаунта; не вышло — по ключу, и рядом видно, откуда она\n" +
+            "- Баланс в нескольких валютах: два знака после запятой, подпись источника видна, строки не налезают на кнопку обновления\n" +
+            "- Порог предупреждения — по основной валюте: доллары США, если они есть, иначе первая валюта\n" +
+            "- Копии, слова и пульт: архив называет себя полным или тонким, подсказки снова про видимые кнопки, черновики снимаются при выходе\n\n" +
             "Кнопка «Скачать и подготовить» скачает архив выпуска, сверит контрольную сумму и снимет страховочную копию прежней панели.\n\n" +
-            "## EN\n\n### What changed\n\n- The panel is ready for the new DSH 0.3.0 engine — every skill checked live on it\n" +
-            "- Engine updates are calm: a copy before, a live check after, the previous version stays on disk\n" +
-            "- Sessions stay visible in both directions between 0.2.1 and 0.3.0 — moving or rolling back hides nothing\n" +
-            "- The phone remote is ready for the new engine\n\n" +
+            "## EN\n\n### What changed\n\n- Balance from your account: if you are signed in to DSH, the number comes from the account; otherwise by key, and the screen says which\n" +
+            "- Balances in several currencies: two decimal places, the source label is visible, the lines no longer run into the refresh button\n" +
+            "- The warning threshold follows the primary currency: US dollars when present, otherwise the first currency\n" +
+            "- Copies, words and remote: the archive says full or thin, hints talk about visible buttons again, drafts are cleared on sign-out\n\n" +
             "The “Download and prepare” button downloads the release archive, verifies the checksum and takes a safety copy of the current panel.\n\n" +
-            "## ZH\n\n### 变更内容\n\n- 面板已为新的 DSH 0.3.0 引擎做好准备——全部能力都在它上面实际验证过\n" +
-            "- 引擎更新很从容：先留副本，装好后当场验证，旧版本仍留在磁盘上\n" +
-            "- 会话在 0.2.1 和 0.3.0 之间双向可见——升级或回退都不会藏起它们\n" +
-            "- 手机遥控器为新引擎做好了准备\n\n" +
+            "## ZH\n\n### 变更内容\n\n- 按账号读取余额：登录了 DSH 就从账号取数字；不行时改用密钥，屏幕会说明来源\n" +
+            "- 多币种余额：两位小数，来源标记可见，各行不再压到刷新按钮上\n" +
+            "- 预警阈值按主要币种：有美元就用美元，否则用第一种币种\n" +
+            "- 备份、文字与遥控器：压缩包会说明完整还是精简，提示重新只谈看得见的按钮，退出账号时清除草稿\n\n" +
             "“下载并准备”按钮会下载发布的压缩包、校验校验和，并为当前面板保存一份安全副本。\n";
 
         private ShotUpdateControl(string language, DateTimeOffset at)
         {
-            // УСТАНОВЛЕННАЯ ВЕРСИЯ НА КАДРЕ — 2.6.0, ТА ЖЕ, ЧТО ОБРАЗЦОВЫЙ ВЫПУСК (решение капитана
+            // УСТАНОВЛЕННАЯ ВЕРСИЯ НА КАДРЕ — 2.6.1, ТА ЖЕ, ЧТО ОБРАЗЦОВЫЙ ВЫПУСК (решение капитана
             // 14.11.2026): кадр «Обновление» и кадр «О программе» обязаны называть ОДИН номер,
             // иначе один витринный ряд противоречит сам себе. Прежде здесь стояла версия СТАРШЕ
             // выпуска — для витрин 2.3/2.4 это показывало «есть новее», а для 2.5.0 спорило
-            // с кадром «О программе». Значение — версия выпуска этой волны (2.6.0; редакция 26.12.2026, t5).
+            // с кадром «О программе». Значение — версия выпуска этой волны (2.6.1; редакция 27.12.2026).
             Current = ShotSamples.UpdateInstalled;
 
             Result = new UpdateRelease(

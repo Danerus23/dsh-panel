@@ -20,6 +20,7 @@
 </p>
 
 <p align="center">
+  <a href="#whats-new-in-261">What's new in 2.6.1</a> ·
   <a href="#whats-new-in-260">What's new in 2.6.0</a> ·
   <a href="#how-to-update">How to update</a> ·
   <a href="#installation">Installation</a> ·
@@ -36,7 +37,7 @@
 
 **Your DSH server, under control — and in your pocket.** One file, `DshPanel.exe`: installed into
 your user profile, no administrator rights, no separate .NET install — the runtime is inside. This
-panel version is **2.6.0**.
+panel version is **2.6.1**.
 
 Start and stop the server, install, update and roll back DSH from a verified set, a tray icon that
 shows its state, your balance, peak windows and price history, copies of your data with restore,
@@ -56,6 +57,18 @@ needs the network for that. What it does not do is in [“What is missing”](#w
 
 Russian is the original. **English and Chinese are translated from the Russian:** the meaning is
 right, but some wording may not sound native.
+
+## What's new in 2.6.1
+
+A small release after 2.6.0: the balance is easier to read and several long-standing rough edges are gone.
+
+* **Balance from your account.** If you are signed in to your DSH account, the panel takes the balance from the account — even without a model key; if that fails, it quietly asks by key. Next to the amount you can see where the number came from: "by account" or "by key", and when neither is available — the reason in words, not zero. The account request is limited to 12 seconds.
+* **Balances in several currencies.** Amounts have two decimal places, the source label is visible next to the date, and the lines no longer run into the refresh button. The warning threshold follows the primary currency: US dollars when present, otherwise the first currency.
+* **Copies, words, remote.** The archive calls itself full or thin, an abandoned `.part` is removed in the command line too; the "DSH server" hints again talk about visible buttons; drafts are cleared on sign-out and unpair, focus returns, and the header no longer slips off screen when the keyboard opens.
+* **Reliability and build.** A crashed panel leaves a record in the log, a stalled operation releases the busy state on time; "About → Build" shows the short commit and the wave name.
+
+Details are in the [version history](CHANGELOG.md), section 2.6.1.
+
 
 ## What's new in 2.6.0
 
@@ -248,7 +261,7 @@ hide and close together with the panel — one button on the taskbar.
 
 ### Balance and peak windows
 
-Balance is read with the key of the active model and refreshed on a schedule; the low-balance
+Balance is read from your DSH account — or by the key of the active model when the account does not answer — and refreshed on a schedule; the low-balance
 notification threshold is configurable. Peak windows are shown in **your local time**, with a
 countdown to the switch. The panel tells you when a peak is about to start and when the balance
 falls below your threshold, and how long is left until the tariff switches. A balloon on start says
@@ -316,7 +329,7 @@ this DSH server, each skill in words.
 
 ### Why you can trust us
 
-* **Checks.** 2802 C# tests, 291 web-module tests and 478 end-to-end scenarios — all green; the
+* **Checks.** 2860 C# tests, 291 web-module tests and 478 end-to-end scenarios — all green; the
   watchdogs are verified by mutations: a check that cannot fail is worth nothing.
 * **The release.** The release tree is checked for identity against the tag; the installer is run
   on a clean virtual machine: install, first run, removal. The winget manifests are built from the

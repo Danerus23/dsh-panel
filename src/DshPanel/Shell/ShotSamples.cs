@@ -90,11 +90,17 @@ public static class ShotSamples
     /// <summary>Валюта баланса.</summary>
     public const string Currency = "USD";
 
+    /// <summary>Вторая валюта образцового баланса — мультивалютная сумма для кадра (DEF-347, t25).</summary>
+    public const string SecondCurrency = "CNY";
+
+    /// <summary>Вторая сумма образцового баланса — выдуманное число, как и первая.</summary>
+    public const decimal SecondBalance = 95.75m;
+
     /// <summary>Когда «проверяли» баланс — выдуманное, но правдоподобное время.</summary>
-    public static readonly DateTimeOffset CheckedAt = new(2026, 12, 26, 12, 40, 0, TimeSpan.FromHours(3));
+    public static readonly DateTimeOffset CheckedAt = new(2026, 12, 27, 12, 40, 0, TimeSpan.FromHours(3));
 
     /// <summary>
-    /// ДАТА ОБРАЗЦОВОГО ВЫПУСКА НА КАДРЕ — 26.12.2026 (плановая дата выпуска 2.6.0), И ЭТО ОДИН ИСТОЧНИК ДЛЯ ВСЕХ КАДРОВ.
+    /// ДАТА ОБРАЗЦОВОГО ВЫПУСКА НА КАДРЕ — 27.12.2026 (дата выпуска 2.6.1), И ЭТО ОДИН ИСТОЧНИК ДЛЯ ВСЕХ КАДРОВ.
     ///
     /// **От какого случая.** Кадр «Обновление» обязан называть ту дату, которая есть у выпуска.
     /// Прежде здесь стояли даты прошлых циклов, и витрина называла дату, которой у выпуска нет
@@ -103,11 +109,11 @@ public static class ShotSamples
     ///
     /// Значение — строка в том виде, в каком её отдаёт GitHub (`published_at`): её разбирает
     /// и печатает ОДНО место (<see cref="DshPanel.Update.UpdateLines.PublishedLine"/>).
-    /// Время — 10:00 UTC, чтобы при любом поясе от −9 до +13 местная дата оставалась 26.12.2026
-    /// (полночь по UTC показала бы 27.12 у нас — и кадр снова соврал бы). Если фактическая публикация
+    /// Время — 10:00 UTC, чтобы при любом поясе от −9 до +13 местная дата оставалась 27.12.2026
+    /// (полночь по UTC показала бы 28.12 у нас — и кадр снова соврал бы). Если фактическая публикация
     /// в другую дату — литерал правится пост-релизным коммитом вместе с пересъёмом update.png, тег не двигается.
     /// </summary>
-    public const string ReleasePublished = "2026-12-26T10:00:00Z";
+    public const string ReleasePublished = "2026-12-27T10:00:00Z";
 
     /// <summary>
     /// ВЕРСИЯ ОБРАЗЦОВОГО ВЫПУСКА — ОДИН ИСТОЧНИК ДЛЯ КАДРОВ ОБНОВЛЕНИЯ (DEF-009, 2.4.1).
@@ -120,27 +126,27 @@ public static class ShotSamples
     /// ⚠️ Значение — БЕЗ `v`: так версия выглядит в имени папки подготовки. Приставку `v` дописывает
     /// тот, кто говорит о выпуске (`ShotUpdateControl`).
     /// </summary>
-    public const string UpdateVersion = "2.6.0";
+    public const string UpdateVersion = "2.6.1";
 
     /// <summary>
-    /// УСТАНОВЛЕННАЯ ВЕРСИЯ НА КАДРАХ ОБНОВЛЕНИЯ — **2.6.0**, ТА ЖЕ, ЧТО ОБРАЗЦОВЫЙ ВЫПУСК
-    /// (решение капитана 14.11.2026, остаток DEF-009; редакция 2.6.0 — 26.12.2026, t5 публикации).
+    /// УСТАНОВЛЕННАЯ ВЕРСИЯ НА КАДРАХ ОБНОВЛЕНИЯ — **2.6.1**, ТА ЖЕ, ЧТО ОБРАЗЦОВЫЙ ВЫПУСК
+    /// (решение капитана 14.11.2026, остаток DEF-009; редакция 2.6.1 — 27.12.2026, выпуск 2.6.1).
     ///
     /// **От какого случая.** Прежде здесь стояла версия СТАРЕЕ выпуска, чтобы кадр показывал
     /// «есть новее». Для витрины 2.5.0 это неверно: на кадре «Обновление» и на кадре «О программе»
     /// обязан стоять ОДИН номер, иначе один витринный ряд противоречит сам себе (`about` говорит
-    /// 2.6.0, а `update` называет другую установленную версию). Поэтому обе версии равны,
+    /// 2.6.1, а `update` называет другую установленную версию). Поэтому обе версии равны,
     /// и кадр честно говорит: у вас последняя.
     ///
-    /// ⚠️ Значение — версия выпуска этой волны (2.6.0; публикация — фаза 4 по слову владельца):
+    /// ⚠️ Значение — версия выпуска этой волны (2.6.1; публикация — по слову владельца):
     /// номер закреплён в csproj, кадр готовится к выпуску (`_team\241\d1-normy.md` §2).
     /// </summary>
-    public const string UpdateInstalled = "2.6.0";
+    public const string UpdateInstalled = "2.6.1";
 
     /// <summary>
-    /// КОГДА ПРОВЕРЯЛИ ОБРАЗЦОВЫЙ ВЫПУСК — 26.12.2026, день выпуска, 12:00 UTC (15:00 по машине).
+    /// КОГДА ПРОВЕРЯЛИ ОБРАЗЦОВЫЙ ВЫПУСК — 27.12.2026, день выпуска, 12:00 UTC (15:00 по машине).
     /// </summary>
-    public static readonly DateTimeOffset ReleaseCheckedAt = new(2026, 12, 26, 12, 0, 0, TimeSpan.Zero);
+    public static readonly DateTimeOffset ReleaseCheckedAt = new(2026, 12, 27, 12, 0, 0, TimeSpan.Zero);
 
     /// <summary>
     /// СНИМОК ЦЕН ДЛЯ КАДРА «ПИКИ И ТАРИФЫ» — ЧИСЛА СТРАНИЦЫ ЦЕН (U16, 2.4.0).
@@ -281,11 +287,14 @@ public static class ShotSamples
         Available: true,
         Total: Balance,
         Currency: Currency,
-        Summary: Balance.ToString("0.00", CultureInfo.InvariantCulture) + " " + Currency,
-        Detail: string.Format(
+        Summary: Balance.ToString("0.00", CultureInfo.CurrentCulture) + " " + Currency
+            + " + " + SecondBalance.ToString("0.00", CultureInfo.CurrentCulture) + " " + SecondCurrency,
+        // ПОДПИСЬ ИСТОЧНИКА И ОТМЕТКА — как у настоящего ответа по аккаунту (t16): плитка
+        // покажет «по аккаунту» отдельной строкой, а дату срежет в свою тихую строку (DEF-347).
+        Detail: PanelStrings.BalanceSourceAccount + " · " + string.Format(
             CultureInfo.CurrentCulture,
             PanelStrings.BalanceCheckedFormat,
-            PricingDecisions.CheckedText(PricingDecisions.Stamp(CheckedAt))),
+            CheckedAt.ToString("HH:mm", CultureInfo.CurrentCulture)),
         Error: string.Empty,
         CheckedAt: CheckedAt,
         AgentId: AgentCatalog.DefaultId);

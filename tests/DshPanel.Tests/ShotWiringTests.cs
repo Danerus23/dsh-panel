@@ -259,15 +259,15 @@ public class ShotWiringTests
 
     /// <summary>
     /// КАДР ДОКУМЕНТАЦИИ НАЗЫВАЕТ ДАТЫ ВЫПУСКА, А НЕ ВЫДУМАННЫЕ (t13, 18.10.2026;
-    /// редакция 2.5.0 — t23, 14.11.2026; редакция 2.6.0 — 26.12.2026, t5 публикации).
+    /// редакция 2.5.0 — t23, 14.11.2026; редакция 2.6.1 — 27.12.2026, выпуск 2.6.1).
     ///
     /// **От какого случая.** Владелец увидел на витрине «Выпущен: 27.09.2026» и «проверено
     /// 28.09.2026», а выпуск 2.1.0 вышел **17.10.2026**. Прежняя проверка кадров считала ЦВЕТА
     /// («кадр не белый лист»), и кадр с неверной датой был для неё так же зелен, как с верной:
     /// число цветов про СМЫСЛ текста не говорит ничего.
     ///
-    /// **Что проверяется.** Текст СОБРАННОГО окна кадра «Обновление»: дата выпуска 26.12.2026
-    /// и версия 2.6.0; прежних дат (14.11.2026, 24.10.2026, 27.09.2026) и прежних версий 2.4.0/2.5.0 в нём НЕТ.
+    /// **Что проверяется.** Текст СОБРАННОГО окна кадра «Обновление»: дата выпуска 27.12.2026
+    /// и версия 2.6.1; прежних дат (26.12.2026, 14.11.2026, 24.10.2026, 27.09.2026) и прежних версий 2.6.0/2.4.0/2.5.0 в нём НЕТ.
     ///
     /// ⚠️ Даты и номер сверяются ЛИТЕРАЛАМИ, а не константами образцовой двери: проверка о том,
     /// что видит ЧЕЛОВЕК, и «ожидание = источник» осталось бы зелёным после правки самого
@@ -277,12 +277,14 @@ public class ShotWiringTests
     /// (дата выпуска снова 24.10) · вернуть 2.4.0 версией образцового выпуска.
     /// </summary>
     [AvaloniaFact]
-    public void Кадр_обновления_называет_даты_выпуска_2_6_0()
+    public void Кадр_обновления_называет_даты_выпуска_2_6_1()
     {
-        var text = ShowAndRead(StartModes.ShotSettingsUpdate, "26.12.2026");
+        var text = ShowAndRead(StartModes.ShotSettingsUpdate, "27.12.2026");
 
-        Assert.Contains("26.12.2026", text, StringComparison.Ordinal);
-        Assert.Contains("2.6.0", text, StringComparison.Ordinal);
+        Assert.Contains("27.12.2026", text, StringComparison.Ordinal);
+        Assert.Contains("2.6.1", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("26.12.2026", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("2.6.0", text, StringComparison.Ordinal);
         Assert.DoesNotContain("24.10.2026", text, StringComparison.Ordinal);
         Assert.DoesNotContain("27.09.2026", text, StringComparison.Ordinal);
         Assert.DoesNotContain("2.4.0", text, StringComparison.Ordinal);
@@ -292,12 +294,11 @@ public class ShotWiringTests
 
     /// <summary>
     /// КАДРЫ ОБНОВЛЕНИЯ НАЗЫВАЮТ ТУ ЖЕ ВЕРСИЮ, ЧТО «О ПРОГРАММЕ», И НЕ ОБЕЩАЮТ ЧУЖОГО ВЫПУСКА
-    /// (редакция 2.5.0 — решение капитана 14.11.2026, t23; редакция 2.6.0 — 26.12.2026, t5).
-    ///
+    /// (редакция 2.5.0 — решение капитана 14.11.2026, t23; редакция 2.6.1 — 27.12.2026, выпуск 2.6.1).
     /// **От какого случая.** Прежде на кадре стояла версия СТАРЕЕ выпуска, чтобы показать «есть
     /// новее»; для витрины 2.5.0 это давало ДВА разных номера в одном ряду (`about` говорил 2.5.0,
     /// `update` — другой установленный). Теперь обе версии равны, и кадр честно говорит
-    /// «у вас последняя версия 2.6.0».
+    /// «у вас последняя версия 2.6.1».
     ///
     /// ⚠️ Смотрится ТЕКСТ СОБРАННОГО ОКНА, а не образцовая дверь: «у вас последняя версия» — это
     /// фраза, которую произносит окно, и ищется она теми же словами, какими её увидит человек.
@@ -309,16 +310,16 @@ public class ShotWiringTests
     public void Кадры_обновления_называют_ту_же_версию_что_и_о_программе()
     {
         // КАДР ВИТРИНЫ — `settings-update`: в нём и «установлено», и решение раздела.
-        var text = ShowAndRead(StartModes.ShotSettingsUpdate, "2.6.0");
+        var text = ShowAndRead(StartModes.ShotSettingsUpdate, "2.6.1");
 
         Assert.Contains(
-            string.Format(CultureInfo.CurrentCulture, PanelStrings.UpdateCurrentFormat, "2.6.0"),
+            string.Format(CultureInfo.CurrentCulture, PanelStrings.UpdateCurrentFormat, "2.6.1"),
             text,
             StringComparison.Ordinal);
 
-        // ОДИН НОМЕР В ОБОИХ МЕСТАХ: установлено 2.6.0 и решение говорит про 2.6.0 же.
+        // ОДИН НОМЕР В ОБОИХ МЕСТАХ: установлено 2.6.1 и решение говорит про 2.6.1 же.
         Assert.Contains(
-            string.Format(CultureInfo.CurrentCulture, PanelStrings.UpdateWindowLatestFormat, "2.6.0"),
+            string.Format(CultureInfo.CurrentCulture, PanelStrings.UpdateWindowLatestFormat, "2.6.1"),
             text,
             StringComparison.Ordinal);
 
@@ -384,7 +385,7 @@ public class ShotWiringTests
             // человек. «Users» в пути значило бы, что маска не легла и в витрину уехало имя.
             var text = staged.Text ?? string.Empty;
 
-            Assert.Contains(@"~\AppData\Local\DshPanel2\state\update\2.6.0", text, StringComparison.Ordinal);
+            Assert.Contains(@"~\AppData\Local\DshPanel2\state\update\2.6.1", text, StringComparison.Ordinal);
             Assert.DoesNotContain("Users", text, StringComparison.OrdinalIgnoreCase);
 
             // ПОДГОТОВКА БОЛЬШЕ НЕ ДОСТУПНА, ХОД ПУСТ — как у окна после успешной подготовки.
@@ -433,7 +434,7 @@ public class ShotWiringTests
         // U16 (2.4.0): числа — со страницы цен 24.10.2026 (deepseek-flash, фикстура pricing-en.html).
         Assert.Contains("$0.15", text, StringComparison.Ordinal);
         Assert.Contains("$0.3", text, StringComparison.Ordinal);
-        Assert.Contains("26.12.2026", text, StringComparison.Ordinal);
+        Assert.Contains("27.12.2026", text, StringComparison.Ordinal);
         Assert.DoesNotContain(PanelStrings.PriceLocked, text, StringComparison.Ordinal);
         Assert.DoesNotContain(PanelStrings.PriceNeverRead, text, StringComparison.Ordinal);
     }
@@ -689,7 +690,7 @@ public class ShotWiringTests
     }
 
     /// <summary>Число баланса на кадре — так, как его показывает окно.</summary>
-    private static string Money() => ShotSamples.Balance.ToString("0.00", CultureInfo.InvariantCulture);
+    private static string Money() => ShotSamples.Balance.ToString("0.00", CultureInfo.CurrentCulture);
 
     /// <summary>
     /// ОБРАЗЦОВЫЕ ЗНАЧЕНИЯ КАТАЛОГА — то, чего в кадре двух находок быть не должно.

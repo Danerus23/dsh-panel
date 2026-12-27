@@ -25,6 +25,9 @@
 //
 // Слова — существующие и t4/t15: `PhoneWebInboxFormat` в свёрнутой строке, `PhoneWebQueueTitle` в
 // заголовке, `PhoneWebQueueNext` в закреплённой строке, `PhoneWebQueuePhoto` у пункта без текста.
+// Волна долгов (DEF-188, t5): `PhoneWebQueueSaving` — пока правка ждёт ответа двери, на месте строки
+// исхода; ответ встаёт туда же, поэтому пустого места нет. Видимое слово при открытом листе живёт в
+// слоте листа (`QueueEditSheet`, TaskComposer): портал z40+scrim закрывает панель очереди.
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { IconArrowRight, IconChevronDown, IconChevronUp, IconClose, IconEdit } from "./icons";
@@ -359,6 +362,14 @@ export function QueueSection({
               </button>
             </div>
           ) : null}
+          {/* DEF-188 (волна долгов, t5): ПОКА дверь не ответила на «Сохранить», пустоты нет —
+              на месте строки исхода стоит слово ожидания из t2. Исход встанет туда же после ответа. */}
+          {edit.savingId !== null ? (
+            <p className="dp-status" role="status" data-queue-saving={edit.savingId}>
+              {t("PhoneWebQueueSaving")}
+            </p>
+          ) : null}
+
           {edit.outcome.kind === "done" || edit.outcome.kind === "failed" ? (
             <p className="dp-status" role="status">
               {edit.outcome.words}

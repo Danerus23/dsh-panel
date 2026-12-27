@@ -372,8 +372,11 @@ public class SettingsEngineBlockTests
                 FindButton(window, "EngineInstallFreshButton").IsVisible,
                 "свежая та же, что стоящая, — ставить нечего, а кнопка видна");
 
-            // И подсказки про неё нет: правило F-1 — «подсказка про кнопки, которые человек видит».
-            Assert.Equal(PanelStrings.EngineUpdateMainHint, Text(window, "EngineHintText"));
+            // Подсказки нет ВОВСЕ: стоящая новее рекомендуемой — главной кнопки «Обновить» нет,
+            // а подсказка звала бы скрытую кнопку (DEF-341, F-1); свежая та же, что стоящая, —
+            // её кнопки тоже нет.
+            Assert.Equal(string.Empty, Text(window, "EngineHintText"));
+            Assert.DoesNotContain(PanelStrings.EngineUpdateMainHint, Text(window, "EngineHintText"), StringComparison.Ordinal);
         }
         finally
         {

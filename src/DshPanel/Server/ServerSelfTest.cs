@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Sockets;
 using DshPanel.Isolation;
 using DshPanel.Localization;
+using DshPanel.Shell;
 
 namespace DshPanel.Server;
 
@@ -37,9 +38,15 @@ public static class ServerSelfTest
     /// </summary>
     public static TimeSpan DefaultTimeout => TimeSpan.FromSeconds(240);
 
-    public static int Run(TimeSpan timeout)
+    public static int Run(TimeSpan timeout) => Run(timeout, RunContext.Current, () => DshEngine.Locate());
+
+    /// <summary>
+    /// ШОВ ПРОВЕРКИ: контекст и дверь движка передаются явно. Настоящий запуск зовёт верхнюю
+    /// перегрузку (текущий контекст и машинная дверь); проверка — свой изолированный корень и
+    /// подставную дверь, чтобы не поднимать настоящий сервер (DEF-213).
+    /// </summary>
+    internal static int Run(TimeSpan timeout, RunContext context, Func<DshEngine?> locateEngine)
     {
-        var context = RunContext.Current;
         var report = new List<string>();
         var failed = false;
 
@@ -58,6 +65,12 @@ public static class ServerSelfTest
         }
 
         var log = new List<string>();
+
+        // СТРОКИ ЖУРНАЛА САМОТЕСТА ИДУТ И В panel.log ПОД КОРНЕМ ПРОГОНА (DEF-213): прежде улика
+        // «панель написала в журнал» на артефакте была только у --isolation-selftest, а здесь
+        // самотест вёл свой список. Тот же файл, та же маска, что у панели (LogMask).
+        Action<string> journal = line => Record(context.Paths, log, line);
+        journal($"самотест сервера начат: таймаут {timeout.TotalSeconds:F0} с, корень {DisplayMask.Path(context.Paths.Root)}");
         Func<string> workDir = () => Directory.CreateDirectory(context.Paths.DataDir).FullName;
 
         // Порт прогона: свободный. Так проверка не зависит от того, свободен ли 3081 на этой
@@ -68,7 +81,7 @@ public static class ServerSelfTest
             return port == 0 ? ServerDecisions.DefaultServerPort : port;
         };
 
-        var engine = DshEngine.Locate();
+        var engine = locateEngine();
         Check("движок найден (node и @deepseek-ai/dsh)", engine is not null);
         if (engine is not null) report.Add($"  node: {engine.NodePath}");
         if (engine is not null) report.Add($"  движок: {engine.BinPath}");
@@ -94,10 +107,10 @@ public static class ServerSelfTest
         // ФАЙЛЫ СОСТОЯНИЯ СЕРВЕРА даются НАСТОЯЩИЕ, под корнем прогона, — ровно те, что получил бы
         // изолированный запуск панели. Это не «чтобы было»: без них самотест не проверил бы ни
         // записи «этот сервер наш», ни ссылки входа, а строка «сохранено» в журнале была бы ложью.
-        var files = ServerStateFiles.Under(context.Paths, log.Add);
+        var files = ServerStateFiles.Under(context.Paths, journal);
 
         var controller = new ServerController(
-            context.Paths.DshHome, workDir, log.Add, mayOccupyOwnerPort: false,
+            context.Paths.DshHome, workDir, journal, mayOccupyOwnerPort: false,
             requestedPort: freePort, allowParallelStart: true, files: files);
 
         using (controller)
@@ -177,7 +190,7 @@ public static class ServerSelfTest
             //
             // «Чужая панель» — это второй контроллер, который сам ничего не поднимал: он ищет
             // сервер по приметам владения так же, как панель ищет DSH, поднятый человеком.
-            var stranger = new ServerController(context.Paths.DshHome, workDir, log.Add, mayOccupyOwnerPort: false);
+            var stranger = new ServerController(context.Paths.DshHome, workDir, journal, mayOccupyOwnerPort: false);
             using (stranger)
             {
                 var found = stranger.Scan();
@@ -225,25 +238,25 @@ public static class ServerSelfTest
 
         // --- (4) занятый порт: отказ, а не молчаливый переезд ------------------------
 
-        var busy = CheckBusyPortRefusal(context.Paths.DshHome, workDir, log.Add);
+        var busy = CheckBusyPortRefusal(context.Paths.DshHome, workDir, journal);
         report.AddRange(busy.Lines);
         if (!busy.Ok) failed = true;
 
         // --- (5) встроенный сервер гасится ТОЛЬКО с подтверждением -------------------
 
-        var adoptedRun = CheckAdoptedStop(context.Paths.DshHome, workDir, log.Add, timeout, freePort);
+        var adoptedRun = CheckAdoptedStop(context.Paths.DshHome, workDir, journal, timeout, freePort);
         report.AddRange(adoptedRun.Lines);
         if (!adoptedRun.Ok) failed = true;
 
         // --- (6) замок от второго движка: при найденном чужом DSH свой не поднимается ---
 
-        var lockRun = CheckParallelStartLock(context.Paths.DshHome, workDir, log.Add, timeout, freePort);
+        var lockRun = CheckParallelStartLock(context.Paths.DshHome, workDir, journal, timeout, freePort);
         report.AddRange(lockRun.Lines);
         if (!lockRun.Ok) failed = true;
 
         // --- (7) ЗАМКИ ДВИЖКА: мёртвый убран, живой не тронут, без права не трогаем ничего ---
 
-        var engineLocks = CheckEngineLocks(context.Paths.DshHome, workDir, log.Add, freePort, files);
+        var engineLocks = CheckEngineLocks(context.Paths.DshHome, workDir, journal, freePort, files);
         report.AddRange(engineLocks.Lines);
         if (!engineLocks.Ok) failed = true;
 
@@ -570,6 +583,27 @@ public static class ServerSelfTest
         }
 
         return (ok, lines);
+    }
+
+    /// <summary>
+    /// СТРОКА ЖУРНАЛА САМОТЕСТА: в список отчёта и в panel.log под корнем прогона (DEF-213).
+    /// Путь передаётся явно: это корень ИМЕННО этого прогона, и писать в файл панели обязательно
+    /// под ним. Маска путей/секретов — та же, что у <see cref="PanelLog"/>; формат — время + строка.
+    /// </summary>
+    internal static void Record(AppPaths paths, List<string> log, string line)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+        ArgumentNullException.ThrowIfNull(log);
+
+        log.Add(line);
+
+        var text = LogMask.Line(line);
+        PanelLog.AppendAt(paths.LogFile, PanelLog.HasStamp(text)
+            ? text
+            : string.Concat(
+                DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
+                " ",
+                text));
     }
 
     private static void Print(List<string> report, List<string> log)

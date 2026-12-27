@@ -1,4 +1,5 @@
 using System.Reflection;
+using DshPanel.Server;
 using DshPanel.Shell;
 
 namespace DshPanel.Localization;
@@ -16,8 +17,9 @@ namespace DshPanel.Localization;
 ///    означает падение <c>string.Format</c> прямо в окне;
 /// 4. какие члены <c>PanelStrings</c> остались без записи в словаре — тогда человек прочитает
 ///    в окне имя ключа вместо текста (ровно этот случай был в v1: <c>about.noLink</c>);
-/// 5. какие записи словаря не принадлежат ни одному члену — это ключ, оставшийся от прежней
-///    строки; он молчит и мешает считать опись полной.
+/// 5. какие записи словаря не принадлежат ни одному члену (кроме слов веб-пульта
+///    <c>PhoneWeb.Keys</c>: у них своя проверка — запись во всех трёх словарях, непустая) —
+///    это ключ, оставшийся от прежней строки; он молчит и мешает считать опись полной.
 ///
 /// За собой проба не прибирает ничего: она только ЧИТАЕТ сборку и печатает отчёт —
 /// ни файлов, ни реестра, ни сети, поэтому изоляции не требует.
@@ -92,9 +94,38 @@ public static class LanguageSelfTest
         report.Add($"членов PanelStrings без записи в русском словаре: {withoutEntry.Count}");
         foreach (var name in withoutEntry.Take(40)) report.Add("  нет записи: " + name);
 
-        // Запись без члена: ключ остался от прежней строки и живёт сам по себе.
         var knownSet = new HashSet<string>(known, StringComparer.Ordinal);
-        var withoutMember = russian.Keys.Where(key => !knownSet.Contains(key)).OrderBy(key => key, StringComparer.Ordinal).ToList();
+
+        // СЛОВА ВЕБ-ПУЛЬТА (t18): они живут литералами в PhoneWeb.Keys, а не членами PanelStrings —
+        // сервер отдаёт их телефону строкой. Исключаем их из «лишних записей» (зеркально
+        // LocalizationTests.Каждый_член_PanelStrings_имеет_запись_а_лишних_записей_нет), но требуем
+        // НЕПУСТУЮ запись во всех трёх словарях: без этого веб-слово молчало бы на телефоне.
+        var webOnly = PhoneWeb.Keys
+            .Where(key => !knownSet.Contains(key))
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(key => key, StringComparer.Ordinal)
+            .ToList();
+        var webOnlySet = new HashSet<string>(webOnly, StringComparer.Ordinal);
+        var webMissing = new List<string>();
+
+        foreach (var key in webOnly)
+        {
+            foreach (var language in Loc.Known)
+            {
+                if (!Loc.Dictionary(language).TryGetValue(key, out var text) || text.Length == 0)
+                    webMissing.Add($"{language}.{key}");
+            }
+        }
+
+        report.Add($"слов веб-пульта (PhoneWeb.Keys, не в PanelStrings): {webOnly.Count}");
+        report.Add($"  нет или пусто в словарях: {webMissing.Count}");
+        foreach (var missing in webMissing.Take(20)) report.Add("  нет веб-слова: " + missing);
+
+        // Запись без члена: ключ остался от прежней строки и живёт сам по себе.
+        var withoutMember = russian.Keys
+            .Where(key => !knownSet.Contains(key) && !webOnlySet.Contains(key))
+            .OrderBy(key => key, StringComparer.Ordinal)
+            .ToList();
         report.Add($"записей словаря без члена PanelStrings: {withoutMember.Count}");
         foreach (var key in withoutMember.Take(40)) report.Add("  лишняя запись: " + key);
 
@@ -102,7 +133,8 @@ public static class LanguageSelfTest
                  || gaps.Values.Any(missing => missing.Count > 0)
                  || diverged.Count > 0
                  || withoutEntry.Count > 0
-                 || withoutMember.Count > 0;
+                 || withoutMember.Count > 0
+                 || webMissing.Count > 0;
 
         // Английский словарь — тот, на который падает панель, если строки нет в выбранном языке.
         // Пустой он или нет, видно по счётчику: без него «перевода нет» и «словаря нет» —

@@ -10,6 +10,7 @@ using DshPanel.Localization;
 using DshPanel.Server;
 using DshPanel.Settings;
 using DshPanel.Shell;
+using DshPanel.Views;
 using Xunit;
 
 namespace DshPanel.Tests;
@@ -470,9 +471,9 @@ public sealed class EngineHintsTests
     /// (`format`); называет **три проверенные** версии — текущую (`EngineRpcSurface.CurrentOnVersion`),
     /// прежнюю по линии 0.2.x (`EngineRpcSurface.KnownOnVersion`) и самую старую
     /// (`EngineRpcSurface.MeasuredOnVersion`, к ней возвращает откат); **первой стоит 0.2.1** —
-    /// порядок B владельца (26.12.2026, выпуск 2.6.0): панель выходит первой, подсказка о 0.3.0
-    /// публикуется отдельным коммитом после распространения панели, и ТОТ коммит вернёт 0.3.0 первой
-    /// (главная кнопка ставит первую проверенную запись — порядок строк и есть «версия по умолчанию»);
+    /// (`EngineRpcSurface.MeasuredOnVersion`, к ней возвращает откат); **первой стоит текущая 0.3.0** —
+    /// порядок B завершён переключением (26.12.2026, слово владельца ~18:3x): панель
+    /// распространялась ~12 ч, и подсказка о 0.3.0 опубликована коммитом переключения (фаза 5)
     /// у КАЖДОЙ заметки есть ru, en и zh: заметка на одном языке читалась бы двумя третями людей
     /// как пустое место.
     /// </summary>
@@ -510,22 +511,22 @@ public sealed class EngineHintsTests
         }
 
         // ⚠️ ПРОВЕРЕННЫХ ВЕРСИЙ ТРИ (волна 9): 0.3.0 (замок трека C), 0.2.1 (линия 0.2.x),
-        // 0.1.5 (к ней возвращает откат). Порядок B выпуска 2.6.0: первой — 0.2.1, 0.3.0 — второй;
-        // коммит переключения подсказок (фаза 5) вернёт 0.3.0 первой. Никакая другая версия
-        // проверенной быть не может: файл — не реклама.
+        // ⚠️ ПРОВЕРЕННЫХ ВЕРСИЙ ТРИ (волна 9): 0.3.0 (замок трека C), 0.2.1 (линия 0.2.x),
+        // 0.1.5 (к ней возвращает откат). Порядок B завершён переключением 26.12.2026 (слово
+        // владельца ~18:3x): 0.3.0 — первой, 0.2.1 — второй. Никакая другая версия
         var verified = hints.Versions.Where(hint => hint.Verified).Select(hint => hint.Version).ToArray();
 
         Assert.Equal(
-            new[] { EngineRpcSurface.KnownOnVersion, EngineRpcSurface.CurrentOnVersion, EngineRpcSurface.MeasuredOnVersion },
+            new[] { EngineRpcSurface.CurrentOnVersion, EngineRpcSurface.KnownOnVersion, EngineRpcSurface.MeasuredOnVersion },
             verified);
 
         // ⚠️ И ПОРЯДОК — ЧАСТЬ ОТВЕТА, а не оформление: главная кнопка ставит ПЕРВУЮ проверенную
         // запись файла (`EngineUpdateDecisions.Recommended`). Разъедется порядок — карточка назовёт
         // рекомендуемой одну версию, а кнопка поставит другую; поэтому он проверяется здесь, а не
         // глазами того, кто правит файл.
-        // Порядок B (выпуск 2.6.0): первая — KnownOnVersion (0.2.1); переключение фазы 5 вернёт Current.
-        Assert.Equal(EngineRpcSurface.KnownOnVersion, hints.Versions[0].Version);
-        Assert.Equal(EngineRpcSurface.KnownOnVersion, EngineUpdateDecisions.Recommended(hints));
+        // Порядок B завершён переключением 26.12.2026 (слово владельца ~18:3x): первая — CurrentOnVersion (0.3.0).
+        Assert.Equal(EngineRpcSurface.CurrentOnVersion, hints.Versions[0].Version);
+        Assert.Equal(EngineRpcSurface.CurrentOnVersion, EngineUpdateDecisions.Recommended(hints));
     }
 
     /// <summary>
@@ -612,15 +613,13 @@ public sealed class EngineHintsTests
     /// а не главной, где стоит 0.1.5).
     ///
     /// ⚠️ **Порядок B владельца (26.12.2026, выпуск 2.6.0):** замок 0.3.0 в сборке есть (волна 9),
-    /// но первой verified стоит 0.2.1 — панель выходит первой, подсказка о 0.3.0 публикуется
-    /// отдельным коммитом после распространения панели (иначе старые панели получают ложное
-    /// «Обновить»). Коммит переключения (фаза 5) обязан сделать 0.3.0 первой И вернуть здесь
-    /// условное ожидание «есть замок 0.3.0 — главная она»; до тех пор главная — 0.2.1, и это
-    /// проверяется здесь. Инвариант «проверенная с замком достижима главной кнопкой» на окно B
-    /// осознанно приостановлен решением владельца, а не забыт.
+    /// ⚠️ **Порядок B завершён переключением (26.12.2026, слово владельца ~18:3x):** панель
+    /// распространялась ~12 ч, и подсказка о 0.3.0 опубликована коммитом переключения (фаза 5):
+    /// первой verified снова стоит 0.3.0, поэтому главная кнопка ставит её, а условное ожидание
+    /// «есть замок 0.3.0 — главная она» возвращено сюда.
     ///
     /// ⚠️ Роняют её: мутация «вернуть 0.2.1 verified:false», мутация «поставить 0.1.5 первой»,
-    /// мутация «сделать 0.3.0 первой раньше коммита переключения» и мутация развилки «выбирать дорогу
+    /// мутация «добавить замок 0.3.0, не переставив запись» и мутация развилки «выбирать дорогу
     /// по отметке в подсказках».
     /// </summary>
     [Fact]
@@ -633,9 +632,11 @@ public sealed class EngineHintsTests
             hints.Find(EngineRpcSurface.CurrentOnVersion)?.Verified == true,
             "запись 0.3.0-rc.4 не отмечена проверенной");
 
-        // ПОРЯДОК B (выпуск 2.6.0): главная — 0.2.1 (первая verified), хотя замок 0.3.0 есть;
-        // 0.3.0 до коммита переключения ставится свежей дверью со своим замком, не главной.
-        var expected = EngineRpcSurface.KnownOnVersion;
+        // Есть замок 0.3.0 — она и главная; нет — главная 0.2.1 (её замок в сборке есть).
+        // Порядок B завершён переключением 26.12.2026 (слово владельца): первой verified — 0.3.0.
+        var expected = locks.Has(EngineRpcSurface.CurrentOnVersion)
+            ? EngineRpcSurface.CurrentOnVersion
+            : EngineRpcSurface.KnownOnVersion;
 
         Assert.Equal(expected, EngineUpdateDecisions.Recommended(hints));
 
@@ -695,6 +696,119 @@ public sealed class EngineHintsTests
         Assert.Contains(network, text, StringComparison.OrdinalIgnoreCase);         // (4) своя сеть
         Assert.Contains("attachWait", text, StringComparison.OrdinalIgnoreCase);    // (5) риск timed
         Assert.Contains("userQuestions/answer", text, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // --- ПОДСКАЗКА КАРТОЧКИ ДВИЖКА: ТОЛЬКО О ВИДИМЫХ КНОПКАХ (DEF-341, F-1) -----------------
+
+    /// <summary>
+    /// ПОДСКАЗКА КАРТОЧКИ ДВИЖКА ГОВОРИТ ТОЛЬКО О ВИДИМЫХ КНОПКАХ (DEF-341, F-1).
+    ///
+    /// Видимые главные кнопки: «стоит старше» (Older) — «Обновить», «сервера DSH нет» (Absent) —
+    /// «Установить»; в «то же» (Same), «новее» (Newer) и «версию не прочитали» (Unknown) главной
+    /// кнопки нет. Подсказка в этих трёх состояниях пуста и скрытую кнопку не зовёт.
+    ///
+    /// Проверяются все три языка: ключ выбирается по состоянию, а слова берутся из словаря ЯВНОГО
+    /// языка (`Loc.TIn`) — глобальный язык прогона не меняется (xunit гоняет классы параллельно).
+    ///
+    /// **Мутация, которая обязана упасть:** «EngineHintParts снова возвращает EngineUpdateMainHint
+    /// для всех standing, кроме Absent» — Same/Newer/Unknown назовут скрытую кнопку «Обновить».
+    /// </summary>
+    [Theory]
+    [InlineData("ru")]
+    [InlineData("en")]
+    [InlineData("zh")]
+    public void F1_Подсказка_про_видимые_кнопки_карточки_движка(string language)
+    {
+        foreach (var standing in Enum.GetValues<EngineVersionStanding>())
+        {
+            var updateLabel = Loc.TIn(language, nameof(PanelStrings.EngineUpdateButton));
+            var installLabel = Loc.TIn(language, nameof(PanelStrings.EngineInstallButton));
+
+            // Подсказка называет кнопку В КАВЫЧКАХ словаря (в английском у «Обновить» прямые,
+            // у «Установить» — типографские); голая подпись ловит «安装» внутри «安装的是» — это не кнопка.
+            var updateCall = language switch
+            {
+                "ru" => "«" + updateLabel + "»",
+                "en" => "\"" + updateLabel + "\"",
+                _ => "“" + updateLabel + "”",
+            };
+            var installCall = language switch
+            {
+                "ru" => "«" + installLabel + "»",
+                _ => "“" + installLabel + "”",
+            };
+
+            var visibleCall = standing switch
+            {
+                EngineVersionStanding.Older => updateCall,
+                EngineVersionStanding.Absent => installCall,
+                _ => string.Empty,
+            };
+            var hiddenCall = standing switch
+            {
+                EngineVersionStanding.Older => installCall,
+                EngineVersionStanding.Absent => updateCall,
+                _ => string.Empty,
+            };
+
+            // Видимость кнопки и подсказка — ОДНО решение: MainActionVisible говорит, есть ли кнопка.
+            Assert.Equal(visibleCall.Length > 0, SettingsWindow.MainActionVisible(standing));
+
+            var expectedKey = standing switch
+            {
+                EngineVersionStanding.Older => nameof(PanelStrings.EngineUpdateMainHint),
+                EngineVersionStanding.Absent => nameof(PanelStrings.EngineInstallHint),
+                _ => string.Empty,
+            };
+            var expected = expectedKey.Length == 0 ? string.Empty : Loc.TIn(language, expectedKey);
+
+            // Та же сборка, что у окна, но слова — этого языка; вторая строка выключена.
+            var hint = SettingsWindow.EngineHintParts(standing, freshButtonVisible: false, key => Loc.TIn(language, key));
+            Assert.Equal(expected, hint);
+
+            if (visibleCall.Length > 0)
+            {
+                Assert.Contains(visibleCall, hint, StringComparison.Ordinal);
+            }
+            else
+            {
+                // Скрытую главную кнопку подсказка не зовёт — ни «Обновить», ни «Установить».
+                Assert.Equal(string.Empty, hint);
+                Assert.DoesNotContain(updateCall, hint, StringComparison.Ordinal);
+                Assert.DoesNotContain(installCall, hint, StringComparison.Ordinal);
+            }
+
+            if (hiddenCall.Length > 0)
+                Assert.DoesNotContain(hiddenCall, hint, StringComparison.Ordinal);
+
+            // Вторая строка — только вместе со своей кнопкой; и она про «эту кнопку», не про главную.
+            var fresh = Loc.TIn(language, nameof(PanelStrings.EngineUpdateFreshHint));
+            var withFresh = SettingsWindow.EngineHintParts(standing, freshButtonVisible: true, key => Loc.TIn(language, key));
+            Assert.Equal(hint.Length > 0 ? hint + Environment.NewLine + fresh : fresh, withFresh);
+        }
+    }
+
+    /// <summary>
+    /// ОКНО ЗОВЁТ ИМЕННО ТУ ПОДСКАЗКУ, ЧТО РЕШЕНА ПО СОСТОЯНИЮ: язык по умолчанию — язык окна,
+    /// и в Same/Newer/Unknown её нет вовсе (DEF-341, F-1). Прямая проверка мутации «вернуть
+    /// EngineUpdateMainHint для всех standing».
+    /// </summary>
+    [Fact]
+    public void F1_Подсказка_по_умолчанию_берёт_язык_окна_и_молчит_о_скрытой_кнопке()
+    {
+        foreach (var standing in Enum.GetValues<EngineVersionStanding>())
+        {
+            Assert.Equal(
+                SettingsWindow.EngineHintParts(standing, freshButtonVisible: false, key => Loc.T(key)),
+                SettingsWindow.EngineHintParts(standing, freshButtonVisible: false));
+            Assert.Equal(
+                SettingsWindow.EngineHintParts(standing, freshButtonVisible: true, key => Loc.T(key)),
+                SettingsWindow.EngineHintParts(standing, freshButtonVisible: true));
+        }
+
+        Assert.Equal(string.Empty, SettingsWindow.EngineHintParts(EngineVersionStanding.Same, freshButtonVisible: false));
+        Assert.Equal(string.Empty, SettingsWindow.EngineHintParts(EngineVersionStanding.Newer, freshButtonVisible: false));
+        Assert.Equal(string.Empty, SettingsWindow.EngineHintParts(EngineVersionStanding.Unknown, freshButtonVisible: false));
     }
 
     /// <summary>Настоящий файл репозитория — ОДНИМ чтением на все проверки файла.</summary>

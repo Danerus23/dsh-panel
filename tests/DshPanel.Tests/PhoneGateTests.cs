@@ -282,8 +282,20 @@ public sealed class PhoneGateTests
         public PhoneEngineAnswer Reply { get; set; } =
             new(200, "{\"type\":\"server-response\",\"rpcId\":\"r1\",\"result\":{\"ok\":true}}");
 
-        /// <summary>Часы стенда: ими управляет проверка, а не календарь.</summary>
-        public DateTimeOffset Now { get; set; } = new(2026, 10, 11, 12, 0, 0, TimeSpan.Zero);
+        private readonly object _nowGate = new();
+        private DateTimeOffset _now = new(2026, 10, 11, 12, 0, 0, TimeSpan.Zero);
+
+        /// <summary>
+        /// Часы стенда: ими управляет проверка, а не календарь. Чтение и запись — ПОД ЗАМКОМ:
+        /// калитка читает их со своей потоковой нитки (циклы подсказки и ленты), а проверка
+        /// двигает сюда (DEF-197: без замка возможен разорванный/устаревший DateTimeOffset, и
+        /// окно склейки решалось бы по чужому времени).
+        /// </summary>
+        public DateTimeOffset Now
+        {
+            get { lock (_nowGate) return _now; }
+            set { lock (_nowGate) _now = value; }
+        }
 
         public string LastLog => Log.Count == 0 ? string.Empty : Log[^1];
 
@@ -9317,14 +9329,25 @@ public sealed class PhoneGateTests
 
         using var sse = new SseClient(stand, "/api/phone/list/live", cookie);
 
-        Assert.Contains("200", await sse.WaitFor("HTTP/1.1 200"));
+        Assert.Contains("200", await sse.WaitFor("HTTP/1.1 200", 20000));
 
-        for (var attempt = 0; attempt < 100 && events.Count < 2; attempt++)
+        // ГОТОВНОСТЬ ПОДПИСКИ: калитка открывает свой $events не мгновенно. Прежде здесь ждали
+        // 100×10 мс (1 с) и при опоздании просто шли дальше — первый кадр уходил в пустоту, и
+        // WaitForCount падал через 6 с (DEF-197: ложный красный под нагрузкой). Теперь ждём ФАКТ
+        // с запасом и требуем его: без подписки мерить нечего.
+        var ready = DateTime.UtcNow.AddSeconds(20);
+        while (events.Count < 2 && DateTime.UtcNow < ready)
             await Task.Delay(10, TestContext.Current.CancellationToken);
+        Assert.True(events.Count >= 2, "калитка не открыла $events за 20 с");
 
         events.Emit(StatusFrame("session-1", home));
 
-        Assert.Equal(1, await sse.WaitForCount("event: stale", 1));
+        Assert.Equal(1, await sse.WaitForCount("event: stale", 1, 20000));
+
+        // Часы подводим К КОНЦУ ОКНА (за 25 мс до края), а не на 250 мс: пачка остаётся ВНУТРИ
+        // окна, а реального ожидания петле после сдвига — 25 мс вместо 250. Именно реальный
+        // CancelAfter на 250 мс под нагрузкой не успевал за 6-секундный срок (DEF-197).
+        stand.Now += PhoneGate.ListLiveCoalesce - TimeSpan.FromMilliseconds(25);
 
         // ПАЧКА В ОКНЕ: три кадра подряд — кадр подсказки остаётся ОДИН.
         events.Emit(StatusFrame("session-2", home));
@@ -9336,10 +9359,13 @@ public sealed class PhoneGateTests
 
         Assert.Equal(1, sse.Count("event: stale"));
 
-        // ОКНО КОНЧИЛОСЬ — РОВНО ОДИН кадр на всю пачку.
-        stand.Now += PhoneGate.ListLiveCoalesce;
+        // ОКНО КОНЧИЛОСЬ — РОВНО ОДИН кадр на всю пачку, БЕЗ НОВОГО СОБЫТИЯ: петля сама
+        // просыпается по своему таймеру (ждать ей теперь ≤ 25 мс).
+        stand.Now += TimeSpan.FromMilliseconds(25);
 
-        Assert.Equal(2, await sse.WaitForCount("event: stale", 2));
+        // Срок ожидания — 20 с, а не 6: под параллельной нагрузкой таймер петли (реальный
+        // CancelAfter на 250 мс) может сработать позже, а часы окна уже сдвинуты проверкой.
+        Assert.Equal(2, await sse.WaitForCount("event: stale", 2, 20000));
 
         await Task.Delay(400, TestContext.Current.CancellationToken);
         sse.Pump();

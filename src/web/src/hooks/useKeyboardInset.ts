@@ -28,6 +28,7 @@
 // прежнее поведение DEF-311 (якорь фокуса). Без ленты («Новая задача») — тот же якорь.
 
 import { useEffect, type RefObject } from "react";
+import { bottomReservePx } from "../config";
 import { bottomInset } from "./useVisualViewportInset";
 
 /** Насколько сдвиг считается «дёрганьем», а не намеренной прокруткой. */
@@ -42,6 +43,20 @@ const HOLD_DELAYS = [80, 160, 240, 320, 480, 700] as const;
 
 /** Сдвиг пальца, с которого касание считается прокруткой, а не дребезгом тапа (DEF-314). */
 const TOUCH_SCROLL_PX = 8;
+
+/**
+ * DEF-329: цель возврата якоря фокуса у низа, когда композер вырос. Запас снизу
+ * (`--dp-bottom-reserve`) — часть высоты страницы: его рост на `delta` уводит низ вниз на ту же
+ * величину, и возврат к СТАРОМУ якорю отменял бы пин растущей ленты (замер: перекрытие 76 px).
+ * Уменьшение запаса цель не двигает: страница сама укорачивается, браузер подтягивает прокрутку.
+ */
+export function anchorWithGrowth(
+  anchor: number,
+  reserveAtAnchor: number,
+  reserveNow: number,
+): number {
+  return anchor + Math.max(0, reserveNow - reserveAtAnchor);
+}
 
 /**
  * Держит полосу над клавиатурой и не даёт браузеру увести ленту при наборе.
@@ -61,16 +76,38 @@ export function useKeyboardInset(
     // ВРЕЗКА — ТОЛЬКО КЛАВИАТУРА (t14): `bottomInset()` отдаёт 0 на адресную строку, иначе при
     // каждой прокрутке ленты (`visualViewport.scroll`/`resize` с промежуточными высотами) поле
     // отрывалось бы от низа и пристыковывалось обратно после отпускания пальца.
+    const root = document.documentElement;
     const apply = () => {
-      document.documentElement.style.setProperty("--dp-keyboard-inset", `${bottomInset()}px`);
+      root.style.setProperty("--dp-keyboard-inset", `${bottomInset()}px`);
+    };
+
+    /**
+     * DEF-324: верх ВИДИМОЙ области. Клавиатура панорамирует visualViewport внутрь layout-вьюпорта
+     * (`offsetTop`), и липкая шапка с `top: 0` остаётся у layout-верха — выше видимого. Шапка читает
+     * `--dp-vv-top` (см. `.dp-head-session` в app.css); значение — offsetTop, целое, не меньше нуля.
+     */
+    const applyTop = () => {
+      const top = Math.max(0, Math.round(viewport.offsetTop ?? 0));
+      const value = `${top}px`;
+      if (root.style.getPropertyValue("--dp-vv-top") !== value) {
+        root.style.setProperty("--dp-vv-top", value);
+      }
     };
 
     apply();
-    // Слушаем ТОЛЬКО `resize` (клавиатура) — `scroll` вьюпорта не слушаем: он и есть прокрутка (t14).
+    applyTop();
+    // Врезку клавиатуры слушаем ТОЛЬКО по `resize` (t14: `scroll` вьюпорта — это прокрутка ленты).
+    // Верх видимой области (`offsetTop`) меняет и `scroll` (панорама DEF-302): его слушаем тоже,
+    // но он пишет ТОЛЬКО `--dp-vv-top`, врезку не трогает.
     viewport.addEventListener("resize", apply);
+    viewport.addEventListener("resize", applyTop);
+    viewport.addEventListener("scroll", applyTop);
     return () => {
       viewport.removeEventListener("resize", apply);
-      document.documentElement.style.removeProperty("--dp-keyboard-inset");
+      viewport.removeEventListener("resize", applyTop);
+      viewport.removeEventListener("scroll", applyTop);
+      root.style.removeProperty("--dp-keyboard-inset");
+      root.style.removeProperty("--dp-vv-top");
     };
   }, []);
 
@@ -136,6 +173,8 @@ export function useKeyboardInset(
     let anchor: number | null = null;
     /** Врезка клавиатуры в миг якоря (DEF-311) — для ветки «у низа, прежнее поведение» */
     let anchorInset = 0;
+    /** DEF-329: запас снизу в миг якоря — по его росту видно, что композер вырос и низ уехал. */
+    let anchorReserve = 0;
     let holding = false;
     let userMoved = false;
     let holdTimers: number[] = [];
@@ -190,6 +229,7 @@ export function useKeyboardInset(
       stopHold();
       anchor = window.scrollY;
       anchorInset = bottomInset();
+      anchorReserve = bottomReservePx();
       // Читает выше низа — стережём позицию, пока поднимается клавиатура: нативный
       // scroll-into-view фокуса на телефоне уводил ленту вниз (DEF-314, замер +185 px).
       if (!stick.current) {
@@ -205,12 +245,19 @@ export function useKeyboardInset(
       if (anchor === null || inset !== anchorInset) {
         anchor = window.scrollY;
         anchorInset = inset;
+        anchorReserve = bottomReservePx();
         return;
       }
-      const target = anchor;
-      window.requestAnimationFrame(() => restore(target));
+      // DEF-329: цель считается В МИГ ПРОВЕРКИ (а не ввода): рост композера пишется кадром через
+      // `useBottomReserve` уже после `input`. Возврат к старому якорю отменял бы пин растущей ленты
+      // и оставлял последнее сообщение под композером (замер владельца — 76 px перекрытия).
+      const restoreNow = () => {
+        if (anchor === null) return;
+        restore(anchorWithGrowth(anchor, anchorReserve, bottomReservePx()));
+      };
+      window.requestAnimationFrame(restoreNow);
       window.clearTimeout(bottomTimer);
-      bottomTimer = window.setTimeout(() => restore(target), RESTORE_MS);
+      bottomTimer = window.setTimeout(restoreNow, RESTORE_MS);
     };
     const onViewportResize = () => {
       // Клавиатура поднимается уже после фокуса — продлеваем сторож позиции чтения.

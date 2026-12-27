@@ -98,6 +98,12 @@ public static class HeadlessRun
 
         var load = new SettingsStore(paths.SettingsFile).Load();
         var settings = load.Settings;
+
+        // ПАПКА КОПИЙ ЭТОГО РЕЖИМА — АРГУМЕНТ `--backup`, а не настройка: контроллер обязан
+        // смотреть ровно сюда, когда называет и убирает брошенный `.part` (DEF-212). Копия
+        // настроек — В ПАМЯТИ: headless файл настроек не пишет.
+        var forCopy = SettingsStore.Clean(settings);
+        forCopy.BackupFolder = request.Path;
         // ДВИЖОК — ТОЙ ЖЕ ДВЕРЬЮ, ЧТО У ОКНА (t26, F5): OwnEngine.Locate(paths) сначала берёт СВОЙ
         // поставленный движок из state\engine.json (он может лежать под корнем прогона), и только
         // потом машинную установку. Прежде здесь стояла DshEngine.Locate() — машинная дверь, и
@@ -157,7 +163,12 @@ public static class HeadlessRun
         Say(mode, $"файл: {Path.GetFileName(archive)}");
 
         var journal = new List<string>();
-        var controller = Controller(context, paths, () => settings, () => engine, clock, journal);
+        var controller = Controller(context, paths, () => forCopy, () => engine, clock, journal);
+
+        // БРОШЕННЫЙ `.part` НАЗЫВАЕТСЯ И УБИРАЕТСЯ ЗДЕСЬ (DEF-212): в окне это делает чтение
+        // папки (Refresh), а `--backup` его прежде не звал вовсе, и S10 через CLI не проверялся.
+        // Та же дверь и тот же SweepParts: факт уходит в журнал (journal) и печатается отчётом.
+        controller.Refresh();
 
         var outcome = controller.CreateCopy(
             archive,
