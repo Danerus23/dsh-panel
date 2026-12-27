@@ -20,4 +20,11 @@
     <ProjectReference Include="..\..\src\DshPanel\DshPanel.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- ДЕТЕРМИНИРОВАННЫЙ ПРОГОН (DEF-351): один поток, коллекции не параллелятся.
+         Файл лежит рядом с тестами; без CopyToOutputDirectory xunit его не увидит. -->
+    <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+
 </Project>

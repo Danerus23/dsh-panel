@@ -136,7 +136,7 @@ public class EngineHostTests
 
             Assert.True(host.WaitForExit(20_000), "хост не дождался движка");
 
-            var file = WaitForLog(state, TimeSpan.FromSeconds(10));
+            var file = WaitForLog(state, TimeSpan.FromSeconds(30));
             var text = File.ReadAllText(file);
 
             Assert.Matches(
@@ -233,9 +233,9 @@ public class EngineHostTests
 
             try
             {
-                var file = WaitForLog(state, TimeSpan.FromSeconds(10));
+                var file = WaitForLog(state, TimeSpan.FromSeconds(30));
 
-                var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+                var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
                 var free = false;
 
                 while (!free && DateTime.UtcNow < deadline)
@@ -290,15 +290,22 @@ public class EngineHostTests
 
             try
             {
-                var file = WaitForLog(state, TimeSpan.FromSeconds(10));
+                var file = WaitForLog(state, TimeSpan.FromSeconds(30));
                 var before = new FileInfo(file).Length;
 
                 // ЗАКРЫВАЕМ ЧИТАЮЩИЙ КОНЕЦ: это и есть «панель умерла» для хоста.
                 host.StandardOutput.Dispose();
 
-                Thread.Sleep(700);
-
+                // ЖДЁМ НАБЛЮДАЕМЫЙ РОСТ ФАЙЛА ДО 15 С (DEF-351): под нагрузкой CI
+                // 700 мс могли не дать ни одной новой строки — это не отказ записи.
+                var deadline = DateTime.UtcNow.AddSeconds(15);
                 var after = new FileInfo(file).Length;
+
+                while (after <= before && DateTime.UtcNow < deadline)
+                {
+                    Thread.Sleep(50);
+                    after = new FileInfo(file).Length;
+                }
 
                 Assert.True(after > before,
                     $"вывод перестал пополняться после закрытия читающего конца: {before} → {after}");
@@ -358,7 +365,7 @@ public class EngineHostTests
                     controller.TryStartProcess(new DshEngine(node!, stub), 46107, root, out var error),
                     $"подставной движок не запустился: {error}");
 
-                var file = WaitForLog(paths.StateDir, TimeSpan.FromSeconds(10));
+                var file = WaitForLog(paths.StateDir, TimeSpan.FromSeconds(30));
                 enginePid = PidOfEngineFile(file);
                 Assert.True(enginePid > 0, "номер движка не прочитался из имени файла");
 
@@ -372,7 +379,9 @@ public class EngineHostTests
                 var before = new FileInfo(file).Length;
 
                 controller.Dispose();
-                Thread.Sleep(900);
+                // РОСТ ФАЙЛА ЖДЁМ ДО 15 С (DEF-351), а не фиксированные 900 мс.
+                var until = DateTime.UtcNow.AddSeconds(15);
+                while (new FileInfo(file).Length <= before && DateTime.UtcNow < until) Thread.Sleep(50);
 
                 Assert.True(ProcessFacts.IsAlive(enginePid), "движок умер вместе с панелью");
                 Assert.True(new FileInfo(file).Length > before,
@@ -438,7 +447,7 @@ public class EngineHostTests
 
             int? exitCode = null;
 
-            for (var wait = 0; wait < 150 && exitCode is null; wait++)
+            for (var wait = 0; wait < 300 && exitCode is null; wait++)
             {
                 exitCode = controller.EngineProcessExitCode;
                 if (exitCode is null) Thread.Sleep(100);

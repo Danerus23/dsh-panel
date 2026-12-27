@@ -263,7 +263,7 @@ public class BalanceAccountTests
             // устоятель для возможной фоновой обработки; под нагрузкой ожидание не врёт.
             gate.Set();
             Assert.True(
-                answered.Wait(TimeSpan.FromSeconds(10)),
+                answered.Wait(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken),
                 "поздний ответ аккаунта не дошёл до двери — отсечение не проверено");
             Thread.Sleep(100);
 

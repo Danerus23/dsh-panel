@@ -131,9 +131,8 @@ public class BadDayATests
             // СТРОКА ДВИЖКА ДОШЛА и до памяти, и до файла.
             Assert.Contains(controller.EngineTail(), line => line.Contains("BAD-DAY-A-LINE", StringComparison.Ordinal));
 
-            var files = Directory.GetFiles(paths.StateDir, "engine-*.log");
-            Assert.NotEmpty(files);
-            Assert.Contains("BAD-DAY-A-LINE", File.ReadAllText(files[0]), StringComparison.Ordinal);
+            var file = WaitForEngineLog(paths.StateDir, "BAD-DAY-A-LINE", TimeSpan.FromSeconds(15));
+            Assert.Contains("BAD-DAY-A-LINE", File.ReadAllText(file), StringComparison.Ordinal);
 
             // F7: УЛИКА О ФАЙЛЕ — В ЖУРНАЛЕ ПАНЕЛИ (размер и число строк).
             Assert.Contains(logged, line => line.Contains(Head("SrvEngineLogSizeFormat"), StringComparison.Ordinal));
@@ -456,9 +455,11 @@ public class BadDayATests
                 files: ServerStateFiles.Under(paths, _ => { }),
                 allowParallelStart: true);
 
-            controller.Start(TimeSpan.FromSeconds(20));
+            controller.Start(TimeSpan.FromSeconds(30));
 
-            var file = Directory.GetFiles(paths.StateDir, "engine-*.log").Single();
+            // ФАЙЛ И СТРОКА ЖДУТСЯ ДО 20 С (DEF-351): под нагрузкой CI процесс успевает
+            // написать вывод уже после возврата Start; мгновенный GetFiles ловил пустоту.
+            var file = WaitForEngineLog(paths.StateDir, "OUT-MARK", TimeSpan.FromSeconds(20));
             Assert.Contains("out| OUT-MARK", File.ReadAllText(file), StringComparison.Ordinal);
         }
         finally
@@ -624,6 +625,42 @@ public class BadDayATests
 
             System.Threading.Thread.Sleep(50);
         }
+    }
+
+
+    /// <summary>
+    /// ДОЖДАТЬСЯ ФАЙЛА ВЫВОДА ДВИЖКА С НУЖНОЙ СТРОКОЙ (DEF-351, образец DEF-339/t28):
+    /// под нагрузкой CI процесс пишет вывод уже после возврата Start, и мгновенный
+    /// <c>GetFiles</c> видел пустоту. Ждём наблюдаемый факт «файл есть и строка в нём есть».
+    /// Утверждения о содержимом остаются на месте.
+    /// </summary>
+    private static string WaitForEngineLog(string stateDir, string mustContain, TimeSpan limit)
+    {
+        var deadline = DateTime.UtcNow + limit;
+
+        while (DateTime.UtcNow < deadline)
+        {
+            var files = Directory.Exists(stateDir)
+                ? Directory.GetFiles(stateDir, "engine-*.log", SearchOption.TopDirectoryOnly)
+                : Array.Empty<string>();
+
+            foreach (var file in files)
+            {
+                try
+                {
+                    if (File.ReadAllText(file).Contains(mustContain, StringComparison.Ordinal)) return file;
+                }
+                catch (IOException)
+                {
+                    // Файл ещё пишется — следующий круг.
+                }
+            }
+
+            System.Threading.Thread.Sleep(50);
+        }
+
+        Assert.Fail($"файл вывода движка не появился или не содержит «{mustContain}» за отведённое время");
+        return string.Empty;
     }
 
 
