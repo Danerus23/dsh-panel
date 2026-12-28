@@ -64,7 +64,7 @@
 
   <PropertyGroup>
     <!-- Имя волны — часть build-id; по умолчанию текущая волна. Переопределяется -p:WaveName=…. -->
-    <WaveName Condition="'$(WaveName)' == ''">debt-balance</WaveName>
+    <WaveName Condition="'$(WaveName)' == ''">phone-hygiene</WaveName>
   </PropertyGroup>
 
   <!--

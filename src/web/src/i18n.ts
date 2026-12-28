@@ -124,6 +124,9 @@ export const NEW_WORD_KEYS = [
   "PhoneWebTurnCallsFailed",
   // DEF-279 (слово владельца 13.12): подпись свёрнутого блока размышлений шага.
   "PhoneWebReasoning",
+  // DEF-332 (27.12): слова хода-продолжения (номер ещё неизвестен) и пометки обрезанного снимка.
+  "PhoneWebTurnContinuation",
+  "PhoneWebTurnPartial",
   "PhoneWebAttachmentNote",
   "PhoneWebQuestionElsewhere",
   "PhoneWebOpen",

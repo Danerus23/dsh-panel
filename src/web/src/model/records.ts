@@ -8,7 +8,17 @@
 import { MAX_FEED_TEXT } from "../config";
 import type { T } from "../words";
 
-export type TurnRecord = { type: "turn"; seq: number; time: number; turn: number };
+export type TurnRecord = {
+  type: "turn";
+  seq: number;
+  time: number;
+  turn: number;
+  /**
+   * DEF-332: шапка синтезирована калиткой для обрезанного снимка — начало хода не загружено.
+   * Это пометка о загруженном, а не выдуманное содержимое: показывается словами в шапке хода.
+   */
+  partial?: boolean;
+};
 export type UserRecord = {
   type: "user";
   seq: number;
@@ -146,7 +156,7 @@ export function normalizeRecord(raw: unknown): FeedRecord | null {
   const time = num(raw["time"]);
   switch (raw["type"]) {
     case "turn":
-      return { type: "turn", seq, time, turn: num(raw["turn"]) };
+      return { type: "turn", seq, time, turn: num(raw["turn"]), partial: raw["partial"] === true };
     case "user":
       return {
         type: "user",
@@ -372,6 +382,8 @@ export type FeedRow =
       kind: "turn-block";
       key: string;
       label: string;
+      /** DEF-332: шапка синтетическая (`partial:true`) — «начало не загружено». */
+      partial: boolean;
       startedAt: number;
       endedAt: number | null;
       /** Номер последней записи хода: по нему счёт «новых» понимает, что в ходе пришло новое. */
@@ -383,7 +395,9 @@ export type FeedRow =
 
 /** Копится текущий ход: записи до `turn-end` и после него. */
 type Turning = {
-  turn: number;
+  /** Номер хода; `null` — ход-продолжение без шапки (номер даст `turn-end`), `0` — шапка без номера. */
+  turn: number | null;
+  partial: boolean;
   startedAt: number;
   endedAt: number | null;
   endSeq: number;
@@ -408,8 +422,14 @@ function closeTurn(turn: Turning, t: T): FeedRow {
   }
   return {
     kind: "turn-block",
-    key: `turn-block:${turn.turn}:${turn.startedAt}`,
-    label: t("PhoneWebTurnFormat", turn.turn),
+    // DEF-332: `turn:0` и ход-продолжение без номера НЕ показываются как «Ход 0» — у них
+    // своё слово; номер появляется, когда его даст `turn-end` (или настоящая шапка).
+    key: `turn-block:${turn.turn === null || turn.turn === 0 ? "cont" : turn.turn}:${turn.startedAt}`,
+    label:
+      turn.turn === null || turn.turn === 0
+        ? t("PhoneWebTurnContinuation")
+        : t("PhoneWebTurnFormat", turn.turn),
+    partial: turn.partial,
     startedAt: turn.startedAt,
     endedAt: turn.endedAt,
     endSeq: turn.endSeq,
@@ -424,8 +444,9 @@ function closeTurn(turn: Turning, t: T): FeedRow {
  *
  * DEF-276: каждая запись живёт ВНУТРИ своего хода; вызовы инструментов группируются по имени
  * (одна строка «pwsh ×3 · готово», раскрытие по тапу), последний текст хода выносится наружу
- * готовым отчётом. Записи вне хода (чужая/обрезанная лента) остаются одиночными строками —
- * как раньше, чтобы ничего не потерять.
+ * готовым отчётом. DEF-332: если запись `turn` не дошла (снимок с середины хода), размышления
+ * и вызовы собираются в «ход-продолжение»; `turn-end` закрывает его и даёт номер. Одиночными
+ * строками остаются только реплики человека и ответ агента вне хода — ничего не теряется.
  *
  * DEF-279: размышление шага — отдельная строка ВНУТРИ хода (свёрнутый блок «Размышления»),
  * а не текст хода: готовый отчёт по-прежнему последний текст и живёт снаружи свёртки.
@@ -439,6 +460,18 @@ export function toFeedRows(records: FeedRecord[], draft: Draft | null, t: T): Fe
   const rows: FeedRow[] = [];
   const errorTurns = new Set<number>();
   let turning: Turning | null = null;
+
+  /** DEF-332: ход-продолжение без шапки — номер неизвестен, его даст `turn-end`. */
+  const openContinuation = (record: { seq: number; time: number }): Turning => ({
+    turn: null,
+    partial: false,
+    startedAt: record.time,
+    endedAt: null,
+    endSeq: record.seq,
+    error: false,
+    items: [],
+    groups: new Map<string, TurnGroupRow>(),
+  });
 
   const flush = (endedAt: number | null): void => {
     if (turning === null) return;
@@ -454,6 +487,7 @@ export function toFeedRows(records: FeedRecord[], draft: Draft | null, t: T): Fe
         flush(record.time);
         turning = {
           turn: record.turn,
+          partial: record.partial === true,
           startedAt: record.time,
           endedAt: null,
           endSeq: record.seq,
@@ -487,30 +521,21 @@ export function toFeedRows(records: FeedRecord[], draft: Draft | null, t: T): Fe
         break;
       }
       case "reasoning": {
-        // DEF-279: пустое размышление строкой не становится (тот же принцип, что у DEF-093);
-        // внутри хода — свёрнутый блок, вне хода — одиночная строка (ничего не теряем).
+        // DEF-279: пустое размышление строкой не становится (тот же принцип, что у DEF-093).
+        // DEF-332: без шапки `turn` размышление открывает ход-продолжение, а не одиночный блок.
         if (record.text.trim() === "") break;
-        if (turning !== null) {
-          turning.endSeq = Math.max(turning.endSeq, record.seq);
-          turning.items.push({
-            kind: "reasoning",
-            key: `reasoning:${record.seq}`,
-            text: record.text,
-          });
-          break;
-        }
-        rows.push({ kind: "reasoning", key: `reasoning:${record.seq}`, text: record.text });
+        if (turning === null) turning = openContinuation(record);
+        turning.endSeq = Math.max(turning.endSeq, record.seq);
+        turning.items.push({
+          kind: "reasoning",
+          key: `reasoning:${record.seq}`,
+          text: record.text,
+        });
         break;
       }
       case "tool-call": {
-        if (turning === null) {
-          rows.push({
-            kind: "tool",
-            key: `call:${record.seq}`,
-            text: t("PhoneWebToolRunningFormat", record.name),
-          });
-          break;
-        }
+        // DEF-332: вызов без шапки `turn` открывает ход-продолжение — сырой строки «Выполняет:» нет.
+        if (turning === null) turning = openContinuation(record);
         turning.endSeq = Math.max(turning.endSeq, record.seq);
         const existing = turning.groups.get(record.name);
         if (existing !== undefined) {
@@ -521,7 +546,7 @@ export function toFeedRows(records: FeedRecord[], draft: Draft | null, t: T): Fe
         }
         const group: TurnGroupRow = {
           kind: "group",
-          key: `group:${turning.turn}:${record.seq}`,
+          key: `group:${turning.turn === null || turning.turn === 0 ? "cont" : turning.turn}:${record.seq}`,
           name: record.name,
           count: 1,
           done: false,
@@ -536,26 +561,39 @@ export function toFeedRows(records: FeedRecord[], draft: Draft | null, t: T): Fe
       case "tool-result": {
         const name = toolNames.get(record.callId);
         if (name === undefined) break;
-        if (turning === null) {
-          rows.push({
-            kind: "tool",
-            key: `result:${record.seq}`,
-            text: record.failed
-              ? t("PhoneWebToolFailedFormat", name)
-              : t("PhoneWebToolDoneFormat", name),
-          });
-          break;
-        }
+        // DEF-332: исход тоже входит в ход-продолжение: без шапки `turn` он не сыплется чипом.
+        if (turning === null) turning = openContinuation(record);
         turning.endSeq = Math.max(turning.endSeq, record.seq);
-        const group = turning.groups.get(name);
-        if (group === undefined) break;
+        let group = turning.groups.get(name);
+        if (group === undefined) {
+          // Вызова в записях нет (обрезка), но имя известно по `callId`: заводим группу, иначе
+          // исход молча пропал бы. Один результат — одна группа с одним вызовом.
+          group = {
+            kind: "group",
+            key: `group:${turning.turn === null || turning.turn === 0 ? "cont" : turning.turn}:${record.seq}`,
+            name,
+            count: 1,
+            done: false,
+            failed: false,
+            results: 0,
+            calls: [name],
+          };
+          turning.groups.set(name, group);
+          turning.items.push(group);
+        }
         group.results += 1;
         group.failed = group.failed || record.failed;
         group.done = group.results >= group.count;
         break;
       }
       case "turn-end":
-        if (turning !== null && turning.turn === record.turn) {
+        if (
+          turning !== null &&
+          (turning.turn === null || turning.turn === 0 || turning.turn === record.turn)
+        ) {
+          // DEF-332: ход-продолжение (без шапки или с синтетической `turn:0`) получает номер
+          // от своего конца.
+          if (turning.turn === null || turning.turn === 0) turning.turn = record.turn;
           turning.endedAt = record.time;
           turning.endSeq = Math.max(turning.endSeq, record.seq);
           turning.error = !record.ok && record.reason === "error";

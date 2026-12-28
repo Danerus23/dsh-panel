@@ -206,7 +206,7 @@ public class ShotSampleTests
     /// <summary>
     /// ОБРАЗЦОВЫЕ ВЕРСИИ КАДРОВ ОБНОВЛЕНИЯ ЗАКРЕПЛЕНЫ ЧИСЛАМИ, И НОМЕРА НЕ РАСХОДЯТСЯ
     /// С «О ПРОГРАММЕ» (DEF-009; редакция 2.5.0 — решение капитана 14.11.2026, t23;
-    /// редакция 2.6.1 — 27.12.2026, выпуск 2.6.1).
+    /// редакция 2.6.2 — 29.12.2026, выпуск 2.6.2).
     ///
     /// **От какого случая.** Прежде установленная версия на кадре была СТАРЕЕ выпуска, чтобы
     /// показать «есть новее»; для витрины 2.5.0 это давало ДВА разных номера в одном витринном
@@ -224,8 +224,8 @@ public class ShotSampleTests
     [Fact]
     public void Образцовые_версии_кадров_обновления_закреплены_и_выпуск_новее()
     {
-        Assert.Equal("2.6.1", ShotSamples.UpdateInstalled);
-        Assert.Equal("2.6.1", ShotSamples.UpdateVersion);
+        Assert.Equal("2.6.2", ShotSamples.UpdateInstalled);
+        Assert.Equal("2.6.2", ShotSamples.UpdateVersion);
 
         Assert.False(
             UpdateDecisions.IsNewer("v" + ShotSamples.UpdateVersion, ShotSamples.UpdateInstalled),
@@ -258,12 +258,12 @@ public class ShotSampleTests
     {
         var door = ShotDrawers.PreparedInstall();
 
-        var prepared = door.Prepare("v2.6.1", ReleaseAssets.None);
+        var prepared = door.Prepare("v2.6.2", ReleaseAssets.None);
 
         Assert.True(prepared.Ok, "дверь кадра «подготовлено» отказывает — карточки замены в кадре не будет");
 
         // ПУТЬ СБОРКИ — ЛИТЕРАЛ ПОД МАСКОЙ: так его увидит человек, и личного в нём нет.
-        Assert.Equal(@"~\AppData\Local\DshPanel2\state\update\2.6.1", prepared.StagedFolder);
+        Assert.Equal(@"~\AppData\Local\DshPanel2\state\update\2.6.2", prepared.StagedFolder);
         Assert.DoesNotContain("Users", prepared.StagedFolder, StringComparison.OrdinalIgnoreCase);
 
         // ЗАМЕНА — ОТКАЗ СЛОВАМИ: на кадре нажимать некому, а «успех» соврал бы о работе, которой
@@ -278,7 +278,7 @@ public class ShotSampleTests
 
         // И СОСЕДНЯЯ ДВЕРЬ НЕ ТРОНУТА: прочие кадры по-прежнему снимаются с отказом.
         Assert.False(
-            ShotDrawers.Install().Prepare("v2.6.1", ReleaseAssets.None).Ok,
+            ShotDrawers.Install().Prepare("v2.6.2", ReleaseAssets.None).Ok,
             "дверь остальных кадров начала «готовить» — записанное правило съёмки подменено");
     }
 

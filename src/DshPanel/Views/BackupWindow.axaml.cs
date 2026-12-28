@@ -1449,14 +1449,16 @@ public partial class BackupWindow : Window
     /// <summary>
     /// ПЛАШКА ИТОГА — ОДНА строка вида «дата · размер · файлы · права» (макет backup/05) и
     /// подсказка с тем, что раньше было абзацем в окне. Числа берутся у результата движка,
-    /// дата — у самого файла копии (он и есть копия), а не у часов: файла нет — время ответа.
+    /// дата — ИЗ ЗАПИСИ КОПИИ (BackupEntry.CreatedAt: время съёмки из описи, тот же источник,
+    /// что у строки списка BackupTableView.Moment — DEF-252), а не из mtime файла (это конец
+    /// записи архива) и не из часов. Записи нет — время ответа, как раньше.
     /// </summary>
-    private static CopyView CopyResultView(CopyOutcome outcome, string archive)
+    private static CopyView CopyResultView(CopyOutcome outcome, DateTime? copyMoment, string archive)
     {
         ArgumentNullException.ThrowIfNull(outcome);
 
         var result = outcome.Result;
-        var when = CopyMoment(archive);
+        var when = copyMoment ?? DateTime.Now;
 
         // ПОДСКАЗКА = то, что раньше было портянкой на экране: числа и проверка, служебные
         // оговорки движка, ротация и путь к файлу копии (под маской). Здесь это уместно:
@@ -1498,22 +1500,6 @@ public partial class BackupWindow : Window
         else if (restricted == false) line += PanelStrings.BackupRightsOpenWarning;
 
         return new CopyView(PanelStrings.BackupResultDone, line, tip);
-    }
-
-    /// <summary>Момент копии — по файлу архива; файла нет или не читается — время ответа.</summary>
-    private static DateTime CopyMoment(string archive)
-    {
-        try
-        {
-            var info = new FileInfo(archive);
-            if (info.Exists) return info.LastWriteTime;
-        }
-        catch
-        {
-            // Путь мог быть назван, а файл — исчезнуть: время ответа честнее выдуманного.
-        }
-
-        return DateTime.Now;
     }
 
     /// <summary>
@@ -1663,7 +1649,22 @@ public partial class BackupWindow : Window
                 // «дата · размер · файлы · права», а раскладка/7-Zip/журнал/ключи/ротация —
                 // в подсказку плашки. Портянки служебного текста на экране больше нет.
                 _copyRunning = false;
-                _copyView = outcome.Ok ? CopyResultView(outcome, archive) : null;
+
+                // СПИСОК ПЕРЕЧИТЫВАЕТСЯ ДО ПЛАШКИ: время плашки берётся у ЗАПИСИ КОПИИ из
+                // этого же списка (`BackupEntry.CreatedAt` — время съёмки из описи; один источник
+                // правды со строкой списка `BackupTableView.Moment`), а не у mtime файла (DEF-252):
+                // mtime — конец записи архива, и на одном кадре стояли два разных момента об одной
+                // копии. Записи нет (список не перечитался) — прежнее время ответа.
+                backups.Refresh();
+
+                var written = outcome.Result?.ArchivePath ?? archive;
+
+                var copy = outcome.Ok
+                    ? backups.Entries.FirstOrDefault(entry =>
+                        string.Equals(entry.Path, written, StringComparison.OrdinalIgnoreCase))
+                    : null;
+
+                _copyView = outcome.Ok ? CopyResultView(outcome, copy?.CreatedAt, archive) : null;
 
                 // Отказ остаётся в строке состояния: плашки «копия снята» для него нет.
                 StatusText.Text = outcome.Ok
@@ -1673,8 +1674,7 @@ public partial class BackupWindow : Window
                         PanelStrings.BackupFailedFormat,
                         outcome.Summary());
 
-                // Список перечитывается: новая копия обязана появиться в нём сразу.
-                backups.Refresh();
+                // Новая копия уже в списке: он перечитан выше, ДО плашки (DEF-252).
                 _plan = null;
 
                 // Копия сверяет сервер DSH перед съёмкой — ответ свежий, берём его для строки

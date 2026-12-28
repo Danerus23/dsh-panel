@@ -156,6 +156,10 @@ public static class PhoneWeb
         "PhoneWebTurnCallsRunning",
         "PhoneWebTurnCallsFailed",
         "PhoneWebReasoning",
+        // DEF-332 (27.12): ход-продолжение без шапки и пометка «начало не загружено» у синтетической
+        // шапки обрезанного снимка. Слова веба — литералами, паритет проверяет PhoneWebTests.
+        "PhoneWebTurnContinuation",
+        "PhoneWebTurnPartial",
         nameof(PanelStrings.PhoneWebAttachmentNote),
         nameof(PanelStrings.PhoneWebQuestionElsewhere),
         nameof(PanelStrings.PhoneWebOpen),

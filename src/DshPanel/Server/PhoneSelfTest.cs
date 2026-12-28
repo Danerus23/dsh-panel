@@ -423,6 +423,17 @@ public static class PhoneSelfTest
 
                 Hold.Wait(TimeSpan.FromSeconds(10));
 
+                // ПОДСТАВНОЙ ДВИЖОК СВЕРЯЕТ ФОРМУ ДОВОДОВ session/attachment, КАК ГРАНИЦА 0.3.0-rc.4:
+                // старая форма {sessionId, attachmentId} получает gateway/input-invalid.
+                if (string.Equals(endpoint, PhoneAttachment.Endpoint, StringComparison.Ordinal)
+                    && !AttachmentArgsValid(args))
+                {
+                    return new PhoneEngineAnswer(
+                        200,
+                        "{\"type\":\"server-response\",\"rpcId\":\"stub\",\"result\":{\"ok\":false,"
+                        + "\"error\":{\"code\":\"gateway/input-invalid\"}}}");
+                }
+
                 return Answers.TryGetValue(endpoint, out var answer) ? answer : Answer;
             };
 
@@ -3082,6 +3093,42 @@ public static class PhoneSelfTest
             return ((int)response.StatusCode, body, cache);
         }
 
+        /// <summary>
+        /// СВЕРКА ДОВОДОВ session/attachment СО СХЕМОЙ 0.3.0-rc.4 (DEF-354): подставной движок обязан
+        /// отвергать старую форму {sessionId, attachmentId}, иначе поломка осталась бы невидимой.
+        /// </summary>
+        private static bool AttachmentArgsValid(string args)
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(args);
+
+                var root = document.RootElement;
+
+                if (root.ValueKind != JsonValueKind.Object
+                    || !root.TryGetProperty("request", out var request) || request.ValueKind != JsonValueKind.Object
+                    || request.TryGetProperty("attachmentId", out _)
+                    || !request.TryGetProperty("attachment", out var attachment)
+                    || attachment.ValueKind != JsonValueKind.Object)
+                    return false;
+
+                return attachment.TryGetProperty("attachmentId", out var id) && id.ValueKind == JsonValueKind.String
+                    && PhoneAttachment.ValidId(id.GetString())
+                    && attachment.TryGetProperty("mediaType", out var mediaType) && mediaType.ValueKind == JsonValueKind.String
+                    && attachment.TryGetProperty("bytes", out var bytes) && bytes.ValueKind == JsonValueKind.Number
+                    && bytes.TryGetInt64(out var byteCount) && byteCount > 0
+                    && attachment.TryGetProperty("width", out var width) && width.ValueKind == JsonValueKind.Number
+                    && width.TryGetInt64(out var pixelWidth) && pixelWidth > 0
+                    && attachment.TryGetProperty("height", out var height) && height.ValueKind == JsonValueKind.Number
+                    && height.TryGetInt64(out var pixelHeight) && pixelHeight > 0;
+            }
+            catch (JsonException)
+            {
+                return false;
+            }
+        }
+
+
         /// <summary>ОТВЕТ ДВИЖКА НА <c>session/attachment</c> — ровно та форма, что мерил t2 §1.</summary>
         private static PhoneEngineAnswer AttachmentAnswer(string id, byte[] bytes, string mediaType = "image/jpeg") =>
             new(200, "{\"result\":{\"ok\":true,\"value\":{\"attachment\":{\"attachmentId\":\""
@@ -3153,6 +3200,16 @@ public static class PhoneSelfTest
                     Loc.T(nameof(PanelStrings.PhoneTaskAttachmentGone)), StringComparison.Ordinal)
                 && !engine.Called(PhoneAttachment.Endpoint));
 
+            // ПОЛНАЯ ССЫЛКА КАДРА В ЗАПИСЯХ СЕССИИ (DEF-354): главная линия 0.3.0-rc.4 читает кадр
+            // только по полной ссылке. Калитка берёт её из записей этой сессии; здесь проверка кладёт её
+            // ТЕМ ЖЕ ВХОДОМ, что и настоящие записи.
+            var frame = JpegFrame();
+
+            stand.Gate.AttachmentRefs.Put(
+                "session-1",
+                new[] { new PhoneAttachmentRef(id, "image/jpeg", frame.Length, 900, 600) });
+
+
             // 2. ДВИЖОК СКАЗАЛ «КАДР НЕ ЭТОЙ СЕССИИ» — ТО ЖЕ СЛОВО И НИ ОДНОГО КОДА НАРУЖУ.
             engine.Answers[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(
                 200,
@@ -3168,6 +3225,20 @@ public static class PhoneSelfTest
                 && !foreignWords.Contains("attachment-invalid", StringComparison.Ordinal)
                 && !foreignWords.Contains("ATTACHMENT_NOT_REFERENCED", StringComparison.Ordinal));
 
+            // 2в. ID ИЗ ДРУГОЙ СЕССИИ — ТО ЖЕ «НЕТ» И БЕЗ ВЫЗОВА ВЛОЖЕНИЯ (DEF-354): движок 0.3.0
+            // проверку «кадр этой сессии» снял, и теперь её держит калитка: ссылка берётся только из
+            // записей этой сессии.
+            engine.Answers[PhoneAttachment.Endpoint] = AttachmentAnswer(id, JpegFrame());
+
+            var crossing = SendBytes(stand.Http, AttachmentPath("session-2", id), cookie).GetAwaiter().GetResult();
+
+            Check("вложение: id чужой сессии — 404 тем же словом и без вызова session/attachment",
+                crossing.Status == 404
+                && Encoding.UTF8.GetString(crossing.Body).Contains(
+                    Loc.T(nameof(PanelStrings.PhoneTaskAttachmentGone)), StringComparison.Ordinal)
+                && !engine.Called(PhoneAttachment.Endpoint, args => args.Contains("session-2", StringComparison.Ordinal)));
+
+
             // 2б. ЖУРНАЛ ОТКАЗА НЕ НАЗЫВАЕТ ДВИЖКА (F-4 ревью t10): категория, а не код.
             // Журнал в этом разделе — СТРОКА: режем по строкам и смотрим только про вложение.
             var attachmentLog = Journal
@@ -3180,7 +3251,6 @@ public static class PhoneSelfTest
                 && !attachmentLog.Any(line => line.Contains("session/", StringComparison.Ordinal)));
 
             // 3. ВЕРНЫЙ КАДР: ТИП ПО СИГНАТУРЕ, БАЙТЫ ТЕ ЖЕ, ЗАГОЛОВОК КЭША СВОЙ.
-            var frame = JpegFrame();
 
             engine.Answers[PhoneAttachment.Endpoint] = AttachmentAnswer(id, frame, "image/png");
 
@@ -3191,6 +3261,20 @@ public static class PhoneSelfTest
                 && full.Body.Length == frame.Length
                 && full.Body.SequenceEqual(frame)
                 && full.Body.SequenceEqual(frame));
+
+            // ДОВОДЫ ДВИЖКУ — ПОЛНАЯ ССЫЛКА 0.3.0-rc.4 (DEF-354), а не один id: иначе граница движка
+            // отвечает gateway/input-invalid и телефон видит «фото не открылось» на каждом кадре.
+            var attachmentCall = engine.Last(PhoneAttachment.Endpoint)?.Args ?? string.Empty;
+
+            Check("вложение: движку уходит ПОЛНАЯ ссылка 0.3.0 (а не один attachmentId)",
+                attachmentCall.Contains("\"sessionId\":\"session-1\",\"attachment\":{", StringComparison.Ordinal)
+                && attachmentCall.Contains("\"attachmentId\":\"" + id + "\"", StringComparison.Ordinal)
+                && attachmentCall.Contains("\"mediaType\":\"image/jpeg\"", StringComparison.Ordinal)
+                && attachmentCall.Contains("\"bytes\":" + frame.Length.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
+                && attachmentCall.Contains("\"width\":900", StringComparison.Ordinal)
+                && attachmentCall.Contains("\"height\":600", StringComparison.Ordinal)
+                && !attachmentCall.Contains("\"sessionId\":\"session-1\",\"attachmentId\"", StringComparison.Ordinal));
+
 
             Check("вложение: Cache-Control — private и no-store",
                 full.Cache.Contains("private", StringComparison.OrdinalIgnoreCase)

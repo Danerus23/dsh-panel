@@ -20,6 +20,7 @@
 </p>
 
 <p align="center">
+  <a href="#whats-new-in-262">What's new in 2.6.2</a> ·
   <a href="#whats-new-in-261">What's new in 2.6.1</a> ·
   <a href="#whats-new-in-260">What's new in 2.6.0</a> ·
   <a href="#how-to-update">How to update</a> ·
@@ -37,7 +38,7 @@
 
 **Your DSH server, under control — and in your pocket.** One file, `DshPanel.exe`: installed into
 your user profile, no administrator rights, no separate .NET install — the runtime is inside. This
-panel version is **2.6.1**.
+panel version is **2.6.2**.
 
 Start and stop the server, install, update and roll back DSH from a verified set, a tray icon that
 shows its state, your balance, peak windows and price history, copies of your data with restore,
@@ -57,6 +58,17 @@ needs the network for that. What it does not do is in [“What is missing”](#w
 
 Russian is the original. **English and Chinese are translated from the Russian:** the meaning is
 right, but some wording may not sound native.
+
+## What's new in 2.6.2
+
+A small release after 2.6.1: the phone remote shows a run and photos in full again, the feed no longer pulls down, and the header no longer slips when you scroll back to the very top.
+
+* **A run after reconnecting.** The feed gathers a run into one block — "Run N" with "Reasoning" and call groups; a window that starts in the middle honestly says "Continued run" and "Start not loaded".
+* **Photos.** A gallery snapshot opens at once and after returning; the full frame and editing a photo item work again.
+* **Scrolling and words.** An upward gesture releases the feed after a pause or reconnect; refusals come in the phone's language; the copy result's time matches the copy list.
+* **Header and checks.** The sticky header no longer slips down on a top overscroll; the update watcher's clock and the repair waiting are injected in tests.
+
+Details are in the [version history](CHANGELOG.md), section 2.6.2.
 
 ## What's new in 2.6.1
 
@@ -329,7 +341,7 @@ this DSH server, each skill in words.
 
 ### Why you can trust us
 
-* **Checks.** 2860 C# tests, 291 web-module tests and 478 end-to-end scenarios — all green; the
+* **Checks.** 2873 C# tests, 311 web-module tests and 491 end-to-end scenarios — all green; the
   watchdogs are verified by mutations: a check that cannot fail is worth nothing.
 * **The release.** The release tree is checked for identity against the tag; the installer is run
   on a clean virtual machine: install, first run, removal. The winget manifests are built from the

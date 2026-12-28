@@ -792,6 +792,12 @@ public sealed class PhoneGate : IDisposable
         // ещё живёт в кэше и отдалось бы любой валидной cookie.
         _attachments.Clear();
 
+        // И ССЫЛКИ КАДРОВ — тем же правилом: id кадра из памяти отвязанного телефона тоже личные
+        // данные (DEF-354). Счёт чтений записей — заодно.
+        _attachmentRefs.Clear();
+        lock (_gate) _refScans.Clear();
+
+
         // И ЗНАНИЕ ПРОСТРАНСТВ — тоже: названия и членство — данные владельца, и новое сопряжение
         // не должно их наследовать (то же правило, что у кэша вложений, ADR-2 проекта).
         ForgetWorkspace();
@@ -827,6 +833,11 @@ public sealed class PhoneGate : IDisposable
         // ВСЕМ ОТВЯЗАННЫМ — И КЭШ ВЛОЖЕНИЙ: старые cookie больше не пускают, а кадры в памяти
         // калитки принадлежали тем самым телефонам (модель угроз §4, «сброс при отвязке»).
         _attachments.Clear();
+
+        // И ССЫЛКИ КАДРОВ — у всех: пропуска нет ни у кого (DEF-354, то же правило).
+        _attachmentRefs.Clear();
+        lock (_gate) _refScans.Clear();
+
 
         // И ЗНАНИЕ ПРОСТРАНСТВ — у всех: пропуска нет ни у кого, а данные владельца остаются в памяти
         // калитки только пока есть кому их читать.
@@ -2550,6 +2561,33 @@ public sealed class PhoneGate : IDisposable
     /// </summary>
     private readonly PhoneAttachmentCache _attachments = new();
 
+    /// <summary>
+    /// ПОЛНЫЕ ССЫЛКИ КАДРОВ, УВИДЕННЫЕ В ЗАПИСЯХ СЕССИИ (DEF-354): движок 0.3.0-rc.4 читает кадр
+    /// только по полной ссылке, а телефон знает один id. Наполняется из живого потока, снимка, догона
+    /// и очереди — тех же записей, что калитка уже отдаёт телефону. Ключ — сессия + id.
+    /// </summary>
+    private readonly PhoneAttachmentRefs _attachmentRefs = new();
+
+    /// <summary>
+    /// ССЫЛКИ КАДРОВ — ТОТ ЖЕ ВХОД, ЧТО У ЖИВЫХ ЗАПИСЕЙ, для проверок (DEF-354): дверь берёт ref
+    /// отсюда, поэтому проверка кладёт его тем же путём, а не выдумывает ответ двери.
+    /// </summary>
+    internal PhoneAttachmentRefs AttachmentRefs => _attachmentRefs;
+
+
+    /// <summary>
+    /// КОГДА В ПОСЛЕДНИЙ РАЗ ЧИТАЛИ ЗАПИСИ СЕССИИ ЗА ССЫЛКОЙ (DEF-354): одна попытка на
+    /// <see cref="AttachmentRefScanLifetime"/> на сессию; одновременные чтения ждут её под
+    /// <see cref="_refScanGate"/> и берут ссылку из памяти.
+    /// </summary>
+    private readonly Dictionary<string, DateTimeOffset> _refScans = new(StringComparer.Ordinal);
+
+    private readonly object _refScanGate = new();
+
+    /// <summary>Сколько живёт отказ «ссылки в памяти нет» до следующего чтения записей — 15 с.</summary>
+    public static readonly TimeSpan AttachmentRefScanLifetime = TimeSpan.FromSeconds(15);
+
+
     /// <summary>Сколько чтений вложения идёт прямо сейчас — под <c>Interlocked</c>, как и у очереди.</summary>
     private int _attachmentReads;
 
@@ -3600,7 +3638,11 @@ public sealed class PhoneGate : IDisposable
             FullMode = BoundedChannelFullMode.DropOldest,
         });
 
-        var link = control.Open(frame => frames.Writer.TryWrite(frame));
+        var link = control.Open(frame =>
+        {
+            _attachmentRefs.Put(sessionId, PhoneQueue.AttachmentRefs(frame, sessionId));
+            frames.Writer.TryWrite(frame);
+        });
 
         if (link is null)
         {
@@ -4023,7 +4065,7 @@ public sealed class PhoneGate : IDisposable
 
         foreach (var photo in photos)
         {
-            if (!ReadFrame(fields.SessionId, photo.Id, now, out var frame) || frame.Bytes.Length == 0)
+            if (!ReadFrame(fields.SessionId, photo, now, out var frame) || frame.Bytes.Length == 0)
             {
                 LogPhotoEdit(fields.Text.Length, 0, string.Empty, PhoneEngineAnswer.Failed(string.Empty), PhoneEngineOutcome.Unreadable);
 
@@ -4141,9 +4183,9 @@ public sealed class PhoneGate : IDisposable
     /// ПОЛНЫЙ КАДР ПУНКТА — ДВЕРЬЮ ЧТЕНИЯ ВЛОЖЕНИЯ (<c>session/attachment</c>): кэш → движок → разбор.
     /// Тот же путь и те же пределы, что у телефона: второго способа читать кадры в калитке нет.
     /// </summary>
-    private bool ReadFrame(string sessionId, string attachmentId, DateTimeOffset now, out PhoneAttachmentRead read)
+    private bool ReadFrame(string sessionId, PhoneQueueAttachment photo, DateTimeOffset now, out PhoneAttachmentRead read)
     {
-        var key = PhoneAttachmentCache.Key(sessionId, attachmentId);
+        var key = PhoneAttachmentCache.Key(sessionId, photo.Id);
 
         if (_attachments.TryGet(key, now, out var cached))
         {
@@ -4152,9 +4194,19 @@ public sealed class PhoneGate : IDisposable
             return true;
         }
 
-        var answer = _doors.Engine(PhoneAttachment.Endpoint, PhoneAttachment.Arguments(sessionId, attachmentId));
+        // ПОЛНАЯ ССЫЛКА — ИЗ КАДРА ОЧЕРЕДИ (DEF-354): у движка 0.3.0-rc.4 другого вида доводов нет.
+        var reference = new PhoneAttachmentRef(photo.Id, photo.MediaType, photo.Bytes, photo.Width, photo.Height);
 
-        read = PhoneAttachment.Parse(answer, attachmentId);
+        if (!PhoneAttachment.ValidRef(reference))
+        {
+            read = PhoneAttachmentRead.Failed(PhoneAttachmentState.Unreadable, PhoneAttachment.ProblemShape);
+
+            return false;
+        }
+
+        var answer = _doors.Engine(PhoneAttachment.Endpoint, PhoneAttachment.Arguments(sessionId, reference));
+
+        read = PhoneAttachment.Parse(answer, photo.Id);
 
         if (!read.Ok) return false;
 
@@ -4214,6 +4266,9 @@ public sealed class PhoneGate : IDisposable
 
         var link = control.Open(frame =>
         {
+
+            _attachmentRefs.Put(sessionId, PhoneQueue.AttachmentRefs(frame, sessionId));
+
             if (PhoneQueue.IsBaseline(frame)) baseline.TrySetResult(frame);
         });
 
@@ -4381,8 +4436,15 @@ public sealed class PhoneGate : IDisposable
         }
 
         // СВОЙ ПУТЬ ВЫЗОВА ДВИЖКА — не через общую ветку `/api/&lt;имя&gt;` (её здесь нет вовсе).
+        // ПОЛНАЯ ССЫЛКА — ИЗ ЗАПИСЕЙ ЭТОЙ СЕССИИ (DEF-354). Движок 0.3.0-rc.4 читает кадр только
+        // по полной ссылке и сам «этот ли кадр этой сессии» больше не проверяет (ATTACHMENT_NOT_REFERENCED
+        // был в 0.2.1) — проверка теперь ЗДЕСЬ: в движок уходит только ссылка из записей этой сессии.
+        var reference = ResolveAttachmentRef(sessionId, attachmentId, now);
+
+        if (reference is null) return RefuseAttachment(request, deviceId, preview, PhoneAttachment.ProblemMissing);
+
         var answer = _doors.Engine(
-            PhoneAttachment.Endpoint, PhoneAttachment.Arguments(sessionId, attachmentId));
+            PhoneAttachment.Endpoint, PhoneAttachment.Arguments(sessionId, reference));
 
         var read = PhoneAttachment.Parse(answer, attachmentId);
 
@@ -4441,6 +4503,93 @@ public sealed class PhoneGate : IDisposable
         return S3Refuse(
             404, TaskWords(request, nameof(PanelStrings.PhoneTaskAttachmentGone)), AttachmentDoorTimeout);
     }
+
+    /// <summary>
+    /// ПОЛНАЯ ССЫЛКА КАДРА ЭТОЙ СЕССИИ (DEF-354). Порядок источников и у каждого своё место:
+    ///   1. память калитки (<see cref="PhoneAttachmentRefs"/>) — ссылки, увиденные в записях, которые
+    ///      калитка уже транслировала телефону (живой поток, снимок, догон, очередь);
+    ///   2. её там нет — ОДНО внутреннее чтение <c>session/page</c> с окном ленты: телефон мог
+    ///      показать запись из своего кэша раньше, чем новый поток доставил её (после перезапуска
+    ///      панели), и тогда ссылка ещё не попала в память;
+    ///   3. ничего не нашли — <c>null</c>: id не из записей этой сессии (или чужой), и дверь отвечает
+    ///      «больше не хранится» тем же словом, что и на любой другой отказ «нет».
+    ///
+    /// Чтение (2) — не чаще <see cref="AttachmentRefScanLifetime"/> на сессию и в одном месте за раз:
+    /// одновременные чтения разных фото ждут первое, потом берут ссылку из памяти.
+    /// </summary>
+    private PhoneAttachmentRef? ResolveAttachmentRef(string sessionId, string attachmentId, DateTimeOffset now)
+    {
+        if (_attachmentRefs.TryGet(sessionId, attachmentId, out var known)) return known;
+
+        lock (_refScanGate)
+        {
+            if (_attachmentRefs.TryGet(sessionId, attachmentId, out known)) return known;
+
+            var scan = false;
+
+            lock (_gate)
+            {
+                if (!_refScans.TryGetValue(sessionId, out var at) || now - at >= AttachmentRefScanLifetime)
+                {
+                    _refScans[sessionId] = now;
+                    scan = true;
+                }
+            }
+
+            if (scan)
+            {
+                var answer = _doors.Engine(PhoneDecisions.SessionPageEndpoint, PhoneLiveFrames.PageRefsArguments(sessionId));
+
+                if (answer.Status is >= 200 and < 300)
+                    _attachmentRefs.Put(sessionId, PhoneLiveFrames.AttachmentRefs(answer.Body));
+            }
+
+            return _attachmentRefs.TryGet(sessionId, attachmentId, out known) ? known : null;
+        }
+    }
+
+    /// <summary>
+    /// ЗАПОМНИТЬ ССЫЛКИ ИЗ ОТВЕТА ДОГОНА (<c>session/page</c>) — тот же вход, что у живого потока.
+    /// Догон отдаётся телефону после пересборки (<see cref="PhoneOlder"/>), и в записи поля ссылки
+    /// уже потеряны; берём их из СЫРОГО ответа движка.
+    /// </summary>
+    private void NotePageRefs(string args, PhoneEngineAnswer engine)
+    {
+        if (engine.Status is < 200 or >= 300) return;
+
+        var sessionId = PageSessionOf(args);
+
+        if (sessionId.Length == 0) return;
+
+        _attachmentRefs.Put(sessionId, PhoneLiveFrames.AttachmentRefs(engine.Body));
+    }
+
+    /// <summary>Сессия из СВОИХ доводов догона; пусто — не наша форма (тогда ссылки не запоминаем).</summary>
+    private static string PageSessionOf(string args)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(args);
+
+            var root = document.RootElement;
+
+            if (root.ValueKind == JsonValueKind.Object
+                && root.TryGetProperty("request", out var request) && request.ValueKind == JsonValueKind.Object
+                && request.TryGetProperty("address", out var address) && address.ValueKind == JsonValueKind.Object
+                && address.TryGetProperty("sessionId", out var session) && session.ValueKind == JsonValueKind.String)
+            {
+                var id = session.GetString() ?? string.Empty;
+
+                return PhoneLiveFrames.ValidSession(id) ? id : string.Empty;
+            }
+        }
+        catch (JsonException)
+        {
+        }
+
+        return string.Empty;
+    }
+
 
     /// <summary>
     /// ОТВЕТ С КАРТИНКОЙ: <c>200</c>, тип ПО СИГНАТУРЕ и СВОЙ заголовок кэша.
@@ -4985,13 +5134,13 @@ public sealed class PhoneGate : IDisposable
                 // Пропуск в памяти никому не нужен: он не переживёт перезапуск панели, и телефон
                 // остался бы с cookie, которой на следующем запуске не соответствует ничего.
                 // ПРИЧИНА отказа уже в журнале — её пишет `PhonePass.Save` (`PhonePassSaveFailedLogFormat`).
-                return Say(500, false, Loc.T(PanelStrings.PhoneGatePassNotSaved));
+                return Say(500, false, Loc.TIn(language, nameof(PanelStrings.PhoneGatePassNotSaved)));
             }
         }
 
         var signature = pass.DeviceSignature(device);
 
-        if (signature.Length == 0) return Say(500, false, Loc.T(PanelStrings.PhoneGatePassNotSaved));
+        if (signature.Length == 0) return Say(500, false, Loc.TIn(language, nameof(PanelStrings.PhoneGatePassNotSaved)));
 
         // СЛЕД В ЖУРНАЛЕ: телефон сопряжён. Имя устройства (`phone-1`) и адрес, с которого он
         // пришёл, — НЕ пропуск и НЕ подпись: пропуск машины не покидает, а подпись не показывается
@@ -5005,7 +5154,7 @@ public sealed class PhoneGate : IDisposable
         // телефона (F5 не повторит отправку кода). Машинному пути — слова и cookie, как было.
         return form
             ? PhoneHttpResponse.Redirect(PhoneGateRoot) with { Cookie = cookie }
-            : PhoneHttpResponse.Words(200, true, Loc.T(PanelStrings.PhoneGatePaired)) with { Cookie = cookie };
+            : PhoneHttpResponse.Words(200, true, Loc.TIn(language, nameof(PanelStrings.PhoneGatePaired))) with { Cookie = cookie };
     }
 
     /// <summary>DEF-271: display-only поле тела сопряжения (model/browser). null — нет/не строка.</summary>
@@ -5055,8 +5204,10 @@ public sealed class PhoneGate : IDisposable
     /// </summary>
     private PhoneHttpResponse Question(PhoneHttpRequest request)
     {
+        var language = Language(request);
+
         if (!Authorized(request, out _))
-            return PhoneHttpResponse.Words(401, false, Loc.T(PanelStrings.PhoneGateUnauthorized));
+            return PhoneHttpResponse.Words(401, false, Loc.TIn(language, nameof(PanelStrings.PhoneGateUnauthorized)));
 
         lock (_gate)
         {
@@ -5070,7 +5221,7 @@ public sealed class PhoneGate : IDisposable
                     return PhoneHttpResponse.Json(
                         200,
                         "{\"state\":\"unreadable\",\"eventId\":" + Quote(_question.EventId)
-                            + ",\"message\":" + Quote(Loc.T(PanelStrings.PhonePageUnreadable)) + "}");
+                            + ",\"message\":" + Quote(Loc.TIn(language, nameof(PanelStrings.PhonePageUnreadable))) + "}");
                 }
 
                 return PhoneHttpResponse.Json(
@@ -5091,7 +5242,7 @@ public sealed class PhoneGate : IDisposable
             {
                 return PhoneHttpResponse.Json(
                     200,
-                    "{\"state\":\"cancelled\",\"message\":" + Quote(NoAnswerWords()) + "}");
+                    "{\"state\":\"cancelled\",\"message\":" + Quote(NoAnswerWords(language)) + "}");
             }
 
             if (_outcome != QuestionOutcome.None)
@@ -5099,12 +5250,12 @@ public sealed class PhoneGate : IDisposable
                 return PhoneHttpResponse.Json(
                     200,
                     "{\"state\":\"cancelled\",\"message\":"
-                        + Quote(Loc.T(PanelStrings.PhoneGateQuestionCancelled)) + "}");
+                        + Quote(Loc.TIn(language, nameof(PanelStrings.PhoneGateQuestionCancelled))) + "}");
             }
 
             return PhoneHttpResponse.Json(
                 200,
-                "{\"state\":\"none\",\"message\":" + Quote(Loc.T(PanelStrings.PhoneGateNoQuestionNow)) + "}");
+                "{\"state\":\"none\",\"message\":" + Quote(Loc.TIn(language, nameof(PanelStrings.PhoneGateNoQuestionNow))) + "}");
         }
     }
 
@@ -5123,8 +5274,10 @@ public sealed class PhoneGate : IDisposable
     /// </summary>
     private PhoneHttpResponse PhoneQuestion(PhoneHttpRequest request)
     {
+        var language = Language(request);
+
         if (!Authorized(request, out _))
-            return PhoneHttpResponse.Words(401, false, Loc.T(PanelStrings.PhoneGateUnauthorized));
+            return PhoneHttpResponse.Words(401, false, Loc.TIn(language, nameof(PanelStrings.PhoneGateUnauthorized)));
 
         string eventId, questions, agentId;
         DateTimeOffset at;
@@ -5146,13 +5299,13 @@ public sealed class PhoneGate : IDisposable
             return outcome switch
             {
                 QuestionOutcome.Answered => QuestionState(
-                    "answered", lastEventId, Loc.T(PanelStrings.PhonePageAnswered)),
+                    "answered", lastEventId, Loc.TIn(language, nameof(PanelStrings.PhonePageAnswered))),
                 QuestionOutcome.Taken => QuestionState(
-                    "taken", lastEventId, Loc.T(PanelStrings.PhonePageTaken)),
+                    "taken", lastEventId, Loc.TIn(language, nameof(PanelStrings.PhonePageTaken))),
                 QuestionOutcome.Cancelled => QuestionState(
-                    "cancelled", lastEventId, Loc.T(PanelStrings.PhonePageCancelled)),
-                QuestionOutcome.NoAnswer => QuestionState("no-answer", lastEventId, NoAnswerWords()),
-                _ => QuestionState("none", string.Empty, Loc.T(PanelStrings.PhoneGateNoQuestionNow)),
+                    "cancelled", lastEventId, Loc.TIn(language, nameof(PanelStrings.PhonePageCancelled))),
+                QuestionOutcome.NoAnswer => QuestionState("no-answer", lastEventId, NoAnswerWords(language)),
+                _ => QuestionState("none", string.Empty, Loc.TIn(language, nameof(PanelStrings.PhoneGateNoQuestionNow))),
             };
         }
 
@@ -5161,7 +5314,7 @@ public sealed class PhoneGate : IDisposable
             _doors.Log(string.Format(
                 CultureInfo.CurrentCulture, PanelStrings.PhoneQuestionUnreadableLogFormat, problem));
 
-            return QuestionState("unreadable", eventId, Loc.T(PanelStrings.PhonePageUnreadable));
+            return QuestionState("unreadable", eventId, Loc.TIn(language, nameof(PanelStrings.PhonePageUnreadable)));
         }
 
         var (root, subagent) = ResolveQuestionSession(eventId, agentId);
@@ -5271,8 +5424,8 @@ public sealed class PhoneGate : IDisposable
         if (!Authorized(request, out var deviceId))
         {
             return form
-                ? Problem(language, 401, Loc.T(PanelStrings.PhoneGateUnauthorized))
-                : PhoneHttpResponse.Words(401, false, Loc.T(PanelStrings.PhoneGateUnauthorized));
+                ? Problem(language, 401, Loc.TIn(language, nameof(PanelStrings.PhoneGateUnauthorized)))
+                : PhoneHttpResponse.Words(401, false, Loc.TIn(language, nameof(PanelStrings.PhoneGateUnauthorized)));
         }
 
         // «СЛОВАМИ ИЛИ СТРАНИЦЕЙ» — одним решением: у формы и у машинного пути слова одни и те же,
@@ -5300,11 +5453,11 @@ public sealed class PhoneGate : IDisposable
             // ФОРМА ЕСТЬ, А РАЗОБРАТЬ ЕЁ НЕ ВЫШЛО — это «не наша форма»: имени выбора в теле нет,
             // и отвечать не на что. Словами, а не пятисотой: человек мог прислать что угодно.
             if (fields is null)
-                return Say(400, false, Loc.T(PanelStrings.PhoneGateBadRequest), "форма ответа не разобрана");
+                return Say(400, false, Loc.TIn(language, nameof(PanelStrings.PhoneGateBadRequest)), "форма ответа не разобрана");
 
             // ⚠️ ЭКРАН ПРИНИМАЕТСЯ ЗДЕСЬ, ПОД ЗАМКОМ, И ВМЕСТЕ С НАКОПЛЕННЫМ: ответ уходит движку
             // ПОЛНЫМ набором, а экран двигается ТОЛЬКО после удачи (решение владельца 11.10.2026).
-            var collected = AnswerScreen(fields, out var refusal, out eventId);
+            var collected = AnswerScreen(fields, language, out var refusal, out eventId);
 
             if (collected is null) return Say(400, false, refusal, "ответ не собран");
 
@@ -5318,7 +5471,7 @@ public sealed class PhoneGate : IDisposable
             if (!TryAnswer(request.Body, out eventId, out var raw)
                 || !PhoneAnswerCards.TryBuild(raw, out answers, out var answerProblem))
             {
-                return PhoneHttpResponse.Words(400, false, Loc.T(PanelStrings.PhoneGateBadRequest));
+                return PhoneHttpResponse.Words(400, false, Loc.TIn(language, nameof(PanelStrings.PhoneGateBadRequest)));
             }
         }
 
@@ -5331,7 +5484,7 @@ public sealed class PhoneGate : IDisposable
             // Форма сюда приходит уже с поднятым `_answering` (его ставит `AnswerScreen`).
             if (!form && _answering)
             {
-                return Say(403, false, Loc.T(PanelStrings.PhonePageAnsweredAgain), "ответ уже отправляется");
+                return Say(403, false, Loc.TIn(language, nameof(PanelStrings.PhonePageAnsweredAgain)), "ответ уже отправляется");
             }
 
             if (_question is null)
@@ -5339,8 +5492,8 @@ public sealed class PhoneGate : IDisposable
                 _answering = false;
 
                 return Say(403, false, !form
-                    ? Loc.T(PanelStrings.PhoneGateNoQuestion)
-                    : NoQuestionWords(), "нет вопроса");
+                    ? Loc.TIn(language, nameof(PanelStrings.PhoneGateNoQuestion))
+                    : NoQuestionWords(language), "нет вопроса");
             }
 
             // ЧУЖОЙ И УСТАРЕВШИЙ ВОПРОС — отказ СЛОВАМИ, а не молчание: телефон обязан понять,
@@ -5350,8 +5503,8 @@ public sealed class PhoneGate : IDisposable
                 _answering = false;
 
                 return Say(403, false, !form
-                    ? Loc.T(PanelStrings.PhoneGateStaleQuestion)
-                    : Loc.T(PanelStrings.PhonePageTaken), "устаревший вопрос");
+                    ? Loc.TIn(language, nameof(PanelStrings.PhoneGateStaleQuestion))
+                    : Loc.TIn(language, nameof(PanelStrings.PhonePageTaken)), "устаревший вопрос");
             }
 
             if (_clientId.Length == 0)
@@ -5359,8 +5512,8 @@ public sealed class PhoneGate : IDisposable
                 _answering = false;
 
                 return Say(503, false, !form
-                    ? Loc.T(PanelStrings.PhoneGateNoChannel)
-                    : string.Format(CultureInfo.CurrentCulture, PanelStrings.PhonePageAnswerFailedFormat, Loc.T(PanelStrings.PhoneGateNoChannel)),
+                    ? Loc.TIn(language, nameof(PanelStrings.PhoneGateNoChannel))
+                    : Loc.TIn(language, nameof(PanelStrings.PhonePageAnswerFailedFormat), Loc.TIn(language, nameof(PanelStrings.PhoneGateNoChannel))),
                     "нет канала к движку");
             }
 
@@ -5396,7 +5549,7 @@ public sealed class PhoneGate : IDisposable
 
             return Say(
                 502, false,
-                Loc.TIn(Language(request), nameof(PanelStrings.PhoneGateEngineRefusedFormat), answer.Status),
+                Loc.TIn(language, nameof(PanelStrings.PhoneGateEngineRefusedFormat), answer.Status),
                 "движок отказал");
         }
 
@@ -5420,8 +5573,8 @@ public sealed class PhoneGate : IDisposable
             }
 
             return Say(403, false, !form
-                ? Loc.T(PanelStrings.PhoneGateStaleQuestion)
-                : Loc.T(PanelStrings.PhonePageTaken), "движок не знает такого события");
+                ? Loc.TIn(language, nameof(PanelStrings.PhoneGateStaleQuestion))
+                : Loc.TIn(language, nameof(PanelStrings.PhonePageTaken)), "движок не знает такого события");
         }
 
         // ⚠️ КОНВЕРТ БЕЗ ОШИБКИ, А ОТВЕТ НЕ ПРИНЯТ (блок D плана 2.2.0, риск назван в L1): движок
@@ -5435,7 +5588,7 @@ public sealed class PhoneGate : IDisposable
 
             return Say(
                 502, false,
-                Loc.T(PanelStrings.PhoneGateAnswerNotTaken),
+                Loc.TIn(language, nameof(PanelStrings.PhoneGateAnswerNotTaken)),
                 "движок ответ не принял");
         }
 
@@ -5463,7 +5616,7 @@ public sealed class PhoneGate : IDisposable
         // после ответа человек должен увидеть «ответ отправлен», а не повторно отправлять ту же
         // форму по F5 (уточнение владельца 11.10.2026).
         return !form
-            ? PhoneHttpResponse.Words(200, true, Loc.T(PanelStrings.PhoneGateAnswerSent))
+            ? PhoneHttpResponse.Words(200, true, Loc.TIn(language, nameof(PanelStrings.PhoneGateAnswerSent)))
             : PhoneHttpResponse.Redirect(PhoneGateRoot);
     }
 
@@ -5502,8 +5655,8 @@ public sealed class PhoneGate : IDisposable
         if (!Authorized(request, out var deviceId))
         {
             return form
-                ? Problem(language, 401, Loc.T(PanelStrings.PhoneGateUnauthorized))
-                : PhoneHttpResponse.Words(401, false, Loc.T(PanelStrings.PhoneGateUnauthorized));
+                ? Problem(language, 401, Loc.TIn(language, nameof(PanelStrings.PhoneGateUnauthorized)))
+                : PhoneHttpResponse.Words(401, false, Loc.TIn(language, nameof(PanelStrings.PhoneGateUnauthorized)));
         }
 
         var eventId = form ? PhoneAnswer.Field(request.Body, "eventId") ?? string.Empty : string.Empty;
@@ -5512,22 +5665,22 @@ public sealed class PhoneGate : IDisposable
         lock (_gate)
         {
             if (_question is null)
-                return Say(403, Loc.T(PanelStrings.PhonePageNoQuestion));
+                return Say(403, Loc.TIn(language, nameof(PanelStrings.PhonePageNoQuestion)));
 
             if (eventId.Length == 0 && !TryCancel(request.Body, out eventId))
-                return Say(400, Loc.T(PanelStrings.PhonePageNoQuestion));
+                return Say(400, Loc.TIn(language, nameof(PanelStrings.PhonePageNoQuestion)));
 
             if (!string.Equals(_question.EventId, eventId, StringComparison.Ordinal))
-                return Say(403, Loc.T(PanelStrings.PhonePageTaken));
+                return Say(403, Loc.TIn(language, nameof(PanelStrings.PhonePageTaken)));
 
             if (_question.AgentId.Length == 0)
             {
                 return Say(
                     503,
-                    string.Format(
-                        CultureInfo.CurrentCulture,
-                        PanelStrings.PhonePageCancelFailedFormat,
-                        Loc.T(PanelStrings.PhoneGateNoChannel)));
+                    Loc.TIn(
+                        language,
+                        nameof(PanelStrings.PhonePageCancelFailedFormat),
+                        Loc.TIn(language, nameof(PanelStrings.PhoneGateNoChannel))));
             }
 
             agentId = _question.AgentId;
@@ -5564,7 +5717,7 @@ public sealed class PhoneGate : IDisposable
         // ФОРМЕ — НА СТРАНИЦУ ЗАНОВО (303 + `Location: /`): сказанное «ход отменён» человек
         // читает уже на странице; JSON-путь получает СЛОВА, как и положено машинной двери.
         return json
-            ? PhoneHttpResponse.Words(200, true, Loc.T(PanelStrings.PhonePageCancelled))
+            ? PhoneHttpResponse.Words(200, true, Loc.TIn(language, nameof(PanelStrings.PhonePageCancelled)))
             : PhoneHttpResponse.Redirect(PhoneGateRoot);
     }
 
@@ -5576,24 +5729,24 @@ public sealed class PhoneGate : IDisposable
     /// и «вопроса не было» — три РАЗНЫХ ответа человеку, и один на всех заставил бы его гадать,
     /// отправился ли его ответ. Читается под тем же замком, что и состояние.
     /// </summary>
-    private string NoQuestionWords() => _outcome switch
+    private string NoQuestionWords(string language) => _outcome switch
     {
-        QuestionOutcome.Answered => Loc.T(PanelStrings.PhonePageAnsweredAgain),
-        QuestionOutcome.Taken => Loc.T(PanelStrings.PhonePageTaken),
-        QuestionOutcome.Cancelled => Loc.T(PanelStrings.PhonePageCancelled),
+        QuestionOutcome.Answered => Loc.TIn(language, nameof(PanelStrings.PhonePageAnsweredAgain)),
+        QuestionOutcome.Taken => Loc.TIn(language, nameof(PanelStrings.PhonePageTaken)),
+        QuestionOutcome.Cancelled => Loc.TIn(language, nameof(PanelStrings.PhonePageCancelled)),
 
         // СНЯТО ПО ПРЕДЕЛУ — причина СЛОВАМИ (B-05): «ответа не было 10 мин. — ход отменён».
         // Без неё человек прочитал бы «вы отменили», хотя не отменял.
-        QuestionOutcome.NoAnswer => NoAnswerWords(),
+        QuestionOutcome.NoAnswer => NoAnswerWords(language),
 
-        _ => Loc.T(PanelStrings.PhonePageNoQuestion),
+        _ => Loc.TIn(language, nameof(PanelStrings.PhonePageNoQuestion)),
     };
 
     /// <summary>СЛОВА «ВОПРОС СНЯТ ПО ПРЕДЕЛУ» — одним местом: их читают и машинная дверь
     /// (<c>GET /question</c>), и отказ на ответ, и журнал (там предел назван минутами).</summary>
-    private static string NoAnswerWords() => string.Format(
-        CultureInfo.CurrentCulture,
-        PanelStrings.PhoneGateQuestionNoAnswerFormat,
+    private static string NoAnswerWords(string language) => Loc.TIn(
+        language,
+        nameof(PanelStrings.PhoneGateQuestionNoAnswerFormat),
         (int)QuestionWaitLimit.TotalMinutes);
 
     /// <summary>
@@ -5620,7 +5773,7 @@ public sealed class PhoneGate : IDisposable
     /// тот же экран). Поэтому «отвечено» и «отправлено» здесь идут разными шагами, и промежуточный
     /// отказ ничего не теряет: текущий экран уже отвечен, а следующие ждут своей очереди.
     /// </summary>
-    private string? AnswerScreen(PhoneAnswerFields form, out string words, out string eventId)
+    private string? AnswerScreen(PhoneAnswerFields form, string language, out string words, out string eventId)
     {
         words = string.Empty;
         eventId = string.Empty;
@@ -5629,13 +5782,13 @@ public sealed class PhoneGate : IDisposable
         {
             if (_question is null)
             {
-                words = NoQuestionWords();
+                words = NoQuestionWords(language);
                 return null;
             }
 
             if (_answering)
             {
-                words = Loc.T(PanelStrings.PhonePageAnsweredAgain);
+                words = Loc.TIn(language, nameof(PanelStrings.PhonePageAnsweredAgain));
                 return null;
             }
 
@@ -5643,7 +5796,7 @@ public sealed class PhoneGate : IDisposable
 
             if (questions.Count == 0)
             {
-                words = Loc.T(PanelStrings.PhonePageUnreadable);
+                words = Loc.TIn(language, nameof(PanelStrings.PhonePageUnreadable));
                 return null;
             }
 
@@ -5655,7 +5808,7 @@ public sealed class PhoneGate : IDisposable
             // отдельного сдвига после удачи не нужно, и он не потерялся бы при отказе движка.
             if (form.Screen != _screen)
             {
-                words = Loc.T(PanelStrings.PhonePageTaken);
+                words = Loc.TIn(language, nameof(PanelStrings.PhonePageTaken));
                 return null;
             }
             var question = questions[_screen];
@@ -5670,7 +5823,7 @@ public sealed class PhoneGate : IDisposable
             {
                 if (!int.TryParse(form.Choice, NumberStyles.Integer, CultureInfo.InvariantCulture, out var chosen))
                 {
-                    words = Loc.T(PanelStrings.PhonePageChooseAll);
+                    words = Loc.TIn(language, nameof(PanelStrings.PhonePageChooseAll));
                     return null;
                 }
 
@@ -5678,7 +5831,7 @@ public sealed class PhoneGate : IDisposable
 
                 if (chosen < 0 || chosen >= options.Count)
                 {
-                    words = Loc.T(PanelStrings.PhonePageChooseAll);
+                    words = Loc.TIn(language, nameof(PanelStrings.PhonePageChooseAll));
                     return null;
                 }
 
@@ -5702,7 +5855,7 @@ public sealed class PhoneGate : IDisposable
             // место. Ничего не «съезжает»: `PhoneAnswer.Build` порядок не меняет.
             if (built is null)
             {
-                words = Loc.T(PanelStrings.PhonePageChooseAll);
+                words = Loc.TIn(language, nameof(PanelStrings.PhonePageChooseAll));
                 return null;
             }
 
@@ -5789,12 +5942,24 @@ public sealed class PhoneGate : IDisposable
     /// </summary>
     private PhoneHttpResponse Api(PhoneHttpRequest request, string endpoint)
     {
+        var language = Language(request);
+
         if (!Authorized(request, out _))
-            return PhoneHttpResponse.Words(401, false, Loc.T(PanelStrings.PhoneGateUnauthorized));
+            return PhoneHttpResponse.Words(401, false, Loc.TIn(language, nameof(PanelStrings.PhoneGateUnauthorized)));
 
         var verdict = PhoneDecisions.DecideCall(endpoint);
 
-        if (!verdict.Allowed) return PhoneHttpResponse.Words(403, false, verdict.Text());
+        if (!verdict.Allowed)
+        {
+            // `CallVerdict.ReasonKey` несёт ГОТОВУЮ строку (панельный язык), а слова отказа — на языке
+            // телефона: ключ восстанавливается по той же константе (отказов ровно два — DEF-075).
+            var reasonKey = string.Equals(verdict.ReasonKey, PanelStrings.PhoneCallNoName, StringComparison.Ordinal)
+                ? nameof(PanelStrings.PhoneCallNoName)
+                : nameof(PanelStrings.PhoneCallOutsideList);
+
+            return PhoneHttpResponse.Words(403, false, Loc.TIn(
+                language, nameof(PanelStrings.PhoneCallRefusedFormat), verdict.Endpoint, Loc.TIn(language, reasonKey)));
+        }
 
         var call = PhoneDecisions.Allowed.First(item =>
             string.Equals(item.Endpoint, verdict.Endpoint, StringComparison.Ordinal));
@@ -5807,13 +5972,13 @@ public sealed class PhoneGate : IDisposable
         {
             return PhoneHttpResponse.Words(
                 403, false,
-                string.Format(CultureInfo.CurrentCulture, PanelStrings.PhoneGateStreamRefusedFormat, endpoint));
+                Loc.TIn(language, nameof(PanelStrings.PhoneGateStreamRefusedFormat), endpoint));
         }
 
         // `$events/result` — СЛУЖЕБНАЯ ДВЕРЬ ДВИЖКА. Телефон отвечает на вопрос своей дверью
         // (`POST /answer`): там калитка подставляет НАШ `clientId`, и телефон его не видит.
         if (string.Equals(endpoint, PhoneDecisions.EventsResultEndpoint, StringComparison.Ordinal))
-            return PhoneHttpResponse.Words(403, false, Loc.T(PanelStrings.PhoneGateInternalRefused));
+            return PhoneHttpResponse.Words(403, false, Loc.TIn(language, nameof(PanelStrings.PhoneGateInternalRefused)));
 
         // ДОВОДЫ — СВОИ, ЗАНОВО. У догона они собираются по белому списку (address/throughSeq/
         // beforeSeq/maxMessages): всё остальное, что мог прислать телефон, в движок не уйдёт.
@@ -5827,8 +5992,8 @@ public sealed class PhoneGate : IDisposable
                     CultureInfo.CurrentCulture, PanelStrings.PhoneOlderArgsLogFormat, problem));
 
                 return foreign
-                    ? PhoneHttpResponse.Words(403, false, Loc.T(PanelStrings.PhoneWebSubagentRefused))
-                    : PhoneHttpResponse.Words(400, false, Loc.T(PanelStrings.PhoneGateBadRequest));
+                    ? PhoneHttpResponse.Words(403, false, Loc.TIn(language, nameof(PanelStrings.PhoneWebSubagentRefused)))
+                    : PhoneHttpResponse.Words(400, false, Loc.TIn(language, nameof(PanelStrings.PhoneGateBadRequest)));
             }
 
             args = older;
@@ -5842,9 +6007,9 @@ public sealed class PhoneGate : IDisposable
         {
             return PhoneHttpResponse.Words(
                 400, false,
-                string.Format(
-                    CultureInfo.CurrentCulture,
-                    PanelStrings.PhoneGateNoArgumentsFormat,
+                Loc.TIn(
+                    language,
+                    nameof(PanelStrings.PhoneGateNoArgumentsFormat),
                     PhoneDecisions.ArgumentKeyFor(endpoint)));
         }
 
@@ -5861,17 +6026,20 @@ public sealed class PhoneGate : IDisposable
         {
             return PhoneHttpResponse.Words(
                 502, false,
-                Loc.TIn(Language(request), nameof(PanelStrings.PhoneGateEngineRefusedFormat), engine.Status));
+                Loc.TIn(language, nameof(PanelStrings.PhoneGateEngineRefusedFormat), engine.Status));
         }
 
         // ДВА ОТВЕТА, КОТОРЫЕ КАЛИТКА ПЕРЕСОБИРАЕТ (поправки §0.4 и §0.5 контракта): список —
         // свои строки по allowlist; догон — свои записи по тому же белому списку, что у ленты.
         // Остальные вызовы по-прежнему уходят телефону без разбора и обрезки.
         if (string.Equals(verdict.Endpoint, PhoneDecisions.SessionListEndpoint, StringComparison.Ordinal))
-            return ListAnswer(engine);
+            return ListAnswer(engine, language);
 
         if (string.Equals(verdict.Endpoint, PhoneDecisions.SessionPageEndpoint, StringComparison.Ordinal))
-            return OlderAnswer(engine);
+        {
+            NotePageRefs(args, engine);
+            return OlderAnswer(engine, language);
+        }
 
         return new PhoneHttpResponse(engine.Status, "application/json; charset=utf-8", engine.Body, null);
     }
@@ -5888,7 +6056,7 @@ public sealed class PhoneGate : IDisposable
     /// числами в журнал, и только когда число изменилось (иначе открытие списка затопило бы журнал).
     /// Не та форма — 502 СЛОВАМИ: списка нет, а не «пусто».
     /// </summary>
-    private PhoneHttpResponse ListAnswer(PhoneEngineAnswer engine, bool stale = false)
+    private PhoneHttpResponse ListAnswer(PhoneEngineAnswer engine, string language, bool stale = false)
     {
         // ИНДЕКС «КТО ЧЕЙ РОДИТЕЛЬ» — из ЭТОГО ЖЕ ответа: он нужен, чтобы пометить строку, в которой
         // ждёт ответа подчинённый агент (вопрос подчинённого живёт в корневой сессии, контракт §2.3).
@@ -5976,7 +6144,7 @@ public sealed class PhoneGate : IDisposable
             _doors.Log(string.Format(
                 CultureInfo.CurrentCulture, PanelStrings.PhoneListFailedLogFormat, list.Error));
 
-            return PhoneHttpResponse.Words(502, false, Loc.T(PanelStrings.PhoneWebListUnreadable));
+            return PhoneHttpResponse.Words(502, false, Loc.TIn(language, nameof(PanelStrings.PhoneWebListUnreadable)));
         }
 
         if (list.ShapeBroken)
@@ -5984,7 +6152,7 @@ public sealed class PhoneGate : IDisposable
             _doors.Log(string.Format(
                 CultureInfo.CurrentCulture, PanelStrings.PhoneSessionsShapeLogFormat, list.Shape));
 
-            return PhoneHttpResponse.Words(502, false, Loc.T(PanelStrings.PhoneWebListUnreadable));
+            return PhoneHttpResponse.Words(502, false, Loc.TIn(language, nameof(PanelStrings.PhoneWebListUnreadable)));
         }
 
         return PhoneHttpResponse.Json(200, list.Json);
@@ -5995,7 +6163,7 @@ public sealed class PhoneGate : IDisposable
     /// (`session/agent-busy`) — это 403 СЛОВАМИ, а не 502: телефону говорят «открыты только обычные
     /// сессии»; всё остальное — «страница не прочиталась».
     /// </summary>
-    private PhoneHttpResponse OlderAnswer(PhoneEngineAnswer engine)
+    private PhoneHttpResponse OlderAnswer(PhoneEngineAnswer engine, string language)
     {
         var older = PhoneOlder.Build(engine.Body);
 
@@ -6005,9 +6173,9 @@ public sealed class PhoneGate : IDisposable
                 CultureInfo.CurrentCulture, PanelStrings.PhoneListFailedLogFormat, older.Problem));
 
             if (string.Equals(older.Problem, "session/agent-busy", StringComparison.Ordinal))
-                return PhoneHttpResponse.Words(403, false, Loc.T(PanelStrings.PhoneWebSubagentRefused));
+                return PhoneHttpResponse.Words(403, false, Loc.TIn(language, nameof(PanelStrings.PhoneWebSubagentRefused)));
 
-            return PhoneHttpResponse.Words(502, false, Loc.T(PanelStrings.PhoneWebOlderFailed));
+            return PhoneHttpResponse.Words(502, false, Loc.TIn(language, nameof(PanelStrings.PhoneWebOlderFailed)));
         }
 
         return PhoneHttpResponse.Json(200, older.Json);
@@ -6347,8 +6515,10 @@ public sealed class PhoneGate : IDisposable
     /// </summary>
     private PhoneHttpResponse SessionsList(PhoneHttpRequest request)
     {
+        var language = Language(request);
+
         if (!Authorized(request, out _))
-            return PhoneHttpResponse.Words(401, false, Loc.T(PanelStrings.PhoneGateUnauthorized));
+            return PhoneHttpResponse.Words(401, false, Loc.TIn(language, nameof(PanelStrings.PhoneGateUnauthorized)));
 
         var args = "{\"" + PhoneDecisions.ArgumentSessionList + "\":{}}";
         var engine = _doors.Engine(PhoneDecisions.SessionListEndpoint, args);
@@ -6364,7 +6534,7 @@ public sealed class PhoneGate : IDisposable
         {
             return PhoneHttpResponse.Words(
                 502, false,
-                Loc.TIn(Language(request), nameof(PanelStrings.PhoneGateEngineRefusedFormat), engine.Status));
+                Loc.TIn(language, nameof(PanelStrings.PhoneGateEngineRefusedFormat), engine.Status));
         }
 
         // ПРЕДЕЛЫ КАРТИНКИ — ИЗ ЭТОГО ЖЕ ОТВЕТА, БЕЗПЛАТНО (S3b, контракт t1 §5): список читается для
@@ -6373,7 +6543,7 @@ public sealed class PhoneGate : IDisposable
 
         // ПРИЗНАК «СПИСОК МОГ ИЗМЕНИТЬСЯ» — СНИМАЕТСЯ ЗДЕСЬ ЖЕ: один кадр api-session/status —
         // одно перечитывание телефоном, а не вечное «stale: true» на каждой выдаче (R1 §5.2).
-        return ListAnswer(engine, TakeStale());
+        return ListAnswer(engine, language, TakeStale());
     }
 
     /// <summary>
@@ -6390,18 +6560,20 @@ public sealed class PhoneGate : IDisposable
     /// </summary>
     private PhoneHttpResponse Live(PhoneHttpRequest request)
     {
+        var language = Language(request);
+
         if (!Authorized(request, out _))
-            return PhoneHttpResponse.Words(401, false, Loc.T(PanelStrings.PhoneGateUnauthorized));
+            return PhoneHttpResponse.Words(401, false, Loc.TIn(language, nameof(PanelStrings.PhoneGateUnauthorized)));
 
         var sessionId = QueryValue(request.Query, "session");
 
         if (!PhoneLiveFrames.ValidSession(sessionId))
-            return PhoneHttpResponse.Words(400, false, Loc.T(PanelStrings.PhoneWebSessionMissing));
+            return PhoneHttpResponse.Words(400, false, Loc.TIn(language, nameof(PanelStrings.PhoneWebSessionMissing)));
 
         var follow = FollowDoors;
 
         if (!follow.Present)
-            return PhoneHttpResponse.Words(502, false, Loc.T(PanelStrings.PhoneEventNoEngine));
+            return PhoneHttpResponse.Words(502, false, Loc.TIn(language, nameof(PanelStrings.PhoneEventNoEngine)));
 
         // МЕСТО ЭКРАНА ЗАНИМАЕТСЯ ЗДЕСЬ И ВОЗВРАЩАЕТСЯ ВСЕГДА (`finally` в `ServeAsync`):
         // иначе пятый экран отнял бы место у себя же.
@@ -6409,13 +6581,13 @@ public sealed class PhoneGate : IDisposable
         {
             Interlocked.Decrement(ref _liveScreens);
 
-            return PhoneHttpResponse.Words(429, false, Loc.T(PanelStrings.PhoneWebTooManyScreens));
+            return PhoneHttpResponse.Words(429, false, Loc.TIn(language, nameof(PanelStrings.PhoneWebTooManyScreens)));
         }
 
 
         return new PhoneHttpResponse(
             200, "text/event-stream; charset=utf-8", string.Empty, null, null,
-            Sse: (network, token) => RunLiveAsync(network, token, sessionId, Language(request), follow),
+            Sse: (network, token) => RunLiveAsync(network, token, sessionId, language, follow),
             Lease: new ScreenLease(() => Interlocked.Decrement(ref _liveScreens)));
     }
 
@@ -6439,26 +6611,28 @@ public sealed class PhoneGate : IDisposable
     /// </summary>
     private PhoneHttpResponse ListLive(PhoneHttpRequest request)
     {
+        var language = Language(request);
+
         if (!Authorized(request, out _))
-            return PhoneHttpResponse.Words(401, false, Loc.T(PanelStrings.PhoneGateUnauthorized));
+            return PhoneHttpResponse.Words(401, false, Loc.TIn(language, nameof(PanelStrings.PhoneGateUnauthorized)));
 
         var events = _doors.Events;
 
         // ВХОДА НЕТ ПРЯМО СЕЙЧАС — тот же отказ и те же слова, что у живой ленты.
         if (!events.Present)
-            return PhoneHttpResponse.Words(502, false, Loc.T(PanelStrings.PhoneEventNoEngine));
+            return PhoneHttpResponse.Words(502, false, Loc.TIn(language, nameof(PanelStrings.PhoneEventNoEngine)));
 
         // МЕСТО ПОДСКАЗКИ ЗАНИМАЕТСЯ ЗДЕСЬ И ВОЗВРАЩАЕТСЯ ВСЕГДА (`finally` в `ServeAsync`).
         if (Interlocked.Increment(ref _listLive) > MaxListLive)
         {
             Interlocked.Decrement(ref _listLive);
 
-            return PhoneHttpResponse.Words(429, false, Loc.T(PanelStrings.PhoneWebTooManyScreens));
+            return PhoneHttpResponse.Words(429, false, Loc.TIn(language, nameof(PanelStrings.PhoneWebTooManyScreens)));
         }
 
         return new PhoneHttpResponse(
             200, "text/event-stream; charset=utf-8", string.Empty, null, null,
-            Sse: (network, token) => RunListLiveAsync(network, token, events),
+            Sse: (network, token) => RunListLiveAsync(network, token, events, language),
             Lease: new ScreenLease(() => Interlocked.Decrement(ref _listLive)));
     }
 
@@ -6507,7 +6681,7 @@ public sealed class PhoneGate : IDisposable
         {
             await WriteSseAsync(
                 stream, "error",
-                PhoneSse.Error("subagent", Loc.T(PanelStrings.PhoneWebSubagentRefused)), token).ConfigureAwait(false);
+                PhoneSse.Error("subagent", Loc.TIn(language, nameof(PanelStrings.PhoneWebSubagentRefused))), token).ConfigureAwait(false);
 
             await FinishSseAsync(stream).ConfigureAwait(false);
             return;
@@ -6529,6 +6703,11 @@ public sealed class PhoneGate : IDisposable
         // (замер t2 §4). Ленте это событие не показывается, а карте времени даёт ответ без страницы.
         var link = follow.Open(sessionId, frame =>
         {
+
+            // DEF-354: ПОЛНАЯ ССЫЛКА КАДРА — В ПАМЯТЬ КАЛИТКИ ДО ТОГО, КАК ЗАПИСЬ УЕДЕТ ТЕЛЕФОНУ:
+            // иначе телефон, получив запись с id, просит кадр раньше, чем калитка узнает его поля.
+            _attachmentRefs.Put(sessionId, PhoneLiveFrames.AttachmentRefs(frame));
+
             if (PhoneLiveFrames.Splice(frame, out var splicedAt, out var splicedIds))
                 _queueTimes.PutItems(sessionId, splicedIds, splicedAt, _doors.Clock());
 
@@ -6539,7 +6718,7 @@ public sealed class PhoneGate : IDisposable
         {
             await WriteSseAsync(
                 stream, "error",
-                PhoneSse.Error("engine", Loc.T(PanelStrings.PhoneEventNoEngine)), token).ConfigureAwait(false);
+                PhoneSse.Error("engine", Loc.TIn(language, nameof(PanelStrings.PhoneEventNoEngine))), token).ConfigureAwait(false);
 
             await FinishSseAsync(stream).ConfigureAwait(false);
             return;
@@ -6562,6 +6741,10 @@ public sealed class PhoneGate : IDisposable
         {
             queue = control.Open(frame =>
             {
+
+                // DEF-354: фото пункта очереди — в память калитки (та же запись, что уходит телефону).
+                _attachmentRefs.Put(sessionId, PhoneQueue.AttachmentRefs(frame, sessionId));
+
                 // 64 КиБ — ПОТОЛОК ОДНОГО СОБЫТИЯ (DEF-071), и он относится и к очереди:
                 // запас под `data: ` и разделитель, чтобы уложиться в потолок ЦЕЛИКОМ.
                 var live = PhoneQueue.Live(
@@ -6657,7 +6840,7 @@ public sealed class PhoneGate : IDisposable
                     {
                         await WriteSseAsync(
                             stream, "error",
-                            PhoneSse.Error("lost", Loc.T(PanelStrings.PhoneWebLiveLost)), token).ConfigureAwait(false);
+                            PhoneSse.Error("lost", Loc.TIn(language, nameof(PanelStrings.PhoneWebLiveLost))), token).ConfigureAwait(false);
 
                         stop = true;
                         break;
@@ -6682,7 +6865,7 @@ public sealed class PhoneGate : IDisposable
                 {
                     await WriteSseAsync(
                         stream, "error",
-                        PhoneSse.Error("lost", Loc.T(PanelStrings.PhoneWebLiveLost)), token).ConfigureAwait(false);
+                        PhoneSse.Error("lost", Loc.TIn(language, nameof(PanelStrings.PhoneWebLiveLost))), token).ConfigureAwait(false);
 
                     break;
                 }
@@ -6742,7 +6925,8 @@ public sealed class PhoneGate : IDisposable
     private async Task RunListLiveAsync(
         Stream stream,
         CancellationToken token,
-        PhoneEventDoors events)
+        PhoneEventDoors events,
+        string language)
     {
         var feed = new PhoneListLiveFeed();
 
@@ -6761,7 +6945,7 @@ public sealed class PhoneGate : IDisposable
             // байта содержимого движка наружу не уходит — только наши слова.
             await WriteSseAsync(
                     stream, "error",
-                    PhoneSse.Error("engine", Loc.T(PanelStrings.PhoneEventNoEngine)), token)
+                    PhoneSse.Error("engine", Loc.TIn(language, nameof(PanelStrings.PhoneEventNoEngine))), token)
                 .ConfigureAwait(false);
 
             await FinishSseAsync(stream).ConfigureAwait(false);
@@ -6879,7 +7063,7 @@ public sealed class PhoneGate : IDisposable
             {
                 await WriteSseAsync(
                         stream, "error",
-                        PhoneSse.Error("lost", Loc.T(PanelStrings.PhoneWebLiveLost)), CancellationToken.None)
+                        PhoneSse.Error("lost", Loc.TIn(language, nameof(PanelStrings.PhoneWebLiveLost))), CancellationToken.None)
                     .ConfigureAwait(false);
             }
 

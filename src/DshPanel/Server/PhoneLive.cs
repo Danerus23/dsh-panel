@@ -749,8 +749,14 @@ public sealed record PhoneLiveFrame(
 /// </summary>
 public static class PhoneLiveFrames
 {
-    /// <summary>Довод `maxMessages` окна (контракт §2.2).</summary>
-    public const int MaxMessages = 50;
+    /// <summary>Довод `maxMessages` окна — как у веб-клиента движка (HISTORY_PAGE_OPTIONS: 500).</summary>
+    public const int MaxMessages = 500;
+
+    /// <summary>Довод `turnWindow.minMessages` — как у веб-клиента движка (PAGE_MESSAGES: 50).</summary>
+    public const int TurnWindowMessages = 50;
+
+    /// <summary>Довод `turnWindow.minTurns` — как у веб-клиента движка (HISTORY_PAGE_OPTIONS: 2).</summary>
+    public const int TurnWindowTurns = 2;
 
     /// <summary>Предел ОДНОГО события SSE — 64 КиБ (контракт §2.2, §5.2).</summary>
     public const int MaxEventBytes = 64 * 1024;
@@ -967,8 +973,10 @@ public static class PhoneLiveFrames
         var draft = Draft(root);
 
         // ПРЕДЕЛ ОДНОГО СОБЫТИЯ — 64 КиБ (контракт §2.2). Снимок несёт окно целиком и может
-        // оказаться больше: тогда выкидываем САМЫЕ СТАРЫЕ записи (догон перечитыванием всё равно
-        // даёт их страницей), а не режем текст на живом экране.
+        // оказаться больше — но режется он ПО ГРАНИЦАМ ХОДОВ (DEF-332), а не поштучно:
+        // старый ход уходит ЦЕЛИКОМ, шапка текущего хода остаётся, текст на живом экране не режем.
+        var heads = TurnHeads(records);
+
         string snapshotJson;
 
         while (true)
@@ -977,11 +985,127 @@ public static class PhoneLiveFrames
 
             if (Encoding.UTF8.GetByteCount(snapshotJson) <= MaxEventBytes || records.Count == 0) break;
 
-            records.RemoveAt(0);
+            if (heads.Count > 1)
+            {
+                // СТАРЫЙ ХОД — ЦЕЛИКОМ: граница следующего хода и есть длина первого отрезка.
+                var count = heads[1];
+
+                records.RemoveRange(0, count);
+                dropped += count;
+
+                heads.RemoveAt(0);
+
+                for (var index = 0; index < heads.Count; index++) heads[index] -= count;
+
+                continue;
+            }
+
+            // ОДИН ТЕКУЩИЙ ХОД БОЛЬШЕ ПОТОЛКА (DEF-332): снимаем самые старые записи ЕГО,
+            // но шапку (`records[0]`) не трогаем никогда — без неё телефон теряет группировку.
+            if (records.Count <= 1) break;
+
+            records.RemoveAt(1);
             dropped++;
         }
 
         return new PhoneLiveFrame(PhoneLiveKind.Snapshot, "snapshot", snapshotJson, dropped, Trimmed: trimmedTexts);
+    }
+
+    /// <summary>
+    /// DEF-332: ГРАНИЦА ХОДА В ОКНЕ СНИМКА.
+    ///
+    /// Записи идут в порядке `seq`; ход открывает запись <c>turn</c>. Если первая запись окна — НЕ
+    /// `turn` (окно движка или прежняя обрезка начали с середины хода), перед ней встаёт
+    /// СИНТЕЗИРОВАННАЯ шапка <c>{"type":"turn","seq":…,"time":…,"turn":…,"partial":true}</c>:
+    /// номер берётся из <c>turn-end</c> этого отрезка или из следующей настоящей шапки, seq/time —
+    /// у первой записи. <c>partial:true</c> — пометка «начало не загружено»: группировка телефона
+    /// живёт внутри `turn`, и без неё размышления и вызовы текущего хода снова стали бы сырыми
+    /// чипами. Это пометка о загруженном, а не выдуманное содержимое.
+    ///
+    /// Возвращает индексы шапок ходов в уже поправленном списке; первый — всегда 0.
+    /// </summary>
+    private static List<int> TurnHeads(List<string> records)
+    {
+        var heads = new List<int>();
+
+        for (var index = 0; index < records.Count; index++)
+        {
+            if (string.Equals(RecordType(records[index]), "turn", StringComparison.Ordinal)) heads.Add(index);
+        }
+
+        if (records.Count == 0 || (heads.Count > 0 && heads[0] == 0)) return heads;
+
+        var end = heads.Count > 0 ? heads[0] : records.Count;
+        var turn = 0;
+        var known = false;
+
+        // НОМЕР ХОДА — из его конца (turn-end), если конец в окне.
+        for (var index = 0; index < end && !known; index++)
+        {
+            if (!string.Equals(RecordType(records[index]), "turn-end", StringComparison.Ordinal)) continue;
+
+            turn = (int)(RecordNumber(records[index], "turn") ?? 0);
+            known = true;
+        }
+
+        // ИЛИ из соседней настоящей шапки: отрезок перед ходом N — это ход N−1.
+        if (!known && heads.Count > 0)
+        {
+            turn = (int)(RecordNumber(records[heads[0]], "turn") ?? 1) - 1;
+            known = true;
+        }
+
+        var seq = (int)(RecordNumber(records[0], "seq") ?? 0);
+        var time = RecordNumber(records[0], "time") ?? 0;
+
+        records.Insert(0, "{\"type\":\"turn\",\"seq\":" + seq.ToString(CultureInfo.InvariantCulture)
+            + ",\"time\":" + time.ToString(CultureInfo.InvariantCulture)
+            + ",\"turn\":" + turn.ToString(CultureInfo.InvariantCulture) + ",\"partial\":true}");
+
+        heads.Insert(0, 0);
+
+        for (var index = 1; index < heads.Count; index++) heads[index]++;
+
+        return heads;
+    }
+
+    /// <summary>Вид нормализованной записи снимка (`turn`, `tool-call`, …); мусор — пустая строка.</summary>
+    private static string RecordType(string json)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+
+            return document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty("type", out var type)
+                && type.ValueKind == JsonValueKind.String
+                    ? type.GetString() ?? string.Empty
+                    : string.Empty;
+        }
+        catch (JsonException)
+        {
+            return string.Empty;
+        }
+    }
+
+    /// <summary>Числовое поле нормализованной записи (`seq`, `time`, `turn`); нет — null.</summary>
+    private static long? RecordNumber(string json, string name)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+
+            if (document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty(name, out var value)
+                && value.ValueKind == JsonValueKind.Number
+                && value.TryGetInt64(out var number))
+                return number;
+        }
+        catch (JsonException)
+        {
+        }
+
+        return null;
     }
 
     /// <summary>СОБРАТЬ СНИМОК ОДНОЙ СТРОКОЙ JSON: записи уже нормализованы и идут сырым текстом.</summary>
@@ -1498,7 +1622,8 @@ public static class PhoneLiveFrames
     /// (если оно есть), поэтому готовый отчёт догона не теряется; размышление шага едет отдельной
     /// записью там, где дверь это умеет (живой поток и снимок окна), а в догоне его увидит только
     /// шаг без текста (тогда первая запись — само размышление). Расширение двери догона — названный
-    /// остаток, а не тихая потеря: в окне снимка (50 записей) блок есть.
+    /// остаток, а не тихая потеря: в окне снимка (окно до <see cref="MaxMessages"/> сообщений и
+    /// `turnWindow`) блок есть.
     /// </summary>
     public static string? Normalize(JsonElement wireEvent)
     {
@@ -1506,10 +1631,129 @@ public static class PhoneLiveFrames
 
         return records.Count == 0 ? null : records[0];
     }
-    /// <summary>Доводы открытия <c>session/follow</c> — ОДНОЙ строкой и одним местом.</summary>
+
+    /// <summary>
+    /// Доводы открытия <c>session/follow</c> — ОДНОЙ строкой и одним местом.
+    ///
+    /// DEF-332: окно просится КАК У ВЕБ-КЛИЕНТА ДВИЖКА — <c>maxMessages:500</c> и
+    /// <c>turnWindow:{minMessages:50,minTurns:2}</c> (HISTORY_PAGE_OPTIONS: `maxMessages:500` +
+    /// `turnWindow`). Прежние 50 без `turnWindow` резали окно по 50 сообщениям, и ход длиннее 50
+    /// терял `turn/start` ещё в движке — телефон тогда показывал вызовы и размышления вне хода.
+    /// </summary>
     public static string FollowArgs(string sessionId) =>
         "{\"request\":{\"address\":{\"kind\":\"session\",\"sessionId\":" + JsonSerializer.Serialize(sessionId, Readable)
-        + "},\"maxMessages\":" + MaxMessages + ",\"assistantStream\":true}}";
+        + "},\"maxMessages\":" + MaxMessages
+        + ",\"turnWindow\":{\"minMessages\":" + TurnWindowMessages + ",\"minTurns\":" + TurnWindowTurns + "}"
+        + ",\"assistantStream\":true}}";
+
+    /// <summary>
+    /// ДОВОДЫ ВНУТРЕННЕГО ЧТЕНИЯ ЗАПИСЕЙ СЕССИИ (DEF-354): <c>session/page</c> с ТЕМ ЖЕ окном, что
+    /// у открытия ленты. Нужен только калитке и только при промахе ссылки на кадр (ссылка не пришла
+    /// живым потоком) — например, после перезапуска панели, когда телефон ещё показывает записи из
+    /// своего кэша. Это СВОЯ, фиксированная форма доводов, а не то, что прислал телефон.
+    /// </summary>
+    public static string PageRefsArguments(string sessionId) =>
+        "{\"request\":{\"address\":{\"kind\":\"session\",\"sessionId\":" + JsonSerializer.Serialize(sessionId, Readable)
+        + "},\"maxMessages\":" + MaxMessages
+        + ",\"turnWindow\":{\"minMessages\":" + TurnWindowMessages + ",\"minTurns\":" + TurnWindowTurns + "}}}";
+
+    /// <summary>
+    /// ПОЛНЫЕ ССЫЛКИ КАДРОВ ИЗ СЫРОГО КАДРА ИЛИ ОТВЕТА ДВИЖКА (DEF-354).
+    ///
+    /// **Зачем.** Главная линия 0.3.0-rc.4 читает кадр только по ПОЛНОЙ ссылке
+    /// (<c>attachmentId</c>, <c>mediaType</c>, <c>bytes</c>, <c>width</c>, <c>height</c>), а телефон
+    /// знает один id (веб не меняется). Поля ссылки есть в каждой записи — <c>content[].attachment</c>
+    /// слова человека — и уже проходят через калитку; эта функция достаёт их из сырого кадра. Телефону
+    /// по-прежнему уезжает только id: форма записи не меняется (потолок 64 КиБ держится).
+    ///
+    /// **Формы, которые понимает:** кадр <c>session/follow</c> (<c>item</c> → <c>event</c> или
+    /// <c>snapshot</c> с <c>records[].event</c>) и ответ <c>session/page</c>
+    /// (<c>result.value.records[].event</c>). Всё прочее — пустой список: чужой кадр не повод падать.
+    /// </summary>
+    public static IReadOnlyList<PhoneAttachmentRef> AttachmentRefs(string? text)
+    {
+        var refs = new List<PhoneAttachmentRef>();
+
+        // ДЕШЁВАЯ ПРОВЕРКА ДО РАЗБОРА: поток — это сотни кадров черновика и вызовов без кадров вовсе.
+        if (string.IsNullOrWhiteSpace(text) || !text!.Contains("\"user/message\"", StringComparison.Ordinal)) return refs;
+
+        JsonDocument document;
+
+        try
+        {
+            document = JsonDocument.Parse(text);
+        }
+        catch (JsonException)
+        {
+            return refs;
+        }
+
+        using (document)
+        {
+            var root = document.RootElement;
+
+            if (root.ValueKind != JsonValueKind.Object) return refs;
+
+            // ОТВЕТ session/page: {result:{value:{records:[{event:{…}}]}}}
+            if (root.TryGetProperty("result", out var result) && result.ValueKind == JsonValueKind.Object)
+            {
+                if (result.TryGetProperty("value", out var page) && page.ValueKind == JsonValueKind.Object)
+                    CollectAttachmentRefs(page, refs);
+
+                return refs;
+            }
+
+            // КАДР session/follow: обёртка {type:"item", value:{…}} снимается, как в TranslateAll.
+            if (Text(root, "type") == "item")
+            {
+                if (!root.TryGetProperty("value", out var inner) || inner.ValueKind != JsonValueKind.Object) return refs;
+
+                root = inner;
+            }
+
+            CollectAttachmentRefs(root, refs);
+        }
+
+        return refs;
+    }
+
+    /// <summary>СОБРАТЬ ССЫЛКИ ИЗ ОДНОГО КАДРА: событие с <c>event</c> или снимок/страница с <c>records</c>.</summary>
+    private static void CollectAttachmentRefs(JsonElement element, List<PhoneAttachmentRef> refs)
+    {
+        if (element.ValueKind != JsonValueKind.Object) return;
+
+        if (element.TryGetProperty("event", out var wire) && wire.ValueKind == JsonValueKind.Object)
+        {
+            AddMessageRefs(wire, refs);
+
+            return;
+        }
+
+        if (!element.TryGetProperty("records", out var list) || list.ValueKind != JsonValueKind.Array) return;
+
+        foreach (var record in list.EnumerateArray())
+        {
+            if (record.ValueKind != JsonValueKind.Object) continue;
+
+            if (record.TryGetProperty("event", out var inner) && inner.ValueKind == JsonValueKind.Object)
+                AddMessageRefs(inner, refs);
+            else
+                AddMessageRefs(record, refs);
+        }
+    }
+
+    /// <summary>ССЫЛКИ СЛОВА ЧЕЛОВЕКА: только <c>user/message</c> — других сообщений с кадрами в записи нет.</summary>
+    private static void AddMessageRefs(JsonElement wire, List<PhoneAttachmentRef> refs)
+    {
+        if (wire.ValueKind != JsonValueKind.Object
+            || !string.Equals(Text(wire, "type"), "user/message", StringComparison.Ordinal))
+            return;
+
+        if (!wire.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object) return;
+
+        foreach (var reference in PhoneAttachment.Refs(data)) refs.Add(reference);
+    }
+
 
     private static readonly JsonSerializerOptions Readable = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 }

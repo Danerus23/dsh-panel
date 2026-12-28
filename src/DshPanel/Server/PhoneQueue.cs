@@ -143,7 +143,11 @@ public sealed record PhoneQueueItem(
 /// чтений двери вложения. <see cref="Bytes"/> — вес ХРАНИМОГО объекта; телефон им не решает ничего,
 /// но он есть в ответе движка, и врать о нём нечестно.
 /// </summary>
-public sealed record PhoneQueueAttachment(string Id, string MediaType, int Bytes);
+/// ⚠️ **DEF-354:** <see cref="Width"/> и <see cref="Height"/> — НЕ для телефона: в JSON очереди
+/// по-прежнему только id/mediaType/bytes (<see cref="Render"/>). Они нужны калитке: главная линия
+/// 0.3.0-rc.4 читает кадр только по полной ссылке, и правка фото-пункта передаёт её движку целиком.
+/// </summary>
+public sealed record PhoneQueueAttachment(string Id, string MediaType, int Bytes, int Width, int Height);
 
 /// <summary>ПУНКТ, У КОТОРОГО ВРЕМЯ НЕ ИЗВЕСТНО: id пункта и <c>source.rpcId</c> — по нему его ищет карта.</summary>
 public readonly record struct PhoneQueueTime(string Id, string RequestId);
@@ -561,10 +565,89 @@ public static class PhoneQueue
             }
 
             found.Add(new PhoneQueueAttachment(
-                id, Text(attachment, "mediaType"), (int)Math.Clamp(Number(attachment, "bytes"), 0L, int.MaxValue)));
+                id,
+                Text(attachment, "mediaType"),
+                (int)Math.Clamp(Number(attachment, "bytes"), 0L, int.MaxValue),
+                (int)Math.Clamp(Number(attachment, "width"), 0L, int.MaxValue),
+                (int)Math.Clamp(Number(attachment, "height"), 0L, int.MaxValue)));
         }
 
         return found;
+    }
+
+    /// <summary>
+    /// ПОЛНЫЕ ССЫЛКИ ФОТО ПУНКТА ИЗ КАДРА ОЧЕРЕДИ (DEF-354) — тот же вход, что у живого потока
+    /// (<see cref="PhoneLiveFrames.AttachmentRefs"/>), только форма <c>session/control</c>:
+    /// <c>baseline.value.projections[&lt;сессия&gt;].values.inbox</c> и кадр
+    /// <c>{type:'projection', sessionId, key:'inbox', value}</c>. Обе группы (<c>next-turn</c> и
+    /// <c>next-step</c>): правка фото-пункта ищет в обеих.
+    /// </summary>
+    public static IReadOnlyList<PhoneAttachmentRef> AttachmentRefs(string? frame, string sessionId)
+    {
+        var refs = new List<PhoneAttachmentRef>();
+
+        if (string.IsNullOrWhiteSpace(frame)) return refs;
+
+        JsonDocument document;
+
+        try
+        {
+            document = JsonDocument.Parse(frame!);
+        }
+        catch (JsonException)
+        {
+            return refs;
+        }
+
+        using (document)
+        {
+            var value = Unwrap(document.RootElement);
+
+            if (value.ValueKind != JsonValueKind.Object) return refs;
+
+            var type = Text(value, "type");
+
+            JsonElement inbox;
+
+            if (string.Equals(type, "baseline", StringComparison.Ordinal))
+            {
+                if (!value.TryGetProperty("value", out var payload) || payload.ValueKind != JsonValueKind.Object) return refs;
+                if (!payload.TryGetProperty("projections", out var projections) || projections.ValueKind != JsonValueKind.Object) return refs;
+                if (!projections.TryGetProperty(sessionId, out var box) || box.ValueKind != JsonValueKind.Object) return refs;
+                if (!box.TryGetProperty("values", out var values) || values.ValueKind != JsonValueKind.Object) return refs;
+                if (!values.TryGetProperty("inbox", out inbox)) return refs;
+            }
+            else if (string.Equals(type, "projection", StringComparison.Ordinal))
+            {
+                if (!string.Equals(Text(value, "sessionId"), sessionId, StringComparison.Ordinal)
+                    || !string.Equals(Text(value, "key"), "inbox", StringComparison.Ordinal))
+                    return refs;
+                if (!value.TryGetProperty("value", out inbox)) return refs;
+            }
+            else
+            {
+                return refs;
+            }
+
+            if (inbox.ValueKind != JsonValueKind.Object) return refs;
+
+            foreach (var group in new[] { "next-turn", "next-step" })
+            {
+                if (!inbox.TryGetProperty(group, out var list) || list.ValueKind != JsonValueKind.Array) continue;
+
+                foreach (var message in list.EnumerateArray())
+                {
+                    if (message.ValueKind != JsonValueKind.Object) continue;
+
+                    var dropped = 0;
+
+                    foreach (var photo in Attachments(message, ref dropped))
+                        refs.Add(new PhoneAttachmentRef(photo.Id, photo.MediaType, photo.Bytes, photo.Width, photo.Height));
+                }
+            }
+        }
+
+        return refs;
     }
 
     /// <summary>Поле <c>source.&lt;name&gt;</c> сообщения — пусто, если источник не объект.</summary>

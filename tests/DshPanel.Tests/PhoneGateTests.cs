@@ -306,6 +306,17 @@ public sealed class PhoneGateTests
             if (HoldOn is null || string.Equals(HoldOn, endpoint, StringComparison.Ordinal))
                 Hold.Wait(TimeSpan.FromSeconds(10));
 
+            // ПОДСТАВНОЙ ДВИЖОК СВЕРЯЕТ ФОРМУ ДОВОДОВ session/attachment, КАК ГРАНИЦА 0.3.0-rc.4:
+            // без полной ссылки (старая форма {sessionId, attachmentId}) — gateway/input-invalid.
+            if (string.Equals(endpoint, PhoneAttachment.Endpoint, StringComparison.Ordinal)
+                && !AttachmentArgsValid(args))
+            {
+                return new PhoneEngineAnswer(
+                    200,
+                    "{\"type\":\"server-response\",\"rpcId\":\"r1\",\"result\":{\"ok\":false,"
+                    + "\"error\":{\"code\":\"gateway/input-invalid\"}}}");
+            }
+
             return Replies.TryGetValue(endpoint, out var answer) ? answer : Reply;
         }
 
@@ -10263,6 +10274,62 @@ public sealed class PhoneGateTests
         return data.ToArray();
     }
 
+    /// <summary>
+    /// СВЕРКА ДОВОДОВ <c>session/attachment</c> СО СХЕМОЙ 0.3.0-rc.4 — ЧТО ДЕЛАЕТ ГРАНИЦА ДВИЖКА:
+    /// в <c>request</c> ровно <c>sessionId</c> и полная ссылка <c>attachment</c> (пять полей). Старая
+    /// форма <c>{sessionId, attachmentId}</c> не годна: без этой сверки подставной движок принимал бы
+    /// и её, и поломка DEF-354 осталась бы невидимой проверкам.
+    /// </summary>
+    private static bool AttachmentArgsValid(string args)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(args);
+
+            var root = document.RootElement;
+
+            if (root.ValueKind != JsonValueKind.Object
+                || !root.TryGetProperty("request", out var request) || request.ValueKind != JsonValueKind.Object
+                || request.TryGetProperty("attachmentId", out _)
+                || !request.TryGetProperty("attachment", out var attachment)
+                || attachment.ValueKind != JsonValueKind.Object)
+                return false;
+
+            return attachment.TryGetProperty("attachmentId", out var id) && id.ValueKind == JsonValueKind.String
+                && PhoneAttachment.ValidId(id.GetString())
+                && attachment.TryGetProperty("mediaType", out var mediaType)
+                && mediaType.ValueKind == JsonValueKind.String
+                && mediaType.GetString() is "image/png" or "image/jpeg" or "image/webp" or "image/gif"
+                && attachment.TryGetProperty("bytes", out var bytes) && bytes.ValueKind == JsonValueKind.Number
+                && bytes.TryGetInt64(out var byteCount) && byteCount > 0
+                && attachment.TryGetProperty("width", out var width) && width.ValueKind == JsonValueKind.Number
+                && width.TryGetInt64(out var pixelWidth) && pixelWidth > 0
+                && attachment.TryGetProperty("height", out var height) && height.ValueKind == JsonValueKind.Number
+                && height.TryGetInt64(out var pixelHeight) && pixelHeight > 0;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// ССЫЛКА КАДРА В ЗАПИСЯХ СЕССИИ (DEF-354): движок 0.3.0-rc.4 читает кадр только по полной
+    /// ссылке, поэтому калитка помнит её из записей. Здесь проверка кладёт её тем же входом, что и
+    /// настоящие записи (в живом потоке — <see cref="PhoneLiveFrames.AttachmentRefs"/>).
+    /// </summary>
+    private static void SeedAttachment(
+        Stand stand,
+        string sessionId = "session-1",
+        string? id = null,
+        string mediaType = "image/jpeg",
+        int bytes = 14529,
+        int width = 600,
+        int height = 400) =>
+        stand.Gate.AttachmentRefs.Put(
+            sessionId, new[] { new PhoneAttachmentRef(id ?? AttachmentId, mediaType, bytes, width, height) });
+
+
     /// <summary>ОТВЕТ ДВИЖКА НА <c>session/attachment</c> — РОВНО та форма, что мерил t2 §1.</summary>
     private static string AttachmentAnswer(
         byte[] bytes, string mediaType = "image/jpeg", string? id = null, int width = 600, int height = 400) =>
@@ -10330,6 +10397,8 @@ public sealed class PhoneGateTests
 
         var cookie = await Pair(stand);
 
+
+        SeedAttachment(stand);
         foreach (var fake in new[] { "не-id", "sha256:zzzz", "sha256:" + new string('a', 63), string.Empty })
         {
             var reply = await SendPicture(stand.Http, AttachmentPath(id: fake), cookie);
@@ -10382,6 +10451,8 @@ public sealed class PhoneGateTests
         var cookie = await Pair(stand);
         var frame = Jpeg();
 
+        SeedAttachment(stand, bytes: frame.Length);
+
         stand.Replies[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(200, AttachmentAnswer(frame, "image/png"));
 
         var reply = await SendPicture(stand.Http, AttachmentPath(), cookie);
@@ -10397,12 +10468,19 @@ public sealed class PhoneGateTests
         Assert.Contains("private", reply.CacheControl!, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("no-store", reply.CacheControl!, StringComparison.OrdinalIgnoreCase);
 
-        // ДОВОДЫ ДВИЖКУ — РОВНО ДВА ПОЛЯ: ни пути, ни имени файла, ни типа от телефона.
+        // ДОВОДЫ ДВИЖКУ — СХЕМА 0.3.0-rc.4 (DEF-354): sessionId и ПОЛНАЯ ссылка кадра
+        // (attachmentId, mediaType, bytes, width, height). Прежнее ожидание «ровно id и ни одного
+        // mediaType» — форма 0.2.1; оно ЗАМЕНЕНО ОСОЗНАННО: без полной ссылки движок отвергает вызов
+        // (gateway/input-invalid), и телефон видел «фото не открылось» на каждом кадре.
         var call = stand.CallsNow().Single(item => item.Endpoint == PhoneAttachment.Endpoint);
 
-        Assert.Contains("\"sessionId\":\"session-1\"", call.Args, StringComparison.Ordinal);
+        Assert.Contains("\"sessionId\":\"session-1\",\"attachment\":{", call.Args, StringComparison.Ordinal);
         Assert.Contains("\"attachmentId\":\"" + AttachmentId + "\"", call.Args, StringComparison.Ordinal);
-        Assert.DoesNotContain("mediaType", call.Args, StringComparison.Ordinal);
+        Assert.Contains("\"mediaType\":\"image/jpeg\"", call.Args, StringComparison.Ordinal);
+        Assert.Contains("\"bytes\":" + frame.Length, call.Args, StringComparison.Ordinal);
+        Assert.Contains("\"width\":600", call.Args, StringComparison.Ordinal);
+        Assert.Contains("\"height\":400", call.Args, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"sessionId\":\"session-1\",\"attachmentId\"", call.Args, StringComparison.Ordinal);
         Assert.DoesNotContain("name", call.Args, StringComparison.Ordinal);
     }
 
@@ -10422,6 +10500,8 @@ public sealed class PhoneGateTests
         var cookie = await Pair(stand);
 
         var frame = Jpeg(900, 600);
+
+        SeedAttachment(stand, bytes: frame.Length, width: 900, height: 600);
 
         stand.Replies[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(200, AttachmentAnswer(frame, "image/jpeg", width: 900, height: 600));
 
@@ -10461,6 +10541,8 @@ public sealed class PhoneGateTests
 
         var cookie = await Pair(stand);
 
+        SeedAttachment(stand);
+
         stand.Replies[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(200, AttachmentAnswer(Jpeg()));
 
         Assert.Equal(200, (await SendPicture(stand.Http, AttachmentPath(), cookie)).Status);
@@ -10490,6 +10572,8 @@ public sealed class PhoneGateTests
 
         var cookie = await Pair(stand);
 
+        SeedAttachment(stand);
+
         stand.Replies[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(200, AttachmentAnswer(Jpeg()));
 
         Assert.Equal(200, (await SendPicture(stand.Http, AttachmentPath(), cookie)).Status);
@@ -10498,6 +10582,8 @@ public sealed class PhoneGateTests
 
         // Отвязываем ДРУГОЕ устройство: наша cookie остаётся живой, а кэш — общий на калитку.
         Assert.True(stand.Gate.ForgetDevice("phone-9"));
+
+        SeedAttachment(stand);
 
         Assert.Equal(200, (await SendPicture(stand.Http, AttachmentPath(), cookie)).Status);
 
@@ -10579,6 +10665,8 @@ public sealed class PhoneGateTests
 
         var cookie = await Pair(stand);
 
+        SeedAttachment(stand);
+
         stand.Replies[PhoneAttachment.Endpoint] = PhoneEngineAnswer.Failed("нет связи");
 
         var silent = await SendPicture(stand.Http, AttachmentPath(), cookie);
@@ -10638,6 +10726,8 @@ public sealed class PhoneGateTests
         var cookie = await Pair(stand);
         var frame = Jpeg();
 
+        SeedAttachment(stand, bytes: frame.Length);
+
         stand.Replies[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(200, AttachmentAnswer(frame, "image/jpeg"));
 
         Assert.Equal(200, (await SendPicture(stand.Http, AttachmentPath(), cookie)).Status);
@@ -10664,6 +10754,8 @@ public sealed class PhoneGateTests
         Assert.True(Started(stand));
 
         var cookie = await Pair(stand);
+
+        SeedAttachment(stand);
 
         // ОТКАЗЫ ВАЖНЫ ИМЕННО ОТ ДВИЖКА: поддельный по форме id отвергается ещё дешевле, а счёт
         // идёт один на все виды отказа (`attachment-invalid`, `not-found`, форма) — «нет» одно.
@@ -10704,6 +10796,8 @@ public sealed class PhoneGateTests
 
         var cookie = await Pair(stand);
 
+        SeedAttachment(stand);
+
         // На байт больше потолка: 8 байт заголовка PNG + потолок байт тела.
         var huge = Photo("png", PhoneAttachment.MaxFullBytes);
         Assert.True(huge.Length > PhoneAttachment.MaxFullBytes);
@@ -10738,6 +10832,8 @@ public sealed class PhoneGateTests
         Assert.True(Started(stand));
 
         var cookie = await Pair(stand);
+
+        SeedAttachment(stand);
 
         stand.Replies[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(200, AttachmentAnswer(Jpeg()));
         stand.HoldOn = PhoneAttachment.Endpoint;
@@ -10819,6 +10915,8 @@ public sealed class PhoneGateTests
 
         var cookie = await Pair(stand);
 
+        SeedAttachment(stand);
+
         stand.Replies[PhoneAttachment.Endpoint] = AttachmentRefused("session/attachment-invalid");
 
         for (var attempt = 0; attempt < PhoneGate.AttachmentBlockAfter; attempt++)
@@ -10847,6 +10945,8 @@ public sealed class PhoneGateTests
         var first = await Pair(stand);
         var second = await Pair(stand);
 
+        SeedAttachment(stand);
+
         stand.Replies[PhoneAttachment.Endpoint] = AttachmentRefused("session/attachment-invalid");
 
         for (var attempt = 0; attempt < PhoneGate.AttachmentBlockAfter; attempt++)
@@ -10873,6 +10973,8 @@ public sealed class PhoneGateTests
 
         var cookie = await Pair(stand);
 
+        SeedAttachment(stand);
+
         stand.Replies[PhoneAttachment.Endpoint] = AttachmentRefused("session/attachment-invalid");
 
         for (var attempt = 0; attempt < PhoneGate.AttachmentBlockAfter; attempt++)
@@ -10884,6 +10986,8 @@ public sealed class PhoneGateTests
         Assert.True(stand.Gate.ForgetAllDevices());
 
         var fresh = await Pair(stand);
+
+        SeedAttachment(stand);
 
         stand.Replies[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(200, AttachmentAnswer(Jpeg()));
 
@@ -10903,6 +11007,8 @@ public sealed class PhoneGateTests
 
         var cookie = await Pair(stand);
 
+        SeedAttachment(stand);
+
         stand.Replies[PhoneAttachment.Endpoint] = AttachmentRefused("session/attachment-invalid");
 
         Assert.Equal(404, (await SendPicture(stand.Http, AttachmentPath(), cookie)).Status);
@@ -10918,6 +11024,136 @@ public sealed class PhoneGateTests
             Assert.DoesNotContain("attachment", line, StringComparison.Ordinal);
         }
     }
+
+    /// <summary>
+    /// ПОЛНАЯ ССЫЛКА КАДРА ПРИХОДИТ ИЗ ЗАПИСЕЙ СЕССИИ (DEF-354): живой поток принёс слово человека
+    /// с полем attachment, дверь собрала из него доводы вызова session/attachment по схеме 0.3.0-rc.4.
+    /// Мутация H9 «вернуть старый {attachmentId}» — этот тест красный: подставной движок отвергает
+    /// форму, дверь отвечает 502 вместо 200.
+    /// </summary>
+    [Fact]
+    public async Task Вложение_движок_получает_полный_ref_из_записей_сессии()
+    {
+        var follow = new FakeFollow();
+
+        using var stand = NewStand(follow: follow.Doors);
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+        var frame = Jpeg();
+
+        stand.Replies[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(
+            200, AttachmentAnswer(frame, "image/jpeg", width: 900, height: 600));
+
+        using var sse = new SseClient(stand, "/api/phone/live?session=session-1", cookie);
+
+        Assert.Contains("200", await sse.WaitFor("HTTP/1.1 200"));
+
+        for (var attempt = 0; attempt < 100 && follow.Opens == 0; attempt++)
+            await Task.Delay(10, TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, follow.Opens);
+
+        follow.Emit("{\"type\":\"item\",\"streamId\":\"phone-live-1\",\"value\":{\"type\":\"snapshot\","
+            + "\"header\":{\"version\":4,\"id\":\"session-1\",\"createdAt\":1761770000000},\"cursor\":5,\"hasMore\":false,"
+            + "\"records\":[{\"type\":\"event\",\"event\":{\"type\":\"user/message\",\"seq\":4,\"time\":1761770001000,"
+            + "\"data\":{\"source\":{\"kind\":\"user\"},\"content\":[{\"type\":\"image\",\"attachment\":{\"attachmentId\":"
+            + Js(AttachmentId) + ",\"mediaType\":\"image/jpeg\",\"width\":900,\"height\":600,\"bytes\":" + frame.Length
+            + "}}]}}}],\"projections\":{\"asOfSeq\":5,\"values\":{}}}}");
+
+        Assert.Contains("event: snapshot", await sse.WaitFor("event: snapshot"));
+
+        var reply = await SendPicture(stand.Http, AttachmentPath(), cookie);
+
+        Assert.Equal(200, reply.Status);
+
+        var call = stand.CallsNow().Single(item => item.Endpoint == PhoneAttachment.Endpoint);
+
+        Assert.Contains("\"sessionId\":\"session-1\",\"attachment\":{", call.Args, StringComparison.Ordinal);
+        Assert.Contains("\"attachmentId\":\"" + AttachmentId + "\"", call.Args, StringComparison.Ordinal);
+        Assert.Contains("\"mediaType\":\"image/jpeg\"", call.Args, StringComparison.Ordinal);
+        Assert.Contains("\"bytes\":" + frame.Length, call.Args, StringComparison.Ordinal);
+        Assert.Contains("\"width\":900", call.Args, StringComparison.Ordinal);
+        Assert.Contains("\"height\":600", call.Args, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"sessionId\":\"session-1\",\"attachmentId\"", call.Args, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// ПОДСТАВНОЙ ДВИЖОК ОТВЕРГАЕТ СТАРУЮ ФОРМУ ДОВОДОВ (DEF-354): проверка фиксирует обе стороны —
+    /// что новая форма годится по схеме 0.3.0-rc.4 и что форма 0.2.1 «{sessionId, attachmentId}» нет.
+    /// </summary>
+    [Fact]
+    public void Вложение_старая_форма_доводов_отвергается_подставным_движком()
+    {
+        var full = PhoneAttachment.Arguments(
+            "session-1", new PhoneAttachmentRef(AttachmentId, "image/jpeg", 14529, 900, 600));
+
+        Assert.True(AttachmentArgsValid(full));
+        Assert.Contains("\"attachment\":{\"attachmentId\":\"" + AttachmentId + "\"", full, StringComparison.Ordinal);
+
+        var old = "{\"request\":{\"sessionId\":\"session-1\",\"attachmentId\":\"" + AttachmentId + "\"}}";
+
+        Assert.False(AttachmentArgsValid(old));
+    }
+
+    /// <summary>
+    /// ID ЧУЖОЙ СЕССИИ НЕ ЧИТАЕТСЯ (DEF-354, проверка «id этой сессии» вернулась в калитку): движок
+    /// 0.3.0-rc.4 её снял, поэтому калитка берёт ссылку только из записей ЭТОЙ сессии и чужой id
+    /// отвергает ДО вызова session/attachment — тот же 404 и то же слово, что и на «нет».
+    /// </summary>
+    [Fact]
+    public async Task Вложение_id_чужой_сессии_отказ_и_движок_не_зовётся()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+        var frame = Jpeg();
+
+        SeedAttachment(stand, sessionId: "session-1");
+        stand.Replies[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(200, AttachmentAnswer(frame));
+
+        var reply = await SendPicture(stand.Http, AttachmentPath(sessionId: "session-2"), cookie);
+
+        Assert.Equal(404, reply.Status);
+        Assert.Contains(
+            Loc.TIn("ru", nameof(PanelStrings.PhoneTaskAttachmentGone)),
+            Encoding.UTF8.GetString(reply.Body),
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(stand.CallsNow(), item => item.Endpoint == PhoneAttachment.Endpoint);
+        Assert.Contains(stand.CallsNow(), item => item.Endpoint == PhoneDecisions.SessionPageEndpoint);
+    }
+
+    /// <summary>
+    /// ОТКАЗ ФОРМЫ ДОВОДОВ ДВИЖКА — 502 «НЕ ОТКРЫЛОСЬ», А НЕ 404: код <c>gateway/input-invalid</c>
+    /// не про «кадр пропал», и в журнале это категория shape, а не missing (DEF-354).
+    /// </summary>
+    [Fact]
+    public async Task Вложение_отказ_формы_доводов_движка_это_502_словом_повтора()
+    {
+        using var stand = NewStand();
+        Assert.True(Started(stand));
+
+        var cookie = await Pair(stand);
+
+        SeedAttachment(stand);
+        stand.Replies[PhoneAttachment.Endpoint] = new PhoneEngineAnswer(
+            200, "{\"type\":\"server-response\",\"rpcId\":\"r1\",\"result\":{\"ok\":false,"
+                + "\"error\":{\"code\":\"gateway/input-invalid\"}}}");
+
+        var reply = await SendPicture(stand.Http, AttachmentPath(), cookie);
+
+        Assert.Equal(502, reply.Status);
+        Assert.Contains(
+            Loc.TIn("ru", nameof(PanelStrings.PhoneTaskAttachmentUnreadable)),
+            Encoding.UTF8.GetString(reply.Body),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            stand.Log,
+            line => line.Contains("вложение", StringComparison.Ordinal)
+                && line.Contains("исход shape", StringComparison.Ordinal));
+    }
+
     // ---- t18: защёлка действий, одиночное фото 4 МиБ, журнал, лишние поля, сессия ушла -----------
 
     /// <summary>

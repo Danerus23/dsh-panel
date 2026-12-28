@@ -34,7 +34,7 @@
 # Version and hash are rewritten by tools\winget-manifest.ps1.
 
 PackageIdentifier: Danerus23.DSHPanel
-PackageVersion: 2.6.1
+PackageVersion: 2.6.2
 InstallerType: inno
 Scope: user
 UpgradeBehavior: install
@@ -66,10 +66,10 @@ AppsAndFeaturesEntries:
 # release (docs\RELEASE-V2.md §3 п. 10б), before the announcement.
 # ⚠️ PLACEHOLDER until the release: the date is the PLANNED release day; InstallerSha256 is all zeros.
 # tools\winget-manifest.ps1 fills both from the release assets after the release (docs\RELEASE-V2.md §3 п. 10б).
-ReleaseDate: 2026-12-27
+ReleaseDate: 2026-12-29
 Installers:
 - Architecture: x64
-  InstallerUrl: https://github.com/Danerus23/dsh-panel/releases/download/v2.6.1/dsh-panel-setup.exe
-  InstallerSha256: FBEAF7AE9066FA3078D2B6A58B2BB9B2EB86438F91373AEB7BAD8B253C68728A
+  InstallerUrl: https://github.com/Danerus23/dsh-panel/releases/download/v2.6.2/dsh-panel-setup.exe
+  InstallerSha256: 926A846104F5E5A1DAB7814464B9F0E5B9791A9FE801698C0172E37ECDCE1A8E
 ManifestType: installer
 ManifestVersion: 1.12.0

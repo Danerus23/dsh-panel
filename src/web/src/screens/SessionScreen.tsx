@@ -101,6 +101,60 @@ function farFromTop(): boolean {
   return window.scrollY > TO_TOP_SCREENS * window.innerHeight;
 }
 
+// ── DEF-353: «следуем за низом» против воли человека ─────────────────────────────────────────
+//
+// Живая находка владельца 27.12 ~23:39: после паузы ленту тянуло в самый низ, вверх не пролистать,
+// «потом отпускало». При догоне/переподключении кадры роста идут пачкой, каждый пин открывал окно
+// тишины `ownScrollUntil` и взводил `stick`, а событие прокрутки в этом окне ИГНОРИРОВАЛОСЬ — жест
+// человека не снимал `stick`, и следующий кадр роста снова тянул вниз. Здесь — чистые решения,
+// которые зовёт экран; их же гоняет named-тест без браузера (`SessionScreen.scroll.test.tsx`).
+
+/** Окно тишины ПОСЛЕ СВОЕЙ прокрутки (мс). Глушит только собственную прокрутку, не жест человека. */
+export const OWN_SCROLL_QUIET_MS = 150;
+
+export type ScrollSteer = {
+  /** Следуем за живым концом (DEF-286). */
+  stick: boolean;
+  /** Человек явно ушёл вверх жестом — пин не взводит `stick` против его воли. */
+  userUp: boolean;
+};
+
+/** Жест человека: вверх — немедленно снимает `stick` и запоминает намерение; вниз — без перемен. */
+export function scrollSteerAfterGesture(state: ScrollSteer, up: boolean): ScrollSteer {
+  return up ? { stick: false, userUp: true } : state;
+}
+
+/** Пин разрешён, пока человек не ушёл вверх жестом. */
+export function scrollSteerCanPin(state: ScrollSteer): boolean {
+  return !state.userUp;
+}
+
+/**
+ * Решение «держать ли низ» по росту ленты: при росте записей/черновика — только если следуем;
+ * рост блока над лентой — только у самого низа (как было, DEF-297). Намерение «вверх» блокирует.
+ */
+export function scrollSteerGrowthPins(
+  state: ScrollSteer,
+  input: { grew: boolean; atVeryBottom: boolean },
+): boolean {
+  if (!scrollSteerCanPin(state)) return false;
+  return input.grew ? state.stick : input.atVeryBottom;
+}
+
+/**
+ * Событие прокрутки → новое состояние (`null` — событие в окне тишины СВОЕЙ прокрутки, не меняем).
+ * Окно тишины не глушит человека: при `userUp` событие обрабатывается, а допуск `nearBottom`
+ * (slack) не возвращает `stick`, пока человек не вернулся к самому низу.
+ */
+export function scrollSteerAfterScroll(
+  state: ScrollSteer,
+  input: { ownQuiet: boolean; nearBottom: boolean; atRealBottom: boolean },
+): ScrollSteer | null {
+  if (input.ownQuiet && !state.userUp) return null;
+  if (state.userUp && !input.atRealBottom) return { stick: false, userUp: true };
+  return { stick: input.nearBottom, userUp: false };
+}
+
 /** Ход рисуется компонентом `TurnBlock` (DEF-276): здесь только карта строк и счёт «новых».
 /** Окно подтверждения копирования: значок на 1,5 с меняется на галочку и возвращается (DEF-202,
  *  слово владельца 18.11.2026: «1,5–2 с»). Окно считается от ПОСЛЕДНЕГО нажатия. */
@@ -671,6 +725,8 @@ export function SessionScreen({
   // Своя прокрутка к живому концу не должна пересчитывать «человек внизу»: иначе рост страницы
   // в тот же кадр даёт «мы не внизу» и лента застревает под полосой (плавало в прогонах).
   const ownScrollUntil = useRef(0);
+  /** DEF-353: человек ушёл вверх жестом — пин не взводит `stick` и не тянет вниз, пока он не вернётся. */
+  const userUp = useRef(false);
   /**
    * Старшие страницы в полёте: пин НЕ тянет страницу вниз, пока идёт вставка (R4, V4c §6).
    *
@@ -684,7 +740,9 @@ export function SessionScreen({
   const olderInFlight = useRef(false);
   const pinToBottom = () => {
     if (olderInFlight.current) return;
-    ownScrollUntil.current = performance.now() + 150;
+    // DEF-353: пин не взводит `stick` против явного намерения человека (жест вверх).
+    if (!scrollSteerCanPin({ stick: stick.current, userUp: userUp.current })) return;
+    ownScrollUntil.current = performance.now() + OWN_SCROLL_QUIET_MS;
     window.scrollTo(0, document.documentElement.scrollHeight);
     // DEF-286: кадр «мы внизу» — ФАКТ, а не догадка: ранняя прокрутка (фокус шапки, восстановление
     // позиции) могла выключить stick до данных; после собственной прокрутки к низу он снова включён.
@@ -716,6 +774,7 @@ export function SessionScreen({
    * когда орган исчезает вместе с нажатой кнопкой (`60` §7).
    */
   const jumpToLast = () => {
+    userUp.current = false;
     stick.current = true;
     atEdge(false);
     pinToBottom();
@@ -728,6 +787,9 @@ export function SessionScreen({
    * ленты, §4). Фокус — в `h1`: нажатая кнопка исчезает, человек не остаётся без фокуса (`60` §7).
    */
   const jumpToTop = () => {
+    // DEF-353: человек сам ушёл в начало — пин не должен вернуть его к низу против воли.
+    stick.current = false;
+    userUp.current = true;
     window.scrollTo(0, 0);
     setScrolled(false);
     heading.current?.focus({ preventScroll: true });
@@ -796,6 +858,11 @@ export function SessionScreen({
   function atVeryBottom(): boolean {
     const doc = document.documentElement;
     return doc.scrollHeight - window.scrollY - window.innerHeight <= 24;
+  }
+  /** DEF-353: «самый низ» без допуска — им меряется возврат после явного жеста вверх. */
+  function atRealBottom(): boolean {
+    const doc = document.documentElement;
+    return doc.scrollHeight - window.scrollY - window.innerHeight <= 2;
   }
   // РАНЬШЕ — вариант B (R4, слово владельца 11.11.2026): кнопки нет, старые сообщения догружаются
   // САМИ, когда человек долистал до верха. Пока запрос идёт — второй не уходит; после отказа ждём
@@ -937,6 +1004,7 @@ export function SessionScreen({
     setSteered(loadSteered(sessionId));
     // DEF-286: вход в сессию — первый батч записей поставит ленту к последней записи (`initialPin`).
     // Фокус шапки — БЕЗ прокрутки: ранний сдвиг страницы гасил `stick` до прихода снимка.
+    userUp.current = false;
     stick.current = true;
     initialPin.current = true;
     tailSeq.current = 0;
@@ -951,16 +1019,84 @@ export function SessionScreen({
       // Верхняя кнопка пары живёт по своему порогу (scrollY > 0); считаем ДО раннего выхода, чтобы
       // своя прокрутка (пин к живому концу) тоже её показывала/убирала.
       setScrolled(farFromTop());
-      // Окно тишины после прыжка к очереди: своя прокрутка не смеет снова взвести `stick`,
-      // иначе RO-пин вернёт страницу в низ (находка L1 F1).
-      if (sheetUp.current || performance.now() < ownScrollUntil.current) return;
+      if (sheetUp.current) return;
       if (performance.now() < quietUntil.current) return;
-      const atBottom = nearBottom();
-      stick.current = atBottom;
-      atEdge(!atBottom);
+      // DEF-353: окно тишины глушит ТОЛЬКО собственную прокрутку — жест человека (`userUp`)
+      // его перебивает; допуск nearBottom не возвращает `stick`, пока человек не у самого низа.
+      const now = performance.now();
+      const next = scrollSteerAfterScroll(
+        { stick: stick.current, userUp: userUp.current },
+        {
+          ownQuiet: now < ownScrollUntil.current,
+          nearBottom: nearBottom(),
+          atRealBottom: atRealBottom(),
+        },
+      );
+      if (next === null) return;
+      stick.current = next.stick;
+      userUp.current = next.userUp;
+      atEdge(!next.stick);
     };
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  // DEF-353: намерение человека видно РАНЬШЕ события прокрутки — по самому жесту. Жест вверх
+  // немедленно снимает `stick` независимо от окна тишины собственной прокрутки; следующий пин
+  // не взводит его обратно.
+  useEffect(() => {
+    const touch = { y: 0, active: false };
+    const gestureUp = () => {
+      if (sheetUp.current) return;
+      // Короткая лента не прокручивается: колесо/клавиша «вверх» не делает её «уехавшей».
+      if (document.documentElement.scrollHeight <= window.innerHeight + 1) return;
+      const next = scrollSteerAfterGesture({ stick: stick.current, userUp: userUp.current }, true);
+      stick.current = next.stick;
+      userUp.current = next.userUp;
+      atEdge(true);
+    };
+    const onTouchStart = (event: TouchEvent) => {
+      if (sheetUp.current || event.touches.length !== 1) return;
+      touch.y = event.touches[0]?.clientY ?? 0;
+      touch.active = true;
+    };
+    const onTouchMove = (event: TouchEvent) => {
+      if (!touch.active || sheetUp.current) return;
+      const y = event.touches[0]?.clientY ?? touch.y;
+      // Палец едет ВНИЗ — содержимое под ним едет вверх: человек читает выше.
+      if (y > touch.y + 2) gestureUp();
+      touch.y = y;
+    };
+    const onTouchEnd = () => {
+      touch.active = false;
+    };
+    const onWheel = (event: WheelEvent) => {
+      if (event.deltaY < 0) gestureUp();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (sheetUp.current || event.altKey || event.ctrlKey || event.metaKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target !== null) {
+        const tag = target.tagName;
+        if (target.isContentEditable || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT")
+          return;
+      }
+      if (event.key === "ArrowUp" || event.key === "PageUp" || event.key === "Home") gestureUp();
+    };
+    window.addEventListener("touchstart", onTouchStart, { passive: true });
+    window.addEventListener("touchmove", onTouchMove, { passive: true });
+    window.addEventListener("touchend", onTouchEnd, { passive: true });
+    window.addEventListener("touchcancel", onTouchEnd, { passive: true });
+    window.addEventListener("wheel", onWheel, { passive: true });
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("touchstart", onTouchStart);
+      window.removeEventListener("touchmove", onTouchMove);
+      window.removeEventListener("touchend", onTouchEnd);
+      window.removeEventListener("touchcancel", onTouchEnd);
+      window.removeEventListener("wheel", onWheel);
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, []);
 
   // «Новое» — запись НОВЕЕ того, что было у человека в миг отъезда от живого конца (P2 §3.4).
@@ -1020,6 +1156,7 @@ export function SessionScreen({
     // оказалась страница до данных. Снимок и поток — один батч для человека; кадр — после вёрстки.
     if (initialPin.current && (live.records.length > 0 || live.draft !== null)) {
       initialPin.current = false;
+      userUp.current = false;
       stick.current = true;
       pinToBottom();
 
@@ -1034,7 +1171,14 @@ export function SessionScreen({
     // и терял низ, когда текст приходил крупными кусками (>допуска 24 px).
     const grew = grewRecords || grewDraft;
 
-    if (grew ? !stick.current : !atVeryBottom()) return;
+    // DEF-353: намерение «вверх» блокирует пин — рост пачки догона не возвращает ленту вниз.
+    if (
+      !scrollSteerGrowthPins(
+        { stick: stick.current, userUp: userUp.current },
+        { grew, atVeryBottom: atVeryBottom() },
+      )
+    )
+      return;
     // В кадре, а не в том же проходе: очередь и лента успевают встать, и цель прокрутки — НОВАЯ высота.
     const frame = window.requestAnimationFrame(pinToBottom);
     return () => window.cancelAnimationFrame(frame);

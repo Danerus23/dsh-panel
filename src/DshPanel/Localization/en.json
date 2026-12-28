@@ -1388,6 +1388,8 @@
   "PhoneWebTurnCallsRunning": "running",
   "PhoneWebTurnCallsFailed": "failed",
   "PhoneWebReasoning": "Reasoning",
+  "PhoneWebTurnContinuation": "Continued run",
+  "PhoneWebTurnPartial": "Start not loaded",
   "PhoneWebAttachmentNote": "An attachment — look on the computer",
   "PhoneWebQuestionElsewhere": "Another agent is waiting for an answer",
   "PhoneWebOpen": "Open",

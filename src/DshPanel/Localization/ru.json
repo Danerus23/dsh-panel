@@ -1388,6 +1388,8 @@
   "PhoneWebTurnCallsRunning": "выполняет",
   "PhoneWebTurnCallsFailed": "не вышло",
   "PhoneWebReasoning": "Размышления",
+  "PhoneWebTurnContinuation": "Ход-продолжение",
+  "PhoneWebTurnPartial": "Начало не загружено",
   "PhoneWebAttachmentNote": "Вложение — посмотрите на компьютере",
   "PhoneWebQuestionElsewhere": "Другой агент ждёт ответа",
   "PhoneWebOpen": "Открыть",

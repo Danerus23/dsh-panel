@@ -1388,6 +1388,8 @@
   "PhoneWebTurnCallsRunning": "执行中",
   "PhoneWebTurnCallsFailed": "失败",
   "PhoneWebReasoning": "思考",
+  "PhoneWebTurnContinuation": "续接的轮次",
+  "PhoneWebTurnPartial": "开头未加载",
   "PhoneWebAttachmentNote": "附件——请在电脑上查看",
   "PhoneWebQuestionElsewhere": "另一个智能体正在等待回答",
   "PhoneWebOpen": "打开",

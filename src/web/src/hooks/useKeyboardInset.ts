@@ -85,9 +85,16 @@ export function useKeyboardInset(
      * DEF-324: верх ВИДИМОЙ области. Клавиатура панорамирует visualViewport внутрь layout-вьюпорта
      * (`offsetTop`), и липкая шапка с `top: 0` остаётся у layout-верха — выше видимого. Шапка читает
      * `--dp-vv-top` (см. `.dp-head-session` в app.css); значение — offsetTop, целое, не меньше нуля.
+     *
+     * DEF-358 (находка владельца 28.12): при отмотке к самому верху rubber-band на миг сдвигает
+     * видимую область (`offsetTop` > 0), клавиатуры нет — шапка уезжала вниз, над ней чёрный зазор.
+     * Поэтому offsetTop — ТОЛЬКО подлинная панорама: настоящая клавиатура (та же мера и порог
+     * 200 px, что у врезки t14, — `bottomInset()`) либо щипок (`scale` > 1), где сдвиг видимой
+     * области — намеренная панорама. Без них — 0px: шапка у верха страницы.
      */
     const applyTop = () => {
-      const top = Math.max(0, Math.round(viewport.offsetTop ?? 0));
+      const panned = bottomInset() > 0 || viewport.scale > 1;
+      const top = panned ? Math.max(0, Math.round(viewport.offsetTop ?? 0)) : 0;
       const value = `${top}px`;
       if (root.style.getPropertyValue("--dp-vv-top") !== value) {
         root.style.setProperty("--dp-vv-top", value);

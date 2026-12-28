@@ -1257,8 +1257,16 @@ public class SettingsEngineBlockTests
             Assert.Equal(PanelStrings.SrvEngineRepairButton, button.Content);
 
             Click(button);
-            SettleUntil(() => section.Repairs == 1, "щелчок не позвал ремонт той же версии");
+            // DEF-346: ЖДЁМ НАБЛЮДАЕМЫЙ ФАКТ ИНТЕРФЕЙСА — ремонт позван И его исход уже показан
+            // строкой состояния. Нажатие уходит в async void: под нагрузкой продолжение после await
+            // встаёт в очередь диспетчера ПОЗЖЕ, и ожидание одного счётчика section.Repairs читало
+            // текст ДО обновления окна (семейство DEF-338/340). Утверждения те же и не ослаблены:
+            // ремонт ровно один, строка состояния — его ответ.
+            SettleUntil(
+                () => section.Repairs == 1 && Text(window, "EngineStatusText") == section.RepairAnswer,
+                "щелчок не позвал ремонт той же версии или его исход не показан");
 
+            Assert.Equal(1, section.Repairs);
             Assert.Equal(section.RepairAnswer, Text(window, "EngineStatusText"));
         }
         finally

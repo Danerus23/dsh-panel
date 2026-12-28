@@ -2,6 +2,20 @@
 
 The history of **DSH Panel 2.0**. The history starts with the first release — **2.0.0**.
 
+## 2.6.2 - 2026-12-29
+
+**A small release after 2.6.1: the phone remote shows a run and photos in full again, the feed no longer pulls down, and the header no longer slips when you scroll back to the very top.** The version in "About" is **2.6.2**.
+
+### What is new for you
+
+* **A run after reconnecting.** Open a session in the middle of a long run, or lose the connection and get it back, and the feed gathers the run into one block: "Run N" with "Reasoning" and call groups inside. The snapshot is cut at run boundaries, so a window that starts in the middle honestly says "Continued run" and "Start not loaded" instead of passing a part for the whole.
+* **Photos are visible again.** A gallery snapshot opens at once and after returning to the session; the full frame and editing a photo item work. The panel sends the DSH 0.3.0 engine the full attachment reference and checks itself that the attachment belongs to this session; a foreign id is refused.
+* **The feed does not pull down.** After a pause, a catch-up or a reconnect, an upward gesture releases the feed: it follows the bottom only when you are really at the bottom.
+* **Refusals in the phone's language.** Refusals of the phone remote come in the language chosen on the phone, not in the panel's language.
+* **The copy result's time.** The time in the copy result matches the time in the copy list: both come from the copy record, not from the file's time.
+* **The update watcher and the checks.** The update watcher's clock and the repair waiting are injected in tests — the checks no longer depend on the machine's clock or random delays.
+* **The header at the very top.** The sticky session header no longer slips down or leaves a gap above it: the offset comes from visualViewport only with a real keyboard or a pinch, not with a top overscroll.
+
 ## 2.6.1 - 2026-12-27
 
 **A small release after 2.6.0: the balance is easier to read and several long-standing rough edges are gone.** The version in "About" is **2.6.1**.

@@ -480,13 +480,17 @@ public sealed class UpdateController : IUpdateControl, IDisposable
             Changed?.Invoke();
         }
 
+        // DEF-346 (образец DEF-197/t10): ЧАСЫ СТОРОЖА — ТЕ ЖЕ, ЧТО У КОНТРОЛЛЕРА (`_clock`), а не
+        // системные. Срок и «идёт долго» считаются по времени, которое проверка может двигать сама,
+        // — реальные 120 мс таймеры перестают решать, «истёк ли срок» (таймер лишь доставляет осмотр).
         var watch = OperationWatch.Start(
             op: "upd.check",
             clause: "проверка обновлений",
             limit: _operationLimit,
             log: _log,
             onTimeout: () => _dispatch(Release),
-            slowAfter: _slowAfter);
+            slowAfter: _slowAfter,
+            clock: _clock);
 
         Task.Run(() => client.Latest(language, now))
             .ContinueWith(task =>

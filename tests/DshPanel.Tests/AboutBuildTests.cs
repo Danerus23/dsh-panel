@@ -15,7 +15,7 @@ namespace DshPanel.Tests;
 
 /// <summary>
 /// BUILD-ID ВОЛНЫ (DEF-331; решение владельца 26.12.2026): build-id = короткий коммит + имя волны
-/// (<c>&lt;sha7&gt;-debt-balance</c>), версия bump-ится только на выпуске. Собирает его MSBuild
+/// (<c>&lt;sha7&gt;-phone-hygiene</c>), версия bump-ится только на выпуске. Собирает его MSBuild
 /// (<c>Directory.Build.props</c>), читают — телефонный «О приложении» (<c>PhoneWeb.Boot</c> → ключ
 /// <c>PhoneWebAboutBuild</c>) и раздел «О программе» настроек; здесь проверяется ГОТОВАЯ сборка,
 /// а не переменные MSBuild, поэтому «обнулить build-id» ловится сборкой и тестом.
@@ -63,7 +63,7 @@ public class AboutBuildTests
     }
 
     /// <summary>
-    /// СБОРКА ОТЛИЧИМА: build-id непуст, содержит короткий коммит и имя волны, а версия — 2.6.1.
+    /// СБОРКА ОТЛИЧИМА: build-id непуст, содержит короткий коммит и имя волны, а версия — 2.6.2.
     /// Мутация «обнулить build-id» (Directory.Build.props) роняет первое утверждение; мутация
     /// «убрать волну» — второе; «поднять версию» — последнее.
     /// </summary>
@@ -75,17 +75,17 @@ public class AboutBuildTests
 
         Assert.False(string.IsNullOrWhiteSpace(build), "build-id обязан быть непустым");
         Assert.Contains(commit, build, StringComparison.Ordinal);
-        Assert.Contains("debt-balance", build, StringComparison.Ordinal);
-        Assert.Equal(commit + "-debt-balance", build);
+        Assert.Contains("phone-hygiene", build, StringComparison.Ordinal);
+        Assert.Equal(commit + "-phone-hygiene", build);
 
         // ВЕРСИЯ НЕ ДВИГАЕТСЯ ВОЛНОЙ: только выпуск её bump-ит.
-        Assert.Equal("2.6.1", AboutInfo.PanelVersion);
+        Assert.Equal("2.6.2", AboutInfo.PanelVersion);
         var assembly = typeof(AboutInfo).Assembly;
         var informational = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
             ?? string.Empty;
 
-        Assert.Equal("2.6.1", informational.Split('+')[0]);
-        Assert.Equal(new Version(2, 6, 1, 0), assembly.GetName().Version);
+        Assert.Equal("2.6.2", informational.Split('+')[0]);
+        Assert.Equal(new Version(2, 6, 2, 0), assembly.GetName().Version);
     }
 
     /// <summary>
@@ -110,7 +110,7 @@ public class AboutBuildTests
 
             using var boot = JsonDocument.Parse(PhoneWeb.Boot(pair.Key, false, string.Empty));
 
-            Assert.Equal("2.6.1", boot.RootElement.GetProperty("version").GetString());
+            Assert.Equal("2.6.2", boot.RootElement.GetProperty("version").GetString());
             Assert.Equal(build, boot.RootElement.GetProperty("build").GetString());
         }
     }

@@ -8,7 +8,9 @@
 // Мутации, которые обязаны уронить эти проверки:
 //   * убрать рост запаса из цели возврата (`anchorWithGrowth` → `anchor`) — падает «рост композера…»;
 //   * убрать `--dp-vv-top` из хука или `top: var(--dp-vv-top…)` из `.dp-head-session` — падает
-//     «шапка в visualViewport при открытой клавиатуре».
+//     «шапка в visualViewport при открытой клавиатуре»;
+//   * DEF-358, мутация H10: вернуть безусловный offsetTop на scroll (снять ворота «клавиатура
+//     или щипок») — падает «DEF-358: top-overscroll …».
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -198,6 +200,11 @@ describe("DEF-324: шапка в visualViewport при открытой клав
     );
 
     // Переменная приходит из хука (проверено выше): 0 без панорамы, offsetTop при панораме.
+    // DEF-358: панорама без клавиатуры — это overscroll-bounce; клавиатура поднята, как в DEF-324.
+    act(() => {
+      fake.height = window.innerHeight - 300;
+      fake.dispatchEvent(new Event("resize"));
+    });
     act(() => {
       fake.offsetTop = 297;
       fake.dispatchEvent(new Event("scroll"));
@@ -207,6 +214,11 @@ describe("DEF-324: шапка в visualViewport при открытой клав
 
   it("при снятии хука переменная снимается (не течёт в следующий экран)", () => {
     render(createElement(FormHarness));
+    // DEF-358: offsetTop — подлинная панорама только при клавиатуре (или щипке).
+    act(() => {
+      fake.height = window.innerHeight - 300;
+      fake.dispatchEvent(new Event("resize"));
+    });
     act(() => {
       fake.offsetTop = 297;
       fake.dispatchEvent(new Event("scroll"));
@@ -217,5 +229,79 @@ describe("DEF-324: шапка в visualViewport при открытой клав
     expect(document.documentElement.style.getPropertyValue("--dp-keyboard-inset")).toBe("");
     // root unmounted — afterEach вызовет unmount повторно; создаём пустой, чтобы не падал.
     root = createRoot(document.createElement("div"));
+  });
+});
+
+describe("DEF-358: top-overscroll (rubber-band) не уводит шапку вниз", () => {
+  it("отмотка к верху без клавиатуры → --dp-vv-top 0; клавиатура → offsetTop применён (DEF-324)", () => {
+    render(createElement(FormHarness));
+
+    // Владелец 28.12: отмотка к самому верху. Rubber-band на миг сдвигает видимую область
+    // (offsetTop > 0), клавиатуры нет. Шапка обязана остаться у верха (--dp-vv-top = 0).
+    act(() => {
+      fake.offsetTop = 40;
+      fake.dispatchEvent(new Event("scroll"));
+    });
+    expect(
+      document.documentElement.style.getPropertyValue("--dp-vv-top"),
+      "bounce 40 при закрытой клавиатуре",
+    ).toBe("0px");
+
+    act(() => {
+      fake.offsetTop = 120;
+      fake.dispatchEvent(new Event("scroll"));
+    });
+    expect(
+      document.documentElement.style.getPropertyValue("--dp-vv-top"),
+      "bounce 120 при закрытой клавиатуре",
+    ).toBe("0px");
+
+    // Клавиатура поднята — это уже подлинная панорама (DEF-324): offsetTop применён.
+    act(() => {
+      fake.height = window.innerHeight - 300;
+      fake.dispatchEvent(new Event("resize"));
+    });
+    act(() => {
+      fake.offsetTop = 297;
+      fake.dispatchEvent(new Event("scroll"));
+    });
+    expect(
+      document.documentElement.style.getPropertyValue("--dp-vv-top"),
+      "клавиатура панорамирует → шапка у верха видимой области",
+    ).toBe("297px");
+  });
+
+  it("клавиатура опущена — остаточный offsetTop (bounce) сбрасывает --dp-vv-top на 0", () => {
+    render(createElement(FormHarness));
+    act(() => {
+      fake.height = window.innerHeight - 300;
+      fake.dispatchEvent(new Event("resize"));
+      fake.offsetTop = 297;
+      fake.dispatchEvent(new Event("scroll"));
+    });
+    expect(document.documentElement.style.getPropertyValue("--dp-vv-top")).toBe("297px");
+
+    // Клавиатура ушла: visualViewport.resize; offsetTop в этот миг ещё ненулевой (bounce).
+    act(() => {
+      fake.height = window.innerHeight;
+      fake.dispatchEvent(new Event("resize"));
+    });
+    expect(
+      document.documentElement.style.getPropertyValue("--dp-vv-top"),
+      "после опускания клавиатуры шапка снова у верха",
+    ).toBe("0px");
+  });
+
+  it("щипок (scale > 1): сдвиг видимой области — подлинная панорама, offsetTop применён", () => {
+    render(createElement(FormHarness));
+    act(() => {
+      fake.scale = 2;
+      fake.offsetTop = 60;
+      fake.dispatchEvent(new Event("scroll"));
+    });
+    expect(
+      document.documentElement.style.getPropertyValue("--dp-vv-top"),
+      "при щипке шапка у верха ВИДИМОЙ области",
+    ).toBe("60px");
   });
 });

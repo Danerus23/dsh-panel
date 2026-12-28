@@ -577,11 +577,27 @@ public class LogTechnicalTests
     /// <summary>
     /// СТОРОЖ ПРОВЕРКИ ОБНОВЛЕНИЙ СНИМАЕТ ЗАНЯТОСТЬ ПО СРОКУ (DEF-246, аудит §7.5: 30 с / 10 с):
     /// подставной клиент стоит дольше срока — Busy=false, в журнале wd.timeout op=upd.check state=reset.
+    ///
+    /// **DEF-346: ЧАСЫ СТОРОЖА — ИНЪЕКЦИОННЫЕ (образец DEF-197/t10).** `UpdateController` передаёт
+    /// свой `_clock` в `OperationWatch.Start`, поэтому срок считает ПОДСТАВНОЕ время, а проверка
+    /// двигает его сама: `start` → +600 мс (дольше slowAfter 500 мс, короче срока 30 с) → +31 с
+    /// (дольше срока). Срок взят БОЛЬШИМ (30 с, как штатный), чтобы РЕАЛЬНЫЕ часы его за время
+    /// проверки не достигли: тогда снятие `clock: _clock` (мутация H5) гарантированно красное
+    /// (ждём Busy=false 10 с — системное время до 30 с не доходит), а подставные +31 с — зелёные.
+    /// Таймер сторожа лишь доставляет осмотр; реальные 120 мс таймеры больше не решают, «истёк ли
+    /// срок». Под нагрузкой ждём НАБЛЮДАЕМЫЕ факты (строку wd.slow, затем Busy=false и строку
+    /// wd.timeout) с запасом 10 с; утверждения прежние и не ослаблены: тот же единственный
+    /// wd.timeout с op=upd.check/state=reset, wd.slow до срока и занятость.
+    ///
+    /// Мутация H5 «вернуть реальные таймеры» (убрать `clock: _clock` из `UpdateController`) — красная:
+    /// сторож считал бы системное время, подставные +31 с его не касаются, срока нет.
     /// </summary>
     [Fact]
     public void Сторож_проверки_обновлений_снимает_занятость_по_сроку()
     {
         var logged = new List<string>();
+        var start = At;
+        var now = start;
         using var client = new BlockingUpdateClient();
         using var controller = new UpdateController(
             client,
@@ -589,19 +605,40 @@ public class LogTechnicalTests
             () => "ru",
             () => "2.0.0",
             allowed: true,
-            clock: () => At,
+            clock: () => now,
             dispatch: action => action(),
             log: line => { lock (logged) logged.Add(line); },
             remember: _ => { },
             rememberCheckedAt: _ => { },
             isolatedRun: false,
             rememberAttempt: _ => { },
-            operationLimit: TimeSpan.FromMilliseconds(120),
-            slowAfter: TimeSpan.FromMilliseconds(60));
+            operationLimit: TimeSpan.FromSeconds(30),
+            slowAfter: TimeSpan.FromMilliseconds(500));
+
+        string[] Lines()
+        {
+            lock (logged) return logged.ToArray();
+        }
 
         controller.Check();
 
+        Assert.True(controller.Busy, "проверка не началась: занятость обязана встать до возврата");
+
+        // МЕДЛЕННО, НО В СРОКЕ: +600 мс — дольше slowAfter (500 мс), короче срока (30 с).
+        now = start.AddMilliseconds(600);
+
         var until = DateTime.UtcNow.AddSeconds(10);
+        while (!Lines().Any(line => line.Contains("wd.slow", StringComparison.Ordinal)) && DateTime.UtcNow < until)
+            Thread.Sleep(10);
+
+        Assert.Contains(Lines(), line => line.Contains("wd.slow", StringComparison.Ordinal));
+        Assert.True(controller.Busy, "wd.slow не снимает занятость — окно ещё ждёт");
+        Assert.DoesNotContain(Lines(), line => line.Contains("wd.timeout", StringComparison.Ordinal));
+
+        // СРОК ИСТЁК: +31 с — дольше срока (30 с).
+        now = start.AddSeconds(31);
+
+        until = DateTime.UtcNow.AddSeconds(10);
         while (controller.Busy && DateTime.UtcNow < until) Thread.Sleep(10);
 
         Assert.False(controller.Busy, "сторож не снял занятость проверки обновлений по сроку");

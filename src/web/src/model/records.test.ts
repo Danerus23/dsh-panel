@@ -37,6 +37,9 @@ const t = makeT({
   PhoneWebTurnCallsFailed: "не вышло",
   // DEF-279: подпись свёрнутого блока размышлений шага.
   PhoneWebReasoning: "Размышления",
+  // DEF-332: ход-продолжение без номера и пометка обрезанной шапки.
+  PhoneWebTurnContinuation: "Ход-продолжение",
+  PhoneWebTurnPartial: "Начало не загружено",
   PhoneWebAttachmentNote: "Вложение — посмотрите на компьютере",
 });
 
@@ -156,14 +159,108 @@ describe("записи ленты", () => {
     expect(countMessages(rows)).toBe(2);
   });
 
-  it("DEF-279: размышление вне хода не теряется — одиночная свёрнутая строка", () => {
+  it("DEF-332: снимок с середины хода (без turn) — один ход-продолжение с размышлением и группой вызовов", () => {
+    // Замена прежнего ожидания «DEF-279: размышление вне хода — одиночная строка»: одиночный
+    // ReasoningBlock при снимке с середины хода и был дефектом DEF-332. Теперь reasoning и
+    // вызовы без записи `turn` собираются в ОДИН `turn-block` (ход-продолжение).
     const rows = toFeedRows(
-      normalizeAll([{ type: "reasoning", seq: 9, time: 9, text: "без хода" }]),
+      normalizeAll([
+        { type: "reasoning", seq: 9, time: 9, text: "сверяю дубли" },
+        { type: "tool-call", seq: 10, time: 10, name: "pwsh", callId: "c1" },
+        { type: "tool-call", seq: 11, time: 11, name: "pwsh", callId: "c2" },
+        { type: "tool-result", seq: 12, time: 12, callId: "c1", failed: false },
+        { type: "tool-result", seq: 13, time: 13, callId: "c2", failed: false },
+      ]),
       null,
       t,
     );
     expect(rows).toHaveLength(1);
-    expect(rows[0]!.kind).toBe("reasoning");
+    const block = rows[0]!;
+    if (block.kind !== "turn-block") throw new Error("хода-продолжения нет");
+    expect(block.label).toBe("Ход-продолжение");
+    expect(block.partial).toBe(false);
+    expect(block.startedAt).toBe(9);
+    expect(block.endedAt).toBeNull();
+    expect(block.items.map((item) => item.kind)).toEqual(["reasoning", "group"]);
+    const reasoning = block.items[0]!;
+    expect(reasoning.kind === "reasoning" ? reasoning.text : "").toBe("сверяю дубли");
+    const group = block.items[1]!;
+    expect(
+      group.kind === "group" ? [group.name, group.count, group.done, group.results] : [],
+    ).toEqual(["pwsh", 2, true, 2]);
+    // Одиночных строк размышления и сырых чипов «Выполняет:» нет.
+    expect(rows.some((row) => row.kind === "reasoning" || row.kind === "tool")).toBe(false);
+  });
+
+  it("DEF-332: turn-end закрывает ход-продолжение и даёт ему номер", () => {
+    const rows = toFeedRows(
+      normalizeAll([
+        { type: "reasoning", seq: 20, time: 20, text: "сверяю" },
+        { type: "tool-call", seq: 21, time: 21, name: "pwsh", callId: "c1" },
+        { type: "tool-result", seq: 22, time: 22, callId: "c1", failed: false },
+        { type: "assistant", seq: 23, time: 23, text: "готовый отчёт" },
+        { type: "turn-end", seq: 24, time: 24, turn: 7, ok: true, reason: "completed" },
+      ]),
+      null,
+      t,
+    );
+    expect(rows).toHaveLength(1);
+    const block = rows[0]!;
+    if (block.kind !== "turn-block") throw new Error("хода-продолжения нет");
+    expect(block.label).toBe("Ход 7");
+    expect(block.startedAt).toBe(20);
+    expect(block.endedAt).toBe(24);
+    expect(block.endSeq).toBe(24);
+    // Последний текст закрытого хода — готовый отчёт снаружи свёртки (DEF-276 цел).
+    expect(block.report?.text).toBe("готовый отчёт");
+    expect(block.items.map((item) => item.kind)).toEqual(["reasoning", "group"]);
+  });
+
+  it("DEF-332: синтетическая шапка partial даёт пометку, а turn:0 — не «Ход 0»", () => {
+    const partial = toFeedRows(
+      normalizeAll([
+        { type: "turn", seq: 30, time: 30, turn: 5, partial: true },
+        { type: "reasoning", seq: 31, time: 31, text: "сверяю" },
+        { type: "turn-end", seq: 32, time: 32, turn: 5, ok: true, reason: "completed" },
+      ]),
+      null,
+      t,
+    );
+    const block = partial[0]!;
+    if (block.kind !== "turn-block") throw new Error("хода нет");
+    expect(block.label).toBe("Ход 5");
+    expect(block.partial).toBe(true);
+
+    const zero = toFeedRows(
+      normalizeAll([
+        { type: "turn", seq: 40, time: 40, turn: 0, partial: true },
+        { type: "tool-call", seq: 41, time: 41, name: "pwsh", callId: "c1" },
+      ]),
+      null,
+      t,
+    );
+    const live = zero[0]!;
+    if (live.kind !== "turn-block") throw new Error("хода-продолжения нет");
+    expect(live.label).toBe("Ход-продолжение");
+    expect(live.label).not.toBe("Ход 0");
+    expect(live.partial).toBe(true);
+  });
+
+  it("DEF-332: turn-end даёт номер и синтетической шапке с turn:0", () => {
+    const rows = toFeedRows(
+      normalizeAll([
+        { type: "turn", seq: 45, time: 45, turn: 0, partial: true },
+        { type: "tool-call", seq: 46, time: 46, name: "pwsh", callId: "c1" },
+        { type: "turn-end", seq: 47, time: 47, turn: 7, ok: true, reason: "completed" },
+      ]),
+      null,
+      t,
+    );
+    const block = rows[0]!;
+    if (block.kind !== "turn-block") throw new Error("хода нет");
+    expect(block.label).toBe("Ход 7");
+    expect(block.endedAt).toBe(47);
+    expect(block.partial).toBe(true);
   });
 
   it("ошибка хода — одна строка на ход, а не на кадр", () => {

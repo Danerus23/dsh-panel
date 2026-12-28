@@ -154,7 +154,10 @@ public class PhoneFrameTests
 
             Assert.DoesNotContain("C:\\Users", html, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("192.168.0.", html, StringComparison.Ordinal);
-            Assert.DoesNotContain("phone-", html, StringComparison.Ordinal);
+            // ВНУТРЕННЕЕ ИМЯ УСТРОЙСТВА `phone-N` (PhoneGate: phone-1, phone-2) на экран не выводится.
+            // Ловим именно `phone-<цифра>`, а не любое «phone-»: законный build-id волны
+            // (`<sha7>-phone-hygiene`, DEF-331) тоже содержит «phone-» и личным данным не является.
+            Assert.DoesNotMatch(@"phone-\d", html);
         }
         finally
         {

@@ -64,6 +64,15 @@ public sealed record PhoneAttachmentRead(
 public sealed record PhoneThumbnail(byte[] Bytes, int Width, int Height, bool InRange, string Note);
 
 /// <summary>
+/// ПОЛНАЯ ССЫЛКА НА КАДР — ровно то, что главная линия 0.3.0 просит в <c>session/attachment</c>
+/// (DEF-354): id, тип, байты, ширина и высота. Один id строкой принимала линия 0.2.1; 0.3.0-rc.4
+/// отвергает такой довод на границе, поэтому калитка обязана помнить ссылку целиком — из записи
+/// самой сессии, а не выдумывать поля по одному id.
+/// </summary>
+public sealed record PhoneAttachmentRef(string Id, string MediaType, int Bytes, int Width, int Height);
+
+
+/// <summary>
 /// ДВЕРЬ ЧТЕНИЯ ВЛОЖЕНИЯ — <c>session/attachment</c> (S3b-UI, контракт t2 §1, модель угроз §4).
 ///
 /// **Чем это НЕ является.** Это не новое имя белого списка и не общая ветка <c>/api/&lt;имя&gt;</c>:
@@ -133,6 +142,14 @@ public static class PhoneAttachment
     public const int MaxFullBytes = 8 * 1024 * 1024;
 
     /// <summary>
+    /// ПОТОЛОК СТОРОНЫ КАДРА ДЛЯ ССЫЛКИ — <b>32768 px</b>: подпись движка, а не второй предел «на глаз».
+    /// Настоящие размеры (до 8192 px) сверяет движок по байтам; здесь только «число похоже на
+    /// размер», иначе мусор из записи уехал бы в довод вызова.
+    /// </summary>
+    public const int MaxDimension = 32768;
+
+
+    /// <summary>
     /// СТОРОНА МИНИАТЮРЫ — <b>128 px</b> (решение капитана §8, V4). На экране миниатюра 48–64,
     /// значит 128 — двойной запас под `dpr` 2 без второй пересылки кадра.
     /// </summary>
@@ -194,12 +211,80 @@ public static class PhoneAttachment
         string.Equals((size ?? string.Empty).Trim(), SizePreview, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// ДОВОДЫ ДВИЖКУ — РОВНО ДВА ПОЛЯ и ничего сверх: <c>echo</c> маршрута, тип, размер и имя файла
-    /// движку не нужны, а лишнее поле — это лишняя поверхность.
+    /// ДОВОДЫ ДВИЖКУ — РОВНО ТО, ЧТО ТРЕБУЕТ СХЕМА 0.3.0 (DEF-354): <c>sessionId</c> и ПОЛНАЯ
+    /// ссылка <c>attachment</c> (<c>attachmentId</c>, <c>mediaType</c>, <c>bytes</c>, <c>width</c>,
+    /// <c>height</c>). Один id строкой принимала линия 0.2.1; 0.3.0-rc.4 отвергает такой довод на
+    /// границе (<c>gateway/input-invalid</c>) — и дверь получала отказ на КАЖДЫЙ кадр.
+    /// Тип, размер и имя ОТ ТЕЛЕФОНА движку не уходят: ссылка берётся из записей самой сессии.
     /// </summary>
-    public static string Arguments(string sessionId, string attachmentId) =>
-        "{\"request\":{\"sessionId\":" + Json(sessionId)
-        + ",\"attachmentId\":" + Json(attachmentId) + "}}";
+    public static string Arguments(string sessionId, PhoneAttachmentRef reference)
+    {
+        ArgumentNullException.ThrowIfNull(reference);
+
+        return "{\"request\":{\"sessionId\":" + Json(sessionId)
+            + ",\"attachment\":{\"attachmentId\":" + Json(reference.Id)
+            + ",\"mediaType\":" + Json(reference.MediaType)
+            + ",\"bytes\":" + reference.Bytes.ToString(CultureInfo.InvariantCulture)
+            + ",\"width\":" + reference.Width.ToString(CultureInfo.InvariantCulture)
+            + ",\"height\":" + reference.Height.ToString(CultureInfo.InvariantCulture) + "}}}";
+    }
+
+    /// <summary>ТИП КАДРА, КОТОРЫЙ ДВИЖОК ПРИНИМАЕТ, — тот же белый список, что у отправки фото.</summary>
+    private static bool KnownMediaType(string mediaType) =>
+        mediaType is PhoneImageType.Png or PhoneImageType.Jpeg or PhoneImageType.WebP or PhoneImageType.Gif;
+
+    /// <summary>
+    /// ГОДИТСЯ ЛИ ПОЛНАЯ ССЫЛКА: id по форме, тип из четырёх, байты и стороны положительные и в пределах.
+    /// Одна проверка на оба входа — из записи и из пункта очереди (DEF-354): им нельзя разойтись.
+    /// </summary>
+    public static bool ValidRef(PhoneAttachmentRef? reference) =>
+        reference is not null
+        && ValidId(reference.Id)
+        && KnownMediaType(reference.MediaType)
+        && reference.Bytes > 0 && reference.Bytes <= MaxFullBytes
+        && reference.Width > 0 && reference.Height > 0
+        && reference.Width <= MaxDimension && reference.Height <= MaxDimension;
+
+    /// <summary>
+    /// ПОЛНАЯ ССЫЛКА ИЗ <c>content[].attachment</c> ЗАПИСИ (DEF-354). <c>null</c> — поле не годное:
+    /// id не той формы, тип не из четырёх, байты/стороны не положительные или сверх потолка.
+    /// Мусор из записи не становится доводом вызова движка.
+    /// </summary>
+    public static PhoneAttachmentRef? Ref(JsonElement attachment)
+    {
+        if (attachment.ValueKind != JsonValueKind.Object) return null;
+
+        var reference = new PhoneAttachmentRef(
+            Text(attachment, "attachmentId").Trim(),
+            Text(attachment, "mediaType").Trim(),
+            Number(attachment, "bytes"),
+            Number(attachment, "width"),
+            Number(attachment, "height"));
+
+        return ValidRef(reference) ? reference : null;
+    }
+
+    /// <summary>ССЫЛКИ КАДРОВ СООБЩЕНИЯ — блоки <c>content</c> вида <c>image</c>, в порядке ленты.</summary>
+    public static IReadOnlyList<PhoneAttachmentRef> Refs(JsonElement message)
+    {
+        var refs = new List<PhoneAttachmentRef>();
+
+        if (message.ValueKind != JsonValueKind.Object
+            || !message.TryGetProperty("content", out var content)
+            || content.ValueKind != JsonValueKind.Array)
+            return refs;
+
+        foreach (var block in content.EnumerateArray())
+        {
+            if (block.ValueKind != JsonValueKind.Object) continue;
+            if (!string.Equals(Text(block, "type"), "image", StringComparison.Ordinal)) continue;
+            if (!block.TryGetProperty("attachment", out var attachment) || attachment.ValueKind != JsonValueKind.Object) continue;
+
+            if (Ref(attachment) is { } reference) refs.Add(reference);
+        }
+
+        return refs;
+    }
 
     /// <summary>
     /// НЕЙТРАЛЬНЫЕ КАТЕГОРИИ ОТКАЗА ДЛЯ ЖУРНАЛА (F-4 ревью t10).
@@ -494,6 +579,95 @@ public static class PhoneAttachment
 
     private static string Json(string? text) => JsonSerializer.Serialize(text ?? string.Empty);
 }
+
+/// <summary>
+/// ПОЛНЫЕ ССЫЛКИ КАДРОВ, КОТОРЫЕ КАЛИТКА УВИДЕЛА В ЗАПИСЯХ СЕССИИ (DEF-354), — СВОЙ ПАМЯТНЫЙ
+/// СПИСОК, В ПАМЯТИ КАЛИТКИ.
+///
+/// **Зачем.** Главная линия 0.3.0-rc.4 больше не умеет читать кадр по одному id: движку нужна полная
+/// <see cref="PhoneAttachmentRef"/>, а телефон знает только id (веб не меняется). Поэтому калитка
+/// запоминает ссылки из тех же записей, что уже транслирует телефону, и в чужую сессию id не
+/// попадает: ключ — сессия + id. Движок 0.3.0 проверку «кадр упомянут в этой сессии» снял
+/// (<c>ATTACHMENT_NOT_REFERENCED</c> был в 0.2.1), и эта проверка теперь ЕЁ: только кадр из
+/// записей этой сессии уходит в движок.
+///
+/// Предел назван числом: <see cref="MaxEntries"/> (512) записей, вытесняется самая старая; сброс при
+/// отвязке — один, как у <see cref="PhoneAttachmentCache"/> (потому что это те же личные данные).
+/// </summary>
+public sealed class PhoneAttachmentRefs
+{
+    /// <summary>Сколько ссылок помним: лента на несколько экранов и очередь; ссылка — десятки байт.</summary>
+    public const int MaxEntries = 512;
+
+    private readonly Dictionary<string, PhoneAttachmentRef> _refs = new(StringComparer.Ordinal);
+
+    private readonly Queue<string> _order = new();
+
+    private readonly object _gate = new();
+
+    /// <summary>Сколько ссылок лежит сейчас (под замком).</summary>
+    public int Count
+    {
+        get { lock (_gate) return _refs.Count; }
+    }
+
+    /// <summary>Ключ записи: сессия и вложение — тот же, что у кэша байтов.</summary>
+    public static string Key(string sessionId, string attachmentId) =>
+        PhoneAttachmentCache.Key(sessionId, attachmentId);
+
+    /// <summary>
+    /// ЗАПОМНИТЬ ССЫЛКИ ИЗ ОДНОЙ ЗАПИСИ: годные id и только новые; при переполнении уходит самая
+    /// старая. Одна и та же ссылка не перезаписывается — кадр неизменяем (адрес = хеш байтов).
+    /// </summary>
+    public void Put(string sessionId, IEnumerable<PhoneAttachmentRef> references)
+    {
+        ArgumentNullException.ThrowIfNull(references);
+
+        lock (_gate)
+        {
+            foreach (var reference in references)
+            {
+                if (!PhoneAttachment.ValidId(reference.Id)) continue;
+
+                var key = Key(sessionId, reference.Id);
+
+                if (_refs.ContainsKey(key)) continue;
+
+                while (_refs.Count >= MaxEntries && _order.Count > 0) _refs.Remove(_order.Dequeue());
+
+                _refs[key] = reference;
+                _order.Enqueue(key);
+            }
+        }
+    }
+
+    /// <summary>ВЗЯТЬ ССЫЛКУ ЭТОЙ СЕССИИ. <c>false</c> — калитка её не видела (или это чужой id).</summary>
+    public bool TryGet(string sessionId, string attachmentId, out PhoneAttachmentRef reference)
+    {
+        lock (_gate)
+        {
+            if (_refs.TryGetValue(Key(sessionId, attachmentId), out var found))
+            {
+                reference = found;
+                return true;
+            }
+        }
+
+        reference = null!;
+        return false;
+    }
+
+    /// <summary>ЗАБЫТЬ ВСЁ: отвязка телефона, смена пропуска, конец сеанса.</summary>
+    public void Clear()
+    {
+        lock (_gate)
+        {
+            _refs.Clear();
+            _order.Clear();
+        }
+    }
+}
+
 
 /// <summary>
 /// КЭШ ПРОЧИТАННЫХ ВЛОЖЕНИЙ — СВОЙ, В ПАМЯТИ КАЛИТКИ, С НАЗВАННЫМИ ПРЕДЕЛАМИ.

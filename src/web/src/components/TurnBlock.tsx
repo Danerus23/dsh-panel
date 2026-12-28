@@ -67,6 +67,8 @@ export function TurnBlock({
             ›
           </span>
           <span className="dp-turn-name">{row.label}</span>
+          {/* DEF-332: синтетическая шапка обрезанного снимка — начало хода не загружено. */}
+          {row.partial ? <span className="dp-turn-partial">{t("PhoneWebTurnPartial")}</span> : null}
           <span className={"dp-turn-time" + (running ? " dp-turn-time--live" : "")}>
             {running
               ? `${t("PhoneWebStateRunning")} · ${turnClock(duration)}`
