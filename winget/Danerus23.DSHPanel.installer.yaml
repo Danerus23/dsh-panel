@@ -66,10 +66,10 @@ AppsAndFeaturesEntries:
 # release (docs\RELEASE-V2.md §3 п. 10б), before the announcement.
 # ⚠️ PLACEHOLDER until the release: the date is the PLANNED release day; InstallerSha256 is all zeros.
 # tools\winget-manifest.ps1 fills both from the release assets after the release (docs\RELEASE-V2.md §3 п. 10б).
-ReleaseDate: 2026-12-29
+ReleaseDate: 2026-12-28
 Installers:
 - Architecture: x64
   InstallerUrl: https://github.com/Danerus23/dsh-panel/releases/download/v2.6.2/dsh-panel-setup.exe
-  InstallerSha256: 926A846104F5E5A1DAB7814464B9F0E5B9791A9FE801698C0172E37ECDCE1A8E
+  InstallerSha256: 52635BDC84A3B6C1A414BB93A543BA7BB786444DCDF914521C08F74CE32AA5E5
 ManifestType: installer
 ManifestVersion: 1.12.0
